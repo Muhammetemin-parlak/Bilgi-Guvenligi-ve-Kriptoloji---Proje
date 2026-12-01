@@ -1,0 +1,17 @@
+{
+  "name": "kriptoloji-proje",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:client": "pnpm --filter @kripto/client dev",
+    "dev:server": "pnpm --filter @kripto/server dev",
+    "start:server": "pnpm --filter @kripto/server start",
+    "build": "pnpm --filter @kripto/client build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.8.3"
+  }
+}
