@@ -1,0 +1,21 @@
+{
+  "name": "@kripto/crypto",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./test-vectors": "./src/test-vectors.ts"
+  },
+  "scripts": {
+    "test": "node --test --experimental-strip-types 'src/**/__tests__/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.8.3"
+  }
+}
