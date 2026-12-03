@@ -1,28 +1,22 @@
 import type { WebSocket } from "ws";
-
-export type SecurityMode = "UNSECURE" | "SECURE";
-
-export type KeyExchangeMethod =
-  | "NONE"
-  | "RSA_2048"
-  | "DH_2048"
-  | "ECDH"
-  | "KYBER_768";
+import type { KeyExchangeMethod, SecurityMode } from "@kripto/protocol";
 
 export class Session {
   public readonly clientId: string;
+  public name: string;
   public socket: WebSocket;
   public mode: SecurityMode;
-  public kxMethod: KeyExchangeMethod;
+  public kxMethod: KeyExchangeMethod | null;
   public aesKey: Uint8Array | null;
   public pendingKxState: unknown;
   public readonly connectedAt: Date;
 
-  constructor(clientId: string, socket: WebSocket) {
+  constructor(clientId: string, name: string, socket: WebSocket) {
     this.clientId = clientId;
+    this.name = name || clientId;
     this.socket = socket;
-    this.mode = "UNSECURE";
-    this.kxMethod = "NONE";
+    this.mode = "INSECURE";
+    this.kxMethod = null;
     this.aesKey = null;
     this.pendingKxState = null;
     this.connectedAt = new Date();
@@ -33,7 +27,7 @@ export class Session {
    * SECURE modda 16 baytlık AES-128 anahtarı kurulmuş olmalıdır.
    */
   public isReady(): boolean {
-    if (this.mode === "UNSECURE") {
+    if (this.mode === "INSECURE") {
       return true;
     }
     return this.aesKey !== null && this.aesKey.byteLength === 16;
