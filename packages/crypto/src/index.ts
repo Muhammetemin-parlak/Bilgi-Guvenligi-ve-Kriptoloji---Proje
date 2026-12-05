@@ -1,15 +1,25 @@
 export { CRYPTO_TEST_VECTORS } from "./test-vectors.ts";
-
-export const AES_KEY_LENGTH_BYTES = 16;
-export const AES_BLOCK_SIZE_BYTES = 16;
-export const AES_IV_LENGTH_BYTES = 16;
+export {
+	AES_BLOCK_SIZE_BYTES,
+	AES_IV_LENGTH_BYTES,
+	AES_KEY_LENGTH_BYTES,
+	HKDF_INFO_PREFIX,
+} from "./constants.ts";
+export type {
+	ClientBeginResult,
+	KeyExchangeMethod,
+	KeyExchangeStrategy,
+	ServerInitResult,
+} from "./types.ts";
+export { deriveAesKey } from "./hkdf.ts";
+export { EcdhKeyExchange } from "./ecdh.ts";
+export { DhKeyExchange } from "./dh.ts";
 
 export interface CipherResult {
 	ciphertext: Uint8Array;
 	iv: Uint8Array;
 }
 
-// Aşama 1–2 (Rol 2):
-// - HKDF-SHA256 anahtar türetme
-// - RSA-2048, DH-2048, ECDH (P-256), ML-KEM-768 (Kyber) sağlayıcıları
-// - Kütüphanesiz Manuel AES-128-CBC + PKCS#7 ve hazır AES sarmalayıcısı
+// Sıradaki işler (Rol 2):
+// - RSA-2048 ve ML-KEM-768 (Kyber) sağlayıcıları, KeyExchangeOrchestrator
+// - Kütüphanesiz Manuel AES-128-CBC + PKCS#7 ve hazır AES sarmalayıcısı (CipherEngine)
