@@ -15,6 +15,8 @@ export { deriveAesKey } from "./hkdf.ts";
 export { EcdhKeyExchange } from "./ecdh.ts";
 export { DhKeyExchange } from "./dh.ts";
 export { RsaKeyExchange } from "./rsa.ts";
+export { KyberKeyExchange } from "./kyber.ts";
+export { KeyExchangeOrchestrator } from "./orchestrator.ts";
 
 export interface CipherResult {
 	ciphertext: Uint8Array;
@@ -22,5 +24,4 @@ export interface CipherResult {
 }
 
 // Sıradaki işler (Rol 2):
-// - ML-KEM-768 (Kyber) sağlayıcısı, KeyExchangeOrchestrator
 // - Kütüphanesiz Manuel AES-128-CBC + PKCS#7 ve hazır AES sarmalayıcısı (CipherEngine)
