@@ -17,6 +17,8 @@ export { DhKeyExchange } from "./dh.ts";
 export { RsaKeyExchange } from "./rsa.ts";
 export { KyberKeyExchange } from "./kyber.ts";
 export { KeyExchangeOrchestrator } from "./orchestrator.ts";
+export { benchmarkMethod, formatMarkdownTable, measureOnce, runBenchmark } from "./benchmark.ts";
+export type { BenchmarkResult, BenchmarkSample, BenchmarkStats } from "./benchmark.ts";
 
 export interface CipherResult {
 	ciphertext: Uint8Array;
