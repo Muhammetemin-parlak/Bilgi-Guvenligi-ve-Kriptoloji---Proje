@@ -36,12 +36,12 @@ function toHex(bytes: Uint8Array): string {
 	return Buffer.from(bytes).toString("hex");
 }
 
-function mean(values: number[]): number {
+export function mean(values: number[]): number {
 	return values.reduce((sum, v) => sum + v, 0) / values.length;
 }
 
 /** Örneklem standart sapması (n-1). Tek ölçümde 0 döner. */
-function stdDev(values: number[]): number {
+export function stdDev(values: number[]): number {
 	if (values.length < 2) {
 		return 0;
 	}

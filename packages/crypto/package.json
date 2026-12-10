@@ -10,6 +10,7 @@
   "scripts": {
     "test": "node --test --experimental-strip-types \"src/**/__tests__/*.test.ts\"",
     "benchmark": "node --experimental-strip-types src/run-benchmark.ts",
+    "benchmark:aes": "node --experimental-strip-types src/run-aes-benchmark.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
