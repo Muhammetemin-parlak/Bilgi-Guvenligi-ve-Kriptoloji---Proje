@@ -1,6 +1,6 @@
 import type { WebSocket } from "ws";
-import type { ZodTypeAny } from "zod";
-import { parseRequest } from "@kripto/protocol";
+import type { ZodType } from "zod";
+import { MAX_FRAME_BYTES, parseRequest } from "@kripto/protocol";
 import type { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
 import { RequestContext } from "../transport/request-context.ts";
@@ -12,23 +12,29 @@ export type RouteHandler<TData = unknown> = (
 ) => Promise<void> | void;
 
 interface RouteEntry {
-  schema: ZodTypeAny;
+  schema: ZodType<unknown>;
   handler: RouteHandler<unknown>;
 }
 
 export class MessageRouter {
+  private readonly maxFrameBytes: number;
   private readonly sessionStore: SessionStore;
   private readonly logger: ServerLogger;
   private readonly routes = new Map<string, RouteEntry>();
 
-  constructor(sessionStore: SessionStore, logger: ServerLogger) {
+  constructor(
+    sessionStore: SessionStore,
+    logger: ServerLogger,
+    maxFrameBytes = MAX_FRAME_BYTES
+  ) {
     this.sessionStore = sessionStore;
     this.logger = logger;
+    this.maxFrameBytes = maxFrameBytes;
   }
 
   public register<TData>(
     type: string,
-    schema: ZodTypeAny,
+    schema: ZodType<TData>,
     handler: RouteHandler<TData>
   ): void {
     this.routes.set(type, {
@@ -43,6 +49,14 @@ export class MessageRouter {
     raw: Buffer,
     sender: PacketSender
   ): Promise<void> {
+    if (raw.byteLength > this.maxFrameBytes) {
+      sender.sendRes(socket, "", false, undefined, {
+        code: "BAD_FRAME",
+        message: `Çerçeve boyutu üst sınırı (${this.maxFrameBytes} bayt) aşıldı.`,
+      });
+      return;
+    }
+
     const parsed = parseRequest(raw);
     if (!parsed.ok) {
       sender.sendRes(socket, "", false, undefined, {
