@@ -19,6 +19,8 @@ export { KyberKeyExchange } from "./kyber.ts";
 export { KeyExchangeOrchestrator } from "./orchestrator.ts";
 export { decryptBlock, encryptBlock, expandKey } from "./aes.ts";
 export { AesDecryptError, aesCbcDecrypt, aesCbcEncrypt, pkcs7Pad, pkcs7Unpad } from "./aes-cbc.ts";
+export { CipherEngine } from "./cipher-engine.ts";
+export type { AesEngineMode } from "./cipher-engine.ts";
 export { benchmarkMethod, formatMarkdownTable, measureOnce, runBenchmark } from "./benchmark.ts";
 export type { BenchmarkResult, BenchmarkSample, BenchmarkStats } from "./benchmark.ts";
 
