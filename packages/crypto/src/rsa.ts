@@ -1,3 +1,4 @@
+import type { CryptoKeyHandle } from "./webcrypto-types.ts";
 import { randomBytes, toBufferSource } from "./bytes.ts";
 import type {
 	ClientBeginResult,
@@ -11,13 +12,13 @@ const RSA_PARAMS = {
 	modulusLength: 2048,
 	publicExponent: new Uint8Array([0x01, 0x00, 0x01]), // 65537
 	hash: "SHA-256",
-} as const satisfies RsaHashedKeyGenParams;
+} as const;
 
 const SECRET_BYTES = 32; // İstemcinin ürettiği rastgele sır
 const CIPHERTEXT_BYTES = 256; // RSA-2048 çıktısı her zaman 256 bayt
 
 interface RsaServerState {
-	privateKey: CryptoKey;
+	privateKey: CryptoKeyHandle;
 }
 
 interface RsaClientState {

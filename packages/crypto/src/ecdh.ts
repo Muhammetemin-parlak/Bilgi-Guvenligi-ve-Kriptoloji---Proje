@@ -1,3 +1,4 @@
+import type { CryptoKeyHandle } from "./webcrypto-types.ts";
 import { toBufferSource } from "./bytes.ts";
 import type {
 	ClientBeginResult,
@@ -6,12 +7,12 @@ import type {
 	ServerInitResult,
 } from "./types.ts";
 
-const CURVE: EcKeyImportParams = { name: "ECDH", namedCurve: "P-256" };
+const CURVE = { name: "ECDH", namedCurve: "P-256" } as const;
 const PUBLIC_KEY_BYTES = 65; // 0x04 || X (32 B) || Y (32 B)
 const SHARED_SECRET_BITS = 256;
 
 interface EcdhState {
-	privateKey: CryptoKey;
+	privateKey: CryptoKeyHandle;
 }
 
 function asState(state: unknown): EcdhState {
@@ -33,7 +34,7 @@ async function generatePair(): Promise<{ state: EcdhState; publicRaw: Uint8Array
 }
 
 async function deriveShared(
-	privateKey: CryptoKey,
+	privateKey: CryptoKeyHandle,
 	peerPublicRaw: Uint8Array,
 ): Promise<Uint8Array> {
 	if (peerPublicRaw.length !== PUBLIC_KEY_BYTES || peerPublicRaw[0] !== 0x04) {
