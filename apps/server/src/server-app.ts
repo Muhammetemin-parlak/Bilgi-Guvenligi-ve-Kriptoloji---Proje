@@ -33,6 +33,8 @@ export class ServerApp {
     this.fileStorage = new FileStorageService(options.storageDir);
     this.router = new MessageRouter(this.sessionStore, this.logger);
     this.gateway = new SocketGateway(this.sessionStore, this.router, this.logger);
+
+    this.registerRoutes();
   }
 
   public async start(): Promise<void> {
@@ -53,5 +55,13 @@ export class ServerApp {
       this.cleanupTimer = null;
     }
     await this.gateway.close();
+  }
+
+  /**
+   * 1. Kişi transport/router omurgası hazır.
+   * 2. Kişi controller'ları (Handshake, Message, File) eklendiğinde rotalar buraya bağlanır.
+   */
+  private registerRoutes(): void {
+    // Rotalar ilgili controller modülleri tamamlandığında router.register(...) ile bağlanacak.
   }
 }

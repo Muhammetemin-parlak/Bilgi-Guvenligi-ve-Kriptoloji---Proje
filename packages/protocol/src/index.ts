@@ -74,7 +74,7 @@ export interface PushEnvelope<TData = unknown> {
 export type Envelope = ReqEnvelope | ResEnvelope | PushEnvelope;
 
 // ============================================================================
-// ZOD ŞEMALARI (docs/protocol.md v1 ile birebir uyumlu)
+// ZOD ŞEMALARI (docs/protocol.md v1 + Sınıf Diyagramı PayloadSchemas)
 // ============================================================================
 
 export const reqEnvelopeSchema = z.object({
@@ -86,19 +86,27 @@ export const reqEnvelopeSchema = z.object({
   data: z.unknown(),
 });
 
+// 4.1. Güvenlik Modu Seçimi
+export const setModeSchema = z.object({
+  mode: z.enum(SECURITY_MODES),
+});
+export type SetModePayload = z.infer<typeof setModeSchema>;
+
 // 4.2. Anahtar Değişimi (El Sıkışma)
 export const handshakeServerKeyPayloadSchema = z.object({
   method: z.enum(["RSA-2048", "KYBER-768"]),
 });
 export type HandshakeServerKeyPayload = z.infer<typeof handshakeServerKeyPayloadSchema>;
+export const kxInitSchema = handshakeServerKeyPayloadSchema;
 
 export const handshakeCompletePayloadSchema = z.object({
   method: z.enum(KEY_EXCHANGE_METHODS),
   clientPayload: z.string().min(1), // Base64
 });
 export type HandshakeCompletePayload = z.infer<typeof handshakeCompletePayloadSchema>;
+export const kxExchangeSchema = handshakeCompletePayloadSchema;
 
-// 4.3. Metin Mesajlaşma
+// 4.3. Metin Mesajlaşma ve İletim Onayı (ACK)
 export const messageSendPayloadSchema = z.object({
   messageId: z.string().min(1),
   to: z.string().min(1).nullable().optional(),
@@ -107,6 +115,13 @@ export const messageSendPayloadSchema = z.object({
   payload: z.string(), // SECURE: Base64 ciphertext, INSECURE: düz metin
 });
 export type MessageSendPayload = z.infer<typeof messageSendPayloadSchema>;
+export const msgSendSchema = messageSendPayloadSchema;
+
+export const msgAckSchema = z.object({
+  messageId: z.string().min(1),
+  to: z.string().min(1).optional(),
+});
+export type MsgAckPayload = z.infer<typeof msgAckSchema>;
 
 // 4.4. Parçalı PDF / Dosya Transferi
 export const fileStartPayloadSchema = z.object({
@@ -120,6 +135,7 @@ export const fileStartPayloadSchema = z.object({
   mode: z.enum(SECURITY_MODES),
 });
 export type FileStartPayload = z.infer<typeof fileStartPayloadSchema>;
+export const fileStartSchema = fileStartPayloadSchema;
 
 export const fileChunkPayloadSchema = z.object({
   transferId: z.string().min(1),
@@ -128,16 +144,19 @@ export const fileChunkPayloadSchema = z.object({
   payload: z.string().min(1), // Base64
 });
 export type FileChunkPayload = z.infer<typeof fileChunkPayloadSchema>;
+export const fileChunkSchema = fileChunkPayloadSchema;
 
 export const fileEndPayloadSchema = z.object({
   transferId: z.string().min(1),
 });
 export type FileEndPayload = z.infer<typeof fileEndPayloadSchema>;
+export const fileEndSchema = fileEndPayloadSchema;
 
 export const fileDownloadPayloadSchema = z.object({
   transferId: z.string().min(1),
 });
 export type FileDownloadPayload = z.infer<typeof fileDownloadPayloadSchema>;
+export const fileDownloadSchema = fileDownloadPayloadSchema;
 
 // ============================================================================
 // ENVELOPE YARDIMCI FONKSİYONLARI
@@ -208,6 +227,22 @@ export function createResError(
     ok: false,
     error: { code, message },
   };
+}
+
+export function createRes<TData = unknown>(
+  re: string,
+  ok: boolean,
+  data?: TData,
+  error?: { code: ErrorCode; message: string }
+): ResEnvelope<TData> {
+  if (ok) {
+    return createResSuccess(re, (data ?? {}) as TData);
+  }
+  return createResError(
+    re,
+    error?.code ?? "BAD_FRAME",
+    error?.message ?? "Bilinmeyen hata"
+  );
 }
 
 export function createPush<TData>(
