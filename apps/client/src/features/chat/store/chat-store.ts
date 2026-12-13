@@ -1,0 +1,913 @@
+import type { AesEngine, SecurityMode } from "@kripto/protocol";
+import { Store } from "@tanstack/react-store";
+import { setRightPanel, setSearchPanelOpen } from "@/app/workspace-ui-store";
+import {
+	revokeTransferBlob,
+	revokeTransferBlobs,
+	storeTransferObjectUrl,
+} from "@/features/files";
+import { roomStore } from "@/features/rooms";
+import { sessionStore } from "@/features/session";
+import { computeFileSha256, createFallbackSha256 } from "@/lib/encoding";
+import { deriveMimeTypeFromFilename } from "@/lib/file-classification";
+import { getRelayAdapter, isRelayConnected } from "@/transport";
+import type {
+	ChatMessage,
+	FileTransferItem,
+	SystemMessageTone,
+} from "@/types/domain";
+import { getFileDescription } from "../composer/attachment-metadata";
+import { resolveEffectiveSecurityMode } from "../composer/composer-encryption";
+import { clearChatRoomUi } from "./chat-ui-store";
+
+export interface HistoryCursor {
+	beforeTimestamp: number;
+	beforeId: string;
+}
+
+export interface ChatState {
+	messagesByRoom: Record<string, ChatMessage[]>;
+	transfersByRoom: Record<string, FileTransferItem[]>;
+	jumpTarget: { id: string; nonce: number } | null;
+	inspectedEntryId: string | null;
+	inspectNonce: number;
+	historyCursorByRoom: Record<string, number>;
+	hasMoreHistoryByRoom: Record<string, boolean>;
+	isLoadingHistoryByRoom: Record<string, boolean>;
+}
+
+const CHAT_STORAGE_KEY = "kripto:chat:v1";
+const CHAT_PERSIST_DEBOUNCE_MS = 300;
+
+function loadInitialChatData(): ChatState {
+	const fallback: ChatState = {
+		messagesByRoom: {},
+		transfersByRoom: {},
+		jumpTarget: null,
+		inspectedEntryId: null,
+		inspectNonce: 0,
+		historyCursorByRoom: {},
+		hasMoreHistoryByRoom: {},
+		isLoadingHistoryByRoom: {},
+	};
+	if (typeof window === "undefined") {
+		return fallback;
+	}
+	try {
+		const raw = window.sessionStorage.getItem(CHAT_STORAGE_KEY);
+		if (!raw) {
+			return fallback;
+		}
+		const parsed = JSON.parse(raw) as Partial<ChatState>;
+		if (!parsed.messagesByRoom || !parsed.transfersByRoom) {
+			return fallback;
+		}
+		return {
+			messagesByRoom: parsed.messagesByRoom,
+			transfersByRoom: parsed.transfersByRoom,
+			jumpTarget: null,
+			inspectedEntryId: null,
+			inspectNonce: 0,
+			historyCursorByRoom: {},
+			hasMoreHistoryByRoom: {},
+			isLoadingHistoryByRoom: {},
+		};
+	} catch {
+		return fallback;
+	}
+}
+
+export const chatStore = new Store<ChatState>(loadInitialChatData());
+
+let suppressNextPersist = false;
+
+if (typeof window !== "undefined") {
+	let prevMessages = chatStore.state.messagesByRoom;
+	let prevTransfers = chatStore.state.transfersByRoom;
+	let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+	chatStore.subscribe(() => {
+		const { messagesByRoom, transfersByRoom } = chatStore.state;
+		const changed =
+			messagesByRoom !== prevMessages || transfersByRoom !== prevTransfers;
+
+		if (!changed) {
+			return;
+		}
+
+		prevMessages = messagesByRoom;
+		prevTransfers = transfersByRoom;
+
+		if (suppressNextPersist) {
+			suppressNextPersist = false;
+			return;
+		}
+
+		if (persistTimer) {
+			clearTimeout(persistTimer);
+		}
+		persistTimer = setTimeout(() => {
+			persistTimer = null;
+			try {
+				window.sessionStorage.setItem(
+					CHAT_STORAGE_KEY,
+					JSON.stringify({
+						messagesByRoom: prevMessages,
+						transfersByRoom: prevTransfers,
+					}),
+				);
+			} catch {
+				// Ignore storage quota or private-mode errors.
+			}
+		}, CHAT_PERSIST_DEBOUNCE_MS);
+	});
+}
+
+function abortWsTransfer(transferId: string): void {
+	const wsController = activeWsTransferControllers.get(transferId);
+	if (wsController) {
+		wsController.abort();
+		activeWsTransferControllers.delete(transferId);
+	}
+}
+
+const activeWsTransferControllers = new Map<string, AbortController>();
+const roomPurgeGeneration = new Map<string, number>();
+
+export function getRoomGeneration(roomId: string): number {
+	return roomPurgeGeneration.get(roomId) ?? 0;
+}
+
+export function updateMessageItem(
+	roomId: string,
+	messageId: string,
+	updater: (message: ChatMessage) => ChatMessage,
+): void {
+	chatStore.setState((prev) => ({
+		...prev,
+		messagesByRoom: {
+			...prev.messagesByRoom,
+			[roomId]: (prev.messagesByRoom[roomId] ?? []).map((item) =>
+				item.id === messageId ? updater(item) : item,
+			),
+		},
+	}));
+}
+
+export function updateTransferItem(
+	roomId: string,
+	transferId: string,
+	updater: (item: FileTransferItem) => FileTransferItem,
+	options: { skipPersist?: boolean } = {},
+): void {
+	if (options.skipPersist) {
+		suppressNextPersist = true;
+	}
+	chatStore.setState((prev) => ({
+		...prev,
+		transfersByRoom: {
+			...prev.transfersByRoom,
+			[roomId]: (prev.transfersByRoom[roomId] ?? []).map((item) =>
+				item.transferId === transferId ? updater(item) : item,
+			),
+		},
+	}));
+}
+
+export function hasMoreRoomHistory(roomId: string): boolean {
+	const state = chatStore.state;
+	return Boolean(state.hasMoreHistoryByRoom[roomId]);
+}
+
+export async function loadOlderHistory(
+	roomId: string,
+	options?: { limit?: number; cursor?: HistoryCursor },
+): Promise<void> {
+	const state = chatStore.state;
+	if (
+		!isRelayConnected() ||
+		state.isLoadingHistoryByRoom[roomId] ||
+		!hasMoreRoomHistory(roomId)
+	) {
+		return;
+	}
+
+	const generation = getRoomGeneration(roomId);
+	const currentPage = state.historyCursorByRoom[roomId] ?? 0;
+
+	chatStore.setState((prev) => ({
+		...prev,
+		isLoadingHistoryByRoom: {
+			...prev.isLoadingHistoryByRoom,
+			[roomId]: true,
+		},
+	}));
+	try {
+		const res = await getRelayAdapter().loadHistory(roomId, options);
+		if (getRoomGeneration(roomId) !== generation) {
+			return;
+		}
+		chatStore.setState((prev) => ({
+			...prev,
+			messagesByRoom: {
+				...prev.messagesByRoom,
+				[roomId]: [...res.messages, ...(prev.messagesByRoom[roomId] ?? [])],
+			},
+			historyCursorByRoom: {
+				...prev.historyCursorByRoom,
+				[roomId]: currentPage + 1,
+			},
+			hasMoreHistoryByRoom: {
+				...prev.hasMoreHistoryByRoom,
+				[roomId]: res.hasMore,
+			},
+			isLoadingHistoryByRoom: {
+				...prev.isLoadingHistoryByRoom,
+				[roomId]: false,
+			},
+		}));
+	} catch {
+		if (getRoomGeneration(roomId) !== generation) {
+			return;
+		}
+		chatStore.setState((prev) => ({
+			...prev,
+			isLoadingHistoryByRoom: {
+				...prev.isLoadingHistoryByRoom,
+				[roomId]: false,
+			},
+		}));
+	}
+}
+
+export function sendMessage(
+	roomId: string,
+	text: string,
+	modeOverride?: SecurityMode,
+	aesEngine?: AesEngine,
+): void {
+	const trimmed = text.trim();
+	if (!trimmed) {
+		return;
+	}
+
+	const session = sessionStore.state;
+	const room = roomStore.state.rooms.find((item) => item.id === roomId);
+	const resolvedMode = resolveEffectiveSecurityMode(
+		room?.mode,
+		modeOverride,
+		session.mode,
+	);
+	const resolvedEngine =
+		resolvedMode === "SECURE" ? (aesEngine ?? session.aesEngine) : undefined;
+	const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+	const connected = isRelayConnected();
+
+	const newMessage: ChatMessage = {
+		id: messageId,
+		roomId,
+		from: session.clientId,
+		fromName: session.displayName,
+		mode: resolvedMode,
+		...(resolvedEngine ? { aesEngine: resolvedEngine } : {}),
+		text: trimmed,
+		timestamp: Date.now(),
+		status: connected ? "sending" : "sent",
+	};
+
+	chatStore.setState((prev) => ({
+		...prev,
+		messagesByRoom: {
+			...prev.messagesByRoom,
+			[roomId]: [...(prev.messagesByRoom[roomId] ?? []), newMessage],
+		},
+	}));
+
+	if (!connected) {
+		return;
+	}
+
+	void getRelayAdapter()
+		.sendMessage({
+			roomId,
+			text: trimmed,
+			mode: resolvedMode,
+			aesEngine: resolvedEngine ?? session.aesEngine,
+		})
+		.then(() => {
+			updateMessageItem(roomId, messageId, (item) => ({
+				...item,
+				status: "sent",
+				errorReason: undefined,
+			}));
+		})
+		.catch((error: unknown) => {
+			updateMessageItem(roomId, messageId, (item) => ({
+				...item,
+				status: "failed",
+				errorReason:
+					error instanceof Error ? error.message : "Mesaj gönderilemedi.",
+			}));
+		});
+}
+
+export function retryMessage(roomId: string, messageId: string): void {
+	const target = (chatStore.state.messagesByRoom[roomId] ?? []).find(
+		(item) => item.id === messageId,
+	);
+	if (!target) {
+		return;
+	}
+
+	if (!isRelayConnected()) {
+		updateMessageItem(roomId, messageId, (item) => ({
+			...item,
+			status: "sent",
+			errorReason: undefined,
+			timestamp: Date.now(),
+		}));
+		return;
+	}
+
+	updateMessageItem(roomId, messageId, (item) => ({
+		...item,
+		status: "sending",
+		errorReason: undefined,
+		timestamp: Date.now(),
+	}));
+
+	const session = sessionStore.state;
+	void getRelayAdapter()
+		.sendMessage({
+			roomId,
+			text: target.text,
+			mode: target.mode,
+			aesEngine: target.aesEngine ?? session.aesEngine,
+		})
+		.then(() => {
+			updateMessageItem(roomId, messageId, (item) => ({
+				...item,
+				status: "sent",
+				errorReason: undefined,
+			}));
+		})
+		.catch((error: unknown) => {
+			updateMessageItem(roomId, messageId, (item) => ({
+				...item,
+				status: "failed",
+				errorReason:
+					error instanceof Error ? error.message : "Mesaj gönderilemedi.",
+			}));
+		});
+}
+
+export function dismissFailedMessage(roomId: string, messageId: string): void {
+	chatStore.setState((state) => {
+		const existing = state.messagesByRoom[roomId] ?? [];
+		const next = existing.filter((item) => item.id !== messageId);
+		if (next.length === existing.length) {
+			return state;
+		}
+		return {
+			...state,
+			messagesByRoom: {
+				...state.messagesByRoom,
+				[roomId]: next,
+			},
+		};
+	});
+}
+
+export function appendSystemMessage(
+	roomId: string,
+	text: string,
+	systemTone: SystemMessageTone = "info",
+): void {
+	const trimmed = text.trim();
+	if (!trimmed) {
+		return;
+	}
+	const room = roomStore.state.rooms.find((item) => item.id === roomId);
+	const systemMessage: ChatMessage = {
+		id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+		roomId,
+		from: "system",
+		fromName: "Sistem",
+		mode: room?.mode ?? "SECURE",
+		text: trimmed,
+		timestamp: Date.now(),
+		status: "sent",
+		isSystem: true,
+		systemTone,
+	};
+
+	chatStore.setState((prev) => ({
+		...prev,
+		messagesByRoom: {
+			...prev.messagesByRoom,
+			[roomId]: [...(prev.messagesByRoom[roomId] ?? []), systemMessage],
+		},
+	}));
+}
+
+export function sendMessageWithAttachments(
+	roomId: string,
+	payload: {
+		text: string;
+		files: File[];
+		modeOverride?: SecurityMode;
+		aesEngine?: AesEngine;
+	},
+): void {
+	const trimmed = payload.text.trim();
+	const files = payload.files;
+	if (!trimmed && files.length === 0) {
+		return;
+	}
+
+	if (files.length === 0) {
+		sendMessage(roomId, trimmed, payload.modeOverride, payload.aesEngine);
+		return;
+	}
+
+	const generation = getRoomGeneration(roomId);
+	const session = sessionStore.state;
+	const room = roomStore.state.rooms.find((item) => item.id === roomId);
+	const resolvedMode = resolveEffectiveSecurityMode(
+		room?.mode,
+		payload.modeOverride,
+		session.mode,
+	);
+	const resolvedEngine =
+		resolvedMode === "SECURE"
+			? (payload.aesEngine ?? session.aesEngine)
+			: undefined;
+	const now = Date.now();
+	const messageId = `msg-${now}-${Math.random().toString(36).slice(2, 7)}`;
+	const connected = isRelayConnected();
+
+	const createdTransfers: FileTransferItem[] = files.map((file, idx) => {
+		const transferId = `file-${now}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+		const resolvedMime =
+			deriveMimeTypeFromFilename(file.name, file.type) ||
+			"application/octet-stream";
+		const description = getFileDescription(file);
+		storeTransferObjectUrl(transferId, file, resolvedMime);
+		return {
+			transferId,
+			roomId,
+			from: session.clientId,
+			fromName: session.displayName,
+			fileName: file.name,
+			mimeType: resolvedMime,
+			...(description ? { description } : {}),
+			sizeBytes: file.size,
+			sha256: createFallbackSha256(file),
+			mode: resolvedMode,
+			...(resolvedEngine ? { aesEngine: resolvedEngine } : {}),
+			direction: "upload",
+			status: connected ? "transferring" : "completed",
+			progress: connected ? 0 : 100,
+			timestamp: now,
+		};
+	});
+
+	const unifiedMessage: ChatMessage = {
+		id: messageId,
+		roomId,
+		from: session.clientId,
+		fromName: session.displayName,
+		mode: resolvedMode,
+		...(resolvedEngine ? { aesEngine: resolvedEngine } : {}),
+		text: trimmed,
+		attachmentIds: createdTransfers.map((item) => item.transferId),
+		timestamp: now,
+		status: connected && trimmed.length > 0 ? "sending" : "sent",
+	};
+
+	chatStore.setState((prev) => ({
+		...prev,
+		messagesByRoom: {
+			...prev.messagesByRoom,
+			[roomId]: [...(prev.messagesByRoom[roomId] ?? []), unifiedMessage],
+		},
+		transfersByRoom: {
+			...prev.transfersByRoom,
+			[roomId]: [...(prev.transfersByRoom[roomId] ?? []), ...createdTransfers],
+		},
+	}));
+
+	if (connected) {
+		if (trimmed.length > 0) {
+			void getRelayAdapter()
+				.sendMessage({
+					roomId,
+					text: trimmed,
+					mode: resolvedMode,
+					aesEngine: resolvedEngine ?? session.aesEngine,
+				})
+				.then(() => {
+					updateMessageItem(roomId, messageId, (item) => ({
+						...item,
+						status: "sent",
+						errorReason: undefined,
+					}));
+				})
+				.catch((error: unknown) => {
+					updateMessageItem(roomId, messageId, (item) => ({
+						...item,
+						status: "failed",
+						errorReason:
+							error instanceof Error ? error.message : "Mesaj gönderilemedi.",
+					}));
+				});
+		}
+
+		createdTransfers.forEach((transfer, idx) => {
+			const file = files[idx];
+			if (!file) {
+				return;
+			}
+			const controller = new AbortController();
+			activeWsTransferControllers.set(transfer.transferId, controller);
+			void getRelayAdapter()
+				.sendFile(
+					{
+						roomId,
+						file,
+						mode: resolvedMode,
+						aesEngine: resolvedEngine ?? session.aesEngine,
+					},
+					{
+						signal: controller.signal,
+						onProgress: (progress) => {
+							if (getRoomGeneration(roomId) !== generation) {
+								return;
+							}
+							const isDone = progress >= 100;
+							updateTransferItem(
+								roomId,
+								transfer.transferId,
+								(current) => ({
+									...current,
+									progress,
+									status: isDone ? "completed" : "transferring",
+								}),
+								{ skipPersist: !isDone },
+							);
+						},
+					},
+				)
+				.then((result) => {
+					activeWsTransferControllers.delete(transfer.transferId);
+					if (getRoomGeneration(roomId) !== generation) {
+						return;
+					}
+					updateTransferItem(roomId, transfer.transferId, (current) => ({
+						...current,
+						sha256: result.sha256 || current.sha256,
+						progress: 100,
+						status: "completed",
+						errorReason: undefined,
+					}));
+				})
+				.catch((error: unknown) => {
+					activeWsTransferControllers.delete(transfer.transferId);
+					if (
+						controller.signal.aborted ||
+						getRoomGeneration(roomId) !== generation
+					) {
+						return;
+					}
+					updateTransferItem(roomId, transfer.transferId, (current) => ({
+						...current,
+						status: "failed",
+						errorReason:
+							error instanceof Error ? error.message : "Dosya gönderilemedi.",
+					}));
+				});
+		});
+		return;
+	}
+
+	createdTransfers.forEach((transfer, idx) => {
+		const file = files[idx];
+		if (!file) {
+			return;
+		}
+		void computeFileSha256(file).then((sha256) => {
+			if (getRoomGeneration(roomId) !== generation) {
+				return;
+			}
+			updateTransferItem(roomId, transfer.transferId, (current) => ({
+				...current,
+				sha256,
+			}));
+		});
+	});
+}
+
+export function startFileDownload(roomId: string, transferId: string): void {
+	if (!isRelayConnected()) {
+		return;
+	}
+	const generation = getRoomGeneration(roomId);
+	const controller = new AbortController();
+	activeWsTransferControllers.set(transferId, controller);
+
+	updateTransferItem(roomId, transferId, (item) => ({
+		...item,
+		direction: "download",
+		status: "transferring",
+		errorReason: undefined,
+		progress: 0,
+	}));
+
+	void getRelayAdapter()
+		.downloadFile(roomId, transferId, {
+			signal: controller.signal,
+			onProgress: (progress) => {
+				if (getRoomGeneration(roomId) !== generation) {
+					return;
+				}
+				updateTransferItem(
+					roomId,
+					transferId,
+					(item) => ({
+						...item,
+						progress,
+						status: progress >= 100 ? "completed" : "transferring",
+					}),
+					{ skipPersist: progress < 100 },
+				);
+			},
+		})
+		.then((blob) => {
+			activeWsTransferControllers.delete(transferId);
+			if (getRoomGeneration(roomId) !== generation) {
+				return;
+			}
+			if (blob) {
+				const matched = (chatStore.state.transfersByRoom[roomId] ?? []).find(
+					(item) => item.transferId === transferId,
+				);
+				const fileName = matched?.fileName ?? transferId;
+				const mimeType =
+					matched?.mimeType || blob.type || "application/octet-stream";
+				storeTransferObjectUrl(
+					transferId,
+					new File([blob], fileName, { type: mimeType }),
+					mimeType,
+				);
+			}
+			updateTransferItem(roomId, transferId, (item) => ({
+				...item,
+				progress: 100,
+				status: "completed",
+				errorReason: undefined,
+			}));
+		})
+		.catch((error: unknown) => {
+			activeWsTransferControllers.delete(transferId);
+			if (
+				controller.signal.aborted ||
+				getRoomGeneration(roomId) !== generation
+			) {
+				return;
+			}
+			updateTransferItem(roomId, transferId, (item) => ({
+				...item,
+				status: "failed",
+				errorReason:
+					error instanceof Error ? error.message : "Dosya indirilemedi.",
+			}));
+		});
+}
+
+export function cancelFileTransfer(roomId: string, transferId: string): void {
+	abortWsTransfer(transferId);
+
+	const target = (chatStore.state.transfersByRoom[roomId] ?? []).find(
+		(item) => item.transferId === transferId,
+	);
+	if (!target) {
+		return;
+	}
+
+	if (target.direction === "upload") {
+		revokeTransferBlob(transferId);
+		chatStore.setState((prev) => ({
+			...prev,
+			transfersByRoom: {
+				...prev.transfersByRoom,
+				[roomId]: (prev.transfersByRoom[roomId] ?? []).filter(
+					(item) => item.transferId !== transferId,
+				),
+			},
+			messagesByRoom: {
+				...prev.messagesByRoom,
+				[roomId]: (prev.messagesByRoom[roomId] ?? []).flatMap((msg) => {
+					if (!msg.attachmentIds?.includes(transferId)) {
+						return [msg];
+					}
+					const remaining = msg.attachmentIds.filter((id) => id !== transferId);
+					if (remaining.length === 0 && msg.text.trim().length === 0) {
+						return [];
+					}
+					return [
+						{
+							...msg,
+							attachmentIds: remaining.length > 0 ? remaining : undefined,
+						},
+					];
+				}),
+			},
+		}));
+		return;
+	}
+
+	updateTransferItem(roomId, transferId, (item) => ({
+		...item,
+		status: "pending",
+		progress: 0,
+		errorReason: undefined,
+	}));
+}
+
+export function cancelUploadBatch(roomId: string, transferIds: string[]): void {
+	for (const transferId of transferIds) {
+		cancelFileTransfer(roomId, transferId);
+	}
+}
+
+export function retryFileTransfer(roomId: string, transferId: string): void {
+	const target = (chatStore.state.transfersByRoom[roomId] ?? []).find(
+		(item) => item.transferId === transferId,
+	);
+	if (!target) {
+		return;
+	}
+	if (target.direction === "download") {
+		startFileDownload(roomId, transferId);
+		return;
+	}
+	updateTransferItem(roomId, transferId, (item) => ({
+		...item,
+		status: "completed",
+		progress: 100,
+		errorReason: undefined,
+	}));
+}
+
+export function ingestIncomingMessage(message: ChatMessage): void {
+	chatStore.setState((prev) => {
+		const existing = prev.messagesByRoom[message.roomId] ?? [];
+		if (existing.some((item) => item.id === message.id)) {
+			return prev;
+		}
+		return {
+			...prev,
+			messagesByRoom: {
+				...prev.messagesByRoom,
+				[message.roomId]: [...existing, message],
+			},
+		};
+	});
+}
+
+export function ingestIncomingTransferStart(transfer: FileTransferItem): void {
+	chatStore.setState((prev) => {
+		const existing = prev.transfersByRoom[transfer.roomId] ?? [];
+		if (existing.some((item) => item.transferId === transfer.transferId)) {
+			return prev;
+		}
+		return {
+			...prev,
+			transfersByRoom: {
+				...prev.transfersByRoom,
+				[transfer.roomId]: [...existing, transfer],
+			},
+		};
+	});
+}
+
+export function updateIncomingTransferProgress(
+	roomId: string,
+	transferId: string,
+	progress: number,
+): void {
+	updateTransferItem(
+		roomId,
+		transferId,
+		(item) => ({
+			...item,
+			progress,
+			status: progress >= 100 ? "completed" : "transferring",
+		}),
+		{ skipPersist: true },
+	);
+}
+
+export function completeIncomingTransfer(
+	transferId: string,
+	sha256?: string,
+): void {
+	chatStore.setState((prev) => {
+		for (const [roomId, transfers] of Object.entries(prev.transfersByRoom)) {
+			if (!transfers.some((item) => item.transferId === transferId)) {
+				continue;
+			}
+			return {
+				...prev,
+				transfersByRoom: {
+					...prev.transfersByRoom,
+					[roomId]: transfers.map((item) =>
+						item.transferId === transferId
+							? {
+									...item,
+									progress: 100,
+									status: "completed",
+									errorReason: undefined,
+									...(sha256 ? { sha256 } : {}),
+								}
+							: item,
+					),
+				},
+			};
+		}
+		return prev;
+	});
+}
+
+export function jumpToTimelineEntry(id: string): void {
+	chatStore.setState((prev) => ({
+		...prev,
+		jumpTarget: { id, nonce: Date.now() },
+	}));
+}
+
+export function inspectTimelineEntry(entryId: string | null): void {
+	chatStore.setState((prev) => ({
+		...prev,
+		inspectedEntryId: entryId,
+		inspectNonce: prev.inspectNonce + 1,
+	}));
+	if (entryId !== null) {
+		setSearchPanelOpen(false);
+		setRightPanel("inspector");
+	}
+}
+
+export function setInspectedEntryId(inspectedEntryId: string | null): void {
+	chatStore.setState((prev) => ({ ...prev, inspectedEntryId }));
+}
+
+export function purgeRoomChatData(roomId: string): void {
+	roomPurgeGeneration.set(roomId, getRoomGeneration(roomId) + 1);
+
+	const currentState = chatStore.state;
+	const roomMessages = currentState.messagesByRoom[roomId] ?? [];
+	const roomTransfers = currentState.transfersByRoom[roomId] ?? [];
+
+	const msgIds = roomMessages.map((msg) => msg.id);
+	const transferIds = roomTransfers.map((transfer) => transfer.transferId);
+
+	for (const transferId of transferIds) {
+		abortWsTransfer(transferId);
+	}
+
+	revokeTransferBlobs(transferIds);
+	clearChatRoomUi(roomId);
+
+	const roomEntryIds = new Set<string>([...msgIds, ...transferIds]);
+
+	chatStore.setState((prev) => {
+		const nextMessagesByRoom = { ...prev.messagesByRoom };
+		delete nextMessagesByRoom[roomId];
+
+		const nextTransfersByRoom = { ...prev.transfersByRoom };
+		delete nextTransfersByRoom[roomId];
+
+		const nextCursorByRoom = { ...prev.historyCursorByRoom };
+		delete nextCursorByRoom[roomId];
+
+		const nextHasMoreByRoom = { ...prev.hasMoreHistoryByRoom };
+		delete nextHasMoreByRoom[roomId];
+
+		const nextLoadingByRoom = { ...prev.isLoadingHistoryByRoom };
+		delete nextLoadingByRoom[roomId];
+
+		return {
+			...prev,
+			messagesByRoom: nextMessagesByRoom,
+			transfersByRoom: nextTransfersByRoom,
+			historyCursorByRoom: nextCursorByRoom,
+			hasMoreHistoryByRoom: nextHasMoreByRoom,
+			isLoadingHistoryByRoom: nextLoadingByRoom,
+			inspectedEntryId:
+				prev.inspectedEntryId && roomEntryIds.has(prev.inspectedEntryId)
+					? null
+					: prev.inspectedEntryId,
+		};
+	});
+}
