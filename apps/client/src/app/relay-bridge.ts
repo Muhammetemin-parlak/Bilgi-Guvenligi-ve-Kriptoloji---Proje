@@ -1,0 +1,82 @@
+import {
+	chatStore,
+	completeIncomingTransfer,
+	ingestIncomingMessage,
+	ingestIncomingTransferStart,
+	purgeRoomChatData,
+} from "@/features/chat";
+import { storeTransferObjectUrl } from "@/features/files";
+import {
+	applyRemoteRoomDestroyed,
+	applyRemoteRoomMembers,
+	applyRemoteRoomUpdated,
+} from "@/features/rooms";
+import { setSessionStatus } from "@/features/session";
+import { attachWireFrameRelay, getRelayAdapter } from "@/transport";
+
+/**
+ * Subscribes once at the app boundary to forward inbound transport push
+ * events and wire frames into feature stores without introducing store cycles.
+ */
+export function startRelayBridge(): () => void {
+	const adapter = getRelayAdapter();
+	const unsubWire = attachWireFrameRelay(adapter);
+	const unsubStatus = adapter.onStatusChange((status) => {
+		setSessionStatus(status);
+	});
+
+	// could be more scalable with typed handler map
+	const unsubEvents = adapter.onEvent((event) => {
+		switch (event.type) {
+			case "chat.message":
+				ingestIncomingMessage(event.message);
+				break;
+			case "room.updated":
+				applyRemoteRoomUpdated(event.room);
+				break;
+			case "room.destroyed":
+				applyRemoteRoomDestroyed(event.roomId, event.reason);
+				purgeRoomChatData(event.roomId);
+				break;
+			case "room.members":
+				applyRemoteRoomMembers(event.roomId, event.members);
+				break;
+			case "file.start":
+			case "file.available":
+				ingestIncomingTransferStart(event.transfer);
+				break;
+			case "file.complete": {
+				// Binary Large Object (BLOB) data is only available if the transfer was received in this session
+				if (event.blob) {
+					// If the transfer was initiated in this session, we can find the original transfer metadata to get the file name and MIME type.
+					const matchedTransfer = Object.values(chatStore.state.transfersByRoom)
+						.flat()
+						.find((item) => item.transferId === event.transferId);
+					const fileName = matchedTransfer?.fileName ?? event.transferId;
+					const mimeType =
+						matchedTransfer?.mimeType ||
+						event.blob.type ||
+						"application/octet-stream";
+					const file = new File([event.blob], fileName, { type: mimeType });
+					storeTransferObjectUrl(event.transferId, file, mimeType);
+				}
+				completeIncomingTransfer(event.transferId, event.sha256);
+				break;
+			}
+			case "file.chunk":
+			case "clients.list":
+				break;
+		}
+	});
+
+	let cleanedUp = false;
+	return () => {
+		if (cleanedUp) {
+			return;
+		}
+		cleanedUp = true;
+		unsubWire();
+		unsubStatus();
+		unsubEvents();
+	};
+}

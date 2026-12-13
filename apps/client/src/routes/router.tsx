@@ -1,0 +1,111 @@
+import {
+	createRootRoute,
+	createRoute,
+	createRouter,
+	Outlet,
+	redirect,
+	useNavigate,
+} from "@tanstack/react-router";
+import { Shield } from "lucide-react";
+import { AppShell } from "@/app/AppShell";
+import { Button, EmptyState } from "@/components/ui";
+import { LandingPage } from "@/features/landing";
+import { isSetupComplete } from "@/features/session";
+import { SetupPage } from "@/features/setup";
+import { LobbyRouteView } from "./LobbyRouteView";
+import { RoomRouteView } from "./RoomRouteView";
+
+function NotFoundView() {
+	const navigate = useNavigate();
+	return (
+		<div className="flex h-screen w-screen items-center justify-center bg-background p-8">
+			<EmptyState
+				icon={<Shield className="h-6 w-6 text-muted-foreground" />}
+				title="Sayfa bulunamadı"
+				description="Aradığınız sayfa mevcut değil veya taşınmış olabilir."
+				label="Sayfa bulunamadı"
+				action={
+					<Button
+						type="button"
+						variant="primary"
+						onClick={() => void navigate({ to: "/" })}
+					>
+						<span>Ana Sayfaya Dön</span>
+					</Button>
+				}
+			/>
+		</div>
+	);
+}
+
+const rootRoute = createRootRoute({
+	component: () => <Outlet />,
+	notFoundComponent: NotFoundView,
+});
+
+const landingRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/",
+	component: LandingPage,
+});
+
+const setupRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/setup",
+	component: SetupPage,
+});
+
+const workspaceLayoutRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	id: "workspace",
+	component: AppShell,
+	beforeLoad: () => {
+		if (!isSetupComplete()) {
+			throw redirect({ to: "/setup" });
+		}
+	},
+});
+
+const roomsIndexRoute = createRoute({
+	getParentRoute: () => workspaceLayoutRoute,
+	path: "/rooms",
+	component: LobbyRouteView,
+});
+
+interface RoomSearch {
+	code?: string;
+}
+
+const roomRoute = createRoute({
+	getParentRoute: () => workspaceLayoutRoute,
+	path: "/rooms/$roomId",
+	validateSearch: (search: Record<string, unknown>): RoomSearch => {
+		// The default search parser turns numeric-looking codes into numbers.
+		const raw = search.code;
+		const code =
+			typeof raw === "number"
+				? String(raw)
+				: typeof raw === "string"
+					? raw
+					: "";
+		return code.length > 0 ? { code } : {};
+	},
+	component: RoomRouteView,
+});
+
+const routeTree = rootRoute.addChildren([
+	landingRoute,
+	setupRoute,
+	workspaceLayoutRoute.addChildren([roomsIndexRoute, roomRoute]),
+]);
+
+export const router = createRouter({
+	routeTree,
+	defaultPreload: "intent",
+});
+
+declare module "@tanstack/react-router" {
+	interface Register {
+		router: typeof router;
+	}
+}
