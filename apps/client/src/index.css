@@ -1,1 +1,119 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root,
+:root[data-theme="dark"],
+.dark {
+	/* Enforce >= 13px minimum readable font scale across Arc UI and Tailwind surfaces */
+	--text-xs: 0.8125rem;
+	--text-sm: 0.875rem;
+	--text-base: 0.9375rem;
+
+	--card: var(--surface, #16171a);
+	--card-foreground: var(--foreground, #f2f3f5);
+	--popover: var(--surface-raised, #202227);
+	--popover-foreground: var(--foreground, #f2f3f5);
+	--primary: #7747ff;
+	--primary-foreground: #ffffff;
+	--secondary: var(--surface, #1a1b1f);
+	--secondary-foreground: var(--text-secondary, #dbdee1);
+	--muted: var(--surface-muted, #24262b);
+	--muted-foreground: var(--text-muted, #949ba4);
+	--destructive: var(--danger, #e5535b);
+	--destructive-foreground: #ffffff;
+	--input: var(--surface-raised, #202227);
+	--ring: var(--accent, #a78bff);
+	--radius: 0.75rem;
+
+	--surface-1: var(--surface, #16171a);
+	--surface-2: var(--background, #111214);
+	--surface-3: var(--surface-raised, #202227);
+	--surface-4: var(--surface-muted, #2b2d33);
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent-subtle);
+	--color-accent-foreground: var(--foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-surface-1: var(--surface-1);
+	--color-surface-2: var(--surface-2);
+	--color-surface-3: var(--surface-3);
+	--color-surface-4: var(--surface-4);
+	--color-success: var(--success);
+	--color-warning: var(--warning);
+	--radius-sm: calc(var(--radius) - 4px);
+	--radius-md: calc(var(--radius) - 2px);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+	html {
+		color-scheme: dark;
+		font-family: var(--font-body);
+		font-size: 16px;
+	}
+
+	* {
+		border-color: var(--border);
+	}
+
+	body {
+		background-color: var(--background);
+		color: var(--foreground);
+		font-size: 0.9375rem;
+	}
+}
+
+@keyframes kripto-box-shimmer {
+	0% {
+		transform: translateX(-100%);
+	}
+	100% {
+		transform: translateX(100%);
+	}
+}
+
+.box-shimmer {
+	position: relative;
+	overflow: hidden;
+}
+
+.box-shimmer::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background: linear-gradient(
+		105deg,
+		transparent 20%,
+		color-mix(in oklab, var(--foreground) 9%, transparent) 50%,
+		transparent 80%
+	);
+	animation: kripto-box-shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.box-shimmer::after {
+		animation: none;
+		display: none;
+	}
+}
