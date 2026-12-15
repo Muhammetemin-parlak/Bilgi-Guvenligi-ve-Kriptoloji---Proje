@@ -8,6 +8,7 @@ import { ChatWorkspace } from "@/features/chat";
 import {
 	clearTerminatedRoom,
 	joinRoomById,
+	joinRoomByIdWithRelay,
 	RoomTerminatedView,
 	roomStore,
 	useRoom,
@@ -57,16 +58,29 @@ export function RoomRouteView() {
 		state.joinedRoomIds.includes(roomId),
 	);
 	const clientId = useSelector(sessionStore, (state) => state.clientId);
+	const sessionStatus = useSelector(sessionStore, (state) => state.status);
 	const isBanned = Boolean(room?.bannedClientIds?.includes(clientId));
 	const isPrivateRoom = room?.visibility === "private";
 
-	// Auto-join private rooms opened through an invite link (`?code=...`).
+	// Auto-join private rooms via invite link (?code=...) and public rooms opened directly by URL.
 	useEffect(() => {
-		if (!code || !isPrivateRoom || isJoined || isBanned) {
+		if (!room || isBanned) {
 			return;
 		}
-		joinRoomById(roomId, code);
-	}, [code, isPrivateRoom, isJoined, isBanned, roomId]);
+		if (isPrivateRoom) {
+			if (code && !isJoined) {
+				if (sessionStatus === "connected") {
+					void joinRoomByIdWithRelay(roomId, code);
+				} else {
+					joinRoomById(roomId, code);
+				}
+			}
+			return;
+		}
+		if (!isJoined) {
+			joinRoomById(roomId);
+		}
+	}, [code, isPrivateRoom, isJoined, isBanned, room, roomId, sessionStatus]);
 
 	const goToRooms = () => void navigate({ to: "/rooms" });
 

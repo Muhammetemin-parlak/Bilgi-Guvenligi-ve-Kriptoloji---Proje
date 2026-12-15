@@ -10,7 +10,10 @@ import {
 } from "@/app/workspace-ui-store";
 import { Button, Dialog, DialogContent, Input } from "@/components/ui";
 import { useRoom } from "../hooks/useRoom";
-import { joinRoomByCode, joinRoomById } from "../store/room-store";
+import {
+	joinRoomByCodeWithRelay,
+	joinRoomByIdWithRelay,
+} from "../store/room-store";
 
 const joinCodeSchema = z
 	.string()
@@ -40,7 +43,10 @@ export function JoinRoomDialog() {
 			setSubmitError(null);
 
 			if (targetRoom) {
-				const result = joinRoomById(targetRoom.id, value.joinCode);
+				const result = await joinRoomByIdWithRelay(
+					targetRoom.id,
+					value.joinCode,
+				);
 				if (!result.ok) {
 					setSubmitError(result.error);
 					return;
@@ -53,7 +59,7 @@ export function JoinRoomDialog() {
 				return;
 			}
 
-			const result = joinRoomByCode(value.joinCode);
+			const result = await joinRoomByCodeWithRelay(value.joinCode);
 			if (!result.ok) {
 				setSubmitError(result.error);
 				return;

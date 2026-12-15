@@ -69,6 +69,7 @@ export {
 	cancelUploadBatch,
 	chatStore,
 	completeIncomingTransfer,
+	failIncomingTransfer,
 	type HistoryCursor,
 	hasMoreRoomHistory,
 	ingestIncomingMessage,

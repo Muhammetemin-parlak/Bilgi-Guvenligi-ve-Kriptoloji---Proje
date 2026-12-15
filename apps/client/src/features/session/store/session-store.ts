@@ -159,6 +159,7 @@ if (typeof window !== "undefined") {
 }
 
 let handshakeAbortController: AbortController | null = null;
+let connectPromise: Promise<void> | null = null;
 
 export function cancelPendingHandshake(): void {
 	if (handshakeAbortController) {
@@ -191,7 +192,21 @@ export function setSessionStatus(status: SessionStatus): void {
 
 export function setSecurityMode(mode: SecurityMode): void {
 	sessionStore.setState((prev) => ({ ...prev, mode }));
-	syncRelay((adapter) => adapter.setSecurityMode(mode));
+	syncRelay((adapter) =>
+		adapter.setSecurityMode(mode).then(() => {
+			if (mode === "SECURE") {
+				const metrics = adapter.getHandshakeMetrics?.() ?? null;
+				if (metrics) {
+					sessionStore.setState((prev) => ({
+						...prev,
+						metrics,
+						handshakeCount: prev.handshakeCount + 1,
+						lastHandshakeAt: Date.now(),
+					}));
+				}
+			}
+		}),
+	);
 }
 
 export function setKeyExchangeMethod(method: KeyExchangeMethod): void {
@@ -215,38 +230,71 @@ export function setHandshakeMetrics(metrics: HandshakeMetrics | null): void {
 	sessionStore.setState((prev) => ({ ...prev, metrics }));
 }
 
-export async function connectSession(): Promise<void> {
+export function connectSession(): Promise<void> {
+	const adapter = getRelayAdapter();
+	if (adapter.getStatus() === "connected") {
+		const metrics = adapter.getHandshakeMetrics?.() ?? null;
+		sessionStore.setState((prev) => ({
+			...prev,
+			status: "connected",
+			...(metrics && !prev.metrics ? { metrics } : {}),
+		}));
+		return Promise.resolve();
+	}
+
+	if (connectPromise) {
+		return connectPromise;
+	}
+
 	cancelPendingHandshake();
 	const controller = new AbortController();
 	handshakeAbortController = controller;
 	const state = sessionStore.state;
 
 	sessionStore.setState((prev) => ({ ...prev, status: "connecting" }));
-	try {
-		await getRelayAdapter().connect({
-			clientId: state.clientId,
-			displayName: state.displayName,
-			avatarUrl: state.avatarUrl,
-			mode: state.mode,
-			method: state.method,
-			signal: controller.signal,
-		});
-		if (handshakeAbortController !== controller) {
-			return;
-		}
-		handshakeAbortController = null;
-		sessionStore.setState((prev) => ({
-			...prev,
-			status: "connected",
-			lastHandshakeAt: Date.now(),
-		}));
-	} catch (error) {
-		if (handshakeAbortController === controller) {
+
+	let active: Promise<void> | null = null;
+	active = (async () => {
+		try {
+			await adapter.connect({
+				clientId: state.clientId,
+				displayName: state.displayName,
+				avatarUrl: state.avatarUrl,
+				mode: state.mode,
+				method: state.method,
+				signal: controller.signal,
+			});
+			if (handshakeAbortController !== controller) {
+				return;
+			}
 			handshakeAbortController = null;
-			sessionStore.setState((prev) => ({ ...prev, status: "error" }));
+			const metrics = adapter.getHandshakeMetrics?.() ?? null;
+			sessionStore.setState((prev) => ({
+				...prev,
+				status: "connected",
+				...(metrics
+					? {
+							metrics,
+							handshakeCount: prev.handshakeCount + 1,
+						}
+					: {}),
+				lastHandshakeAt: Date.now(),
+			}));
+		} catch (error) {
+			if (handshakeAbortController === controller) {
+				handshakeAbortController = null;
+				sessionStore.setState((prev) => ({ ...prev, status: "error" }));
+			}
+			throw error;
+		} finally {
+			if (connectPromise === active) {
+				connectPromise = null;
+			}
 		}
-		throw error;
-	}
+	})();
+
+	connectPromise = active;
+	return active;
 }
 
 export async function disconnectSession(): Promise<void> {

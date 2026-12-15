@@ -1,6 +1,7 @@
 import {
 	chatStore,
 	completeIncomingTransfer,
+	failIncomingTransfer,
 	ingestIncomingMessage,
 	ingestIncomingTransferStart,
 	purgeRoomChatData,
@@ -46,6 +47,10 @@ export function startRelayBridge(): () => void {
 				ingestIncomingTransferStart(event.transfer);
 				break;
 			case "file.complete": {
+				if (event.errorReason) {
+					failIncomingTransfer(event.transferId, event.errorReason);
+					break;
+				}
 				// Binary Large Object (BLOB) data is only available if the transfer was received in this session
 				if (event.blob) {
 					// If the transfer was initiated in this session, we can find the original transfer metadata to get the file name and MIME type.

@@ -289,6 +289,7 @@ export function sendMessage(
 
 	void getRelayAdapter()
 		.sendMessage({
+			messageId,
 			roomId,
 			text: trimmed,
 			mode: resolvedMode,
@@ -339,6 +340,7 @@ export function retryMessage(roomId: string, messageId: string): void {
 	const session = sessionStore.state;
 	void getRelayAdapter()
 		.sendMessage({
+			messageId,
 			roomId,
 			text: target.text,
 			mode: target.mode,
@@ -501,6 +503,7 @@ export function sendMessageWithAttachments(
 		if (trimmed.length > 0) {
 			void getRelayAdapter()
 				.sendMessage({
+					messageId,
 					roomId,
 					text: trimmed,
 					mode: resolvedMode,
@@ -533,8 +536,12 @@ export function sendMessageWithAttachments(
 			void getRelayAdapter()
 				.sendFile(
 					{
+						transferId: transfer.transferId,
 						roomId,
 						file,
+						...(transfer.description
+							? { description: transfer.description }
+							: {}),
 						mode: resolvedMode,
 						aesEngine: resolvedEngine ?? session.aesEngine,
 					},
@@ -647,19 +654,25 @@ export function startFileDownload(roomId: string, transferId: string): void {
 			if (getRoomGeneration(roomId) !== generation) {
 				return;
 			}
-			if (blob) {
-				const matched = (chatStore.state.transfersByRoom[roomId] ?? []).find(
-					(item) => item.transferId === transferId,
-				);
-				const fileName = matched?.fileName ?? transferId;
-				const mimeType =
-					matched?.mimeType || blob.type || "application/octet-stream";
-				storeTransferObjectUrl(
-					transferId,
-					new File([blob], fileName, { type: mimeType }),
-					mimeType,
-				);
+			if (!blob) {
+				updateTransferItem(roomId, transferId, (item) => ({
+					...item,
+					status: "failed",
+					errorReason: item.errorReason || "Dosya indirilemedi.",
+				}));
+				return;
 			}
+			const matched = (chatStore.state.transfersByRoom[roomId] ?? []).find(
+				(item) => item.transferId === transferId,
+			);
+			const fileName = matched?.fileName ?? transferId;
+			const mimeType =
+				matched?.mimeType || blob.type || "application/octet-stream";
+			storeTransferObjectUrl(
+				transferId,
+				new File([blob], fileName, { type: mimeType }),
+				mimeType,
+			);
 			updateTransferItem(roomId, transferId, (item) => ({
 				...item,
 				progress: 100,
@@ -829,6 +842,35 @@ export function completeIncomingTransfer(
 									status: "completed",
 									errorReason: undefined,
 									...(sha256 ? { sha256 } : {}),
+								}
+							: item,
+					),
+				},
+			};
+		}
+		return prev;
+	});
+}
+
+export function failIncomingTransfer(
+	transferId: string,
+	errorReason: string,
+): void {
+	chatStore.setState((prev) => {
+		for (const [roomId, transfers] of Object.entries(prev.transfersByRoom)) {
+			if (!transfers.some((item) => item.transferId === transferId)) {
+				continue;
+			}
+			return {
+				...prev,
+				transfersByRoom: {
+					...prev.transfersByRoom,
+					[roomId]: transfers.map((item) =>
+						item.transferId === transferId
+							? {
+									...item,
+									status: "failed",
+									errorReason,
 								}
 							: item,
 					),

@@ -1,7 +1,7 @@
 import { Outlet } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { Radar } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { loadInspectorFeature } from "@/app/inspector-loader";
 import { setRightPanel, workspaceUiStore } from "@/app/workspace-ui-store";
 import { SidePanelHeader } from "@/components/SidePanelHeader";
@@ -11,10 +11,17 @@ import { OnlineMembersPanel } from "@/features/members";
 import {
 	CreateRoomDialog,
 	JoinRoomDialog,
+	joinRoomByIdWithRelay,
 	RoomSidebar,
 	roomStore,
+	syncRoomsFromRelay,
 } from "@/features/rooms";
-import { ProfileDrawer, SecurityCenterDrawer } from "@/features/session";
+import {
+	connectSession,
+	ProfileDrawer,
+	SecurityCenterDrawer,
+	sessionStore,
+} from "@/features/session";
 import { useActiveRoomId } from "@/hooks";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { appendRoomNotice, destroyRoomCascade } from "./room-lifecycle";
@@ -79,6 +86,39 @@ function ContextualPanel({
 
 export function AppShell() {
 	const activeRoomId = useActiveRoomId();
+	const activeRoomIdRef = useRef(activeRoomId);
+	activeRoomIdRef.current = activeRoomId;
+
+	useEffect(() => {
+		let cancelled = false;
+		void connectSession()
+			.then(async () => {
+				if (cancelled) {
+					return;
+				}
+				await syncRoomsFromRelay();
+				const targetRoomId = activeRoomIdRef.current;
+				if (cancelled || !targetRoomId) {
+					return;
+				}
+				const state = roomStore.state;
+				const room = state.rooms.find((item) => item.id === targetRoomId);
+				if (
+					room &&
+					!room.bannedClientIds.includes(sessionStore.state.clientId) &&
+					(room.visibility === "public" ||
+						state.joinedRoomIds.includes(room.id))
+				) {
+					await joinRoomByIdWithRelay(room.id);
+				}
+			})
+			.catch(() => {
+				// Keep local/offline fallback state usable when relay server is unreachable.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 	const isRoomsPanelOpen = useSelector(
 		workspaceUiStore,
 		(state) => state.isRoomsPanelOpen,

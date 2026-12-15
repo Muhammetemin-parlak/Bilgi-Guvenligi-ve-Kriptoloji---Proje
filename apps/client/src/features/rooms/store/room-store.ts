@@ -142,10 +142,24 @@ export function setRooms(rooms: RoomSummary[]): void {
 }
 
 export function addRoom(room: RoomSummary): void {
-	roomStore.setState((prev) => ({
-		...prev,
-		rooms: [...prev.rooms.filter((item) => item.id !== room.id), room],
-	}));
+	roomStore.setState((prev) => {
+		const exists = prev.rooms.some((item) => item.id === room.id);
+		const nextRooms = exists
+			? prev.rooms.map((item) => (item.id === room.id ? room : item))
+			: [...prev.rooms, room];
+		const nextExpires =
+			room.ttlMs !== undefined
+				? {
+						...prev.roomExpiresAtByRoom,
+						[room.id]: room.ttlMs ? Date.now() + room.ttlMs : null,
+					}
+				: prev.roomExpiresAtByRoom;
+		return {
+			...prev,
+			rooms: nextRooms,
+			roomExpiresAtByRoom: nextExpires,
+		};
+	});
 }
 
 export function removeRoom(roomId: string): void {
@@ -272,7 +286,12 @@ export async function syncRoomsFromRelay(): Promise<void> {
 		return;
 	}
 	const remoteRooms = await getRelayAdapter().listRooms();
-	setRooms(remoteRooms);
+	const remoteIds = new Set(remoteRooms.map((room) => room.id));
+	roomStore.setState((prev) => ({
+		...prev,
+		rooms: remoteRooms,
+		joinedRoomIds: prev.joinedRoomIds.filter((id) => remoteIds.has(id)),
+	}));
 }
 
 export function createRoom(input: CreateRoomInput): RoomSummary {
@@ -329,7 +348,7 @@ export function createRoom(input: CreateRoomInput): RoomSummary {
 	}));
 
 	syncRelay((adapter) =>
-		adapter.createRoom(input).then((remoteRoom) => {
+		adapter.createRoom({ ...input, id }).then((remoteRoom) => {
 			addRoom(remoteRoom);
 		}),
 	);
@@ -426,6 +445,64 @@ export function joinRoomByCode(
 		return result;
 	}
 	return { ok: true, roomId: target.id };
+}
+
+export async function joinRoomByIdWithRelay(
+	roomId: string,
+	joinCode?: string,
+): Promise<{ ok: true; roomId: string } | { ok: false; error: string }> {
+	if (!isRelayConnected()) {
+		const local = joinRoomById(roomId, joinCode);
+		return local.ok ? { ok: true, roomId } : local;
+	}
+
+	try {
+		await getRelayAdapter().joinRoom({ roomId, joinCode });
+		roomStore.setState((prev) => ({
+			...prev,
+			joinedRoomIds: prev.joinedRoomIds.includes(roomId)
+				? prev.joinedRoomIds
+				: [...prev.joinedRoomIds, roomId],
+		}));
+		return { ok: true, roomId };
+	} catch (error) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : "Odaya katılınamadı.",
+		};
+	}
+}
+
+export async function joinRoomByCodeWithRelay(
+	joinCode: string,
+): Promise<{ ok: true; roomId: string } | { ok: false; error: string }> {
+	const trimmed = joinCode.trim();
+	if (!isRelayConnected()) {
+		return joinRoomByCode(trimmed);
+	}
+
+	try {
+		const result = await getRelayAdapter().joinRoomByCode(trimmed);
+		if (result.room) {
+			addRoom(result.room);
+		}
+		if (result.members) {
+			setRoomMembers(result.roomId, result.members);
+		}
+		roomStore.setState((prev) => ({
+			...prev,
+			joinedRoomIds: prev.joinedRoomIds.includes(result.roomId)
+				? prev.joinedRoomIds
+				: [...prev.joinedRoomIds, result.roomId],
+		}));
+		return { ok: true, roomId: result.roomId };
+	} catch (error) {
+		return {
+			ok: false,
+			error:
+				error instanceof Error ? error.message : "Katılım kodu doğrulanamadı.",
+		};
+	}
 }
 
 function removeRoomMembers(
