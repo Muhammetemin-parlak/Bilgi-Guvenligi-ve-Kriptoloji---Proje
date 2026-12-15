@@ -1,7 +1,8 @@
 const BASE64_ALPHABET =
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-const utf8Encoder = new TextEncoder();
+export const utf8Encoder = new TextEncoder();
+export const utf8Decoder = new TextDecoder();
 
 export function utf8ByteLength(text: string): number {
 	return utf8Encoder.encode(text).byteLength;

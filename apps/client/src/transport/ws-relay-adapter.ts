@@ -12,6 +12,7 @@ import type {
 	HandshakeMetrics,
 	JoinRoomInput,
 	RoomJoinCode,
+	RoomMember,
 	RoomSummary,
 	SendFileInput,
 	SendMessageInput,
@@ -194,11 +195,19 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				timeoutMs: this.requestTimeoutMs,
 			});
 
+			if (this.avatarUrl) {
+				await this.request("session.profile", {
+					displayName: this.displayName,
+					avatarUrl: this.avatarUrl,
+				}).catch(() => undefined);
+			}
+
 			if (params.mode === "SECURE") {
 				this.setStatus("handshaking");
 				const result = await this.cryptoBridge.handshake.startHandshake({
 					method: params.method,
 					rpc: this.rpc,
+					clientId: this.clientId,
 					signal: params.signal,
 				});
 				this.sessionKeyHex = result.sessionKeyHex;
@@ -229,6 +238,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		const result = await this.cryptoBridge.handshake.rekey({
 			method,
 			rpc: this.rpc,
+			clientId: this.clientId,
 		});
 		this.keyExchangeMethod = method;
 		this.sessionKeyHex = result.sessionKeyHex;
@@ -257,6 +267,17 @@ export class WsRelayAdapter implements RelayClientAdapter {
 
 	public async setSecurityMode(mode: SecurityMode): Promise<void> {
 		this.securityMode = mode;
+		if (this.rpc.status !== "open") {
+			return;
+		}
+		if (mode === "INSECURE") {
+			await this.request("session.set-mode", { mode: "INSECURE" });
+			this.sessionKeyHex = null;
+			return;
+		}
+		if (!this.hasSessionKey()) {
+			await this.rekey(this.keyExchangeMethod);
+		}
 	}
 
 	public async setAesEngine(engine: AesEngine): Promise<void> {
@@ -298,15 +319,40 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	}
 
 	public async joinRoom(input: JoinRoomInput): Promise<void> {
-		await this.request("room.join", {
+		const response = await this.request<{
+			roomId?: string;
+			room?: unknown;
+			members?: unknown;
+		}>("room.join", {
 			roomId: input.roomId,
 			joinCode: input.joinCode ?? null,
 		});
-		this.activeRoomId = input.roomId;
+		this.activeRoomId = asString(response?.roomId, input.roomId);
+		const room = parseRoomSummary(response?.room);
+		if (room) {
+			this.emitEvent({ type: "room.updated", room });
+		}
+		if (Array.isArray(response?.members)) {
+			this.emitEvent({
+				type: "room.members",
+				...parseRoomMembersPush({
+					roomId: this.activeRoomId,
+					members: response.members,
+				}),
+			});
+		}
 	}
 
-	public async joinRoomByCode(joinCode: string): Promise<{ roomId: string }> {
-		const response = await this.request<{ roomId?: string }>("room.join", {
+	public async joinRoomByCode(joinCode: string): Promise<{
+		roomId: string;
+		room?: RoomSummary;
+		members?: RoomMember[];
+	}> {
+		const response = await this.request<{
+			roomId?: string;
+			room?: unknown;
+			members?: unknown;
+		}>("room.join", {
 			joinCode,
 		});
 		const roomId = asString(response?.roomId);
@@ -314,7 +360,21 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			throw new Error("Katılım kodu yanıtı geçersiz.");
 		}
 		this.activeRoomId = roomId;
-		return { roomId };
+		const room = parseRoomSummary(response?.room) ?? undefined;
+		const members = Array.isArray(response?.members)
+			? parseRoomMembersPush({ roomId, members: response.members }).members
+			: undefined;
+		if (room) {
+			this.emitEvent({ type: "room.updated", room });
+		}
+		if (members) {
+			this.emitEvent({ type: "room.members", roomId, members });
+		}
+		return {
+			roomId,
+			...(room ? { room } : {}),
+			...(members ? { members } : {}),
+		};
 	}
 
 	public async leaveRoom(roomId: string): Promise<void> {
@@ -382,13 +442,14 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			aesEngine: input.aesEngine,
 		});
 
-		const messageId = createId("m");
+		const messageId = input.messageId ?? createId("m");
 		const timestamp = Date.now();
 		await this.request("message.send", {
 			messageId,
 			to: null,
 			roomId: input.roomId,
 			mode: input.mode,
+			...(input.mode === "SECURE" ? { aesEngine: input.aesEngine } : {}),
 			iv: encrypted.iv,
 			payload: encrypted.payload,
 		});

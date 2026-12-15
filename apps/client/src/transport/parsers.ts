@@ -1,7 +1,10 @@
-import type {
-	AesEngine,
-	KeyExchangeMethod,
-	SecurityMode,
+import {
+	AES_ENGINES,
+	type AesEngine,
+	KEY_EXCHANGE_METHODS,
+	type KeyExchangeMethod,
+	SECURITY_MODES,
+	type SecurityMode,
 } from "@kripto/protocol";
 import type {
 	ChatMessage,
@@ -45,19 +48,23 @@ export function asSecurityMode(
 	value: unknown,
 	fallback: SecurityMode,
 ): SecurityMode {
-	return value === "SECURE" || value === "INSECURE" ? value : fallback;
+	return typeof value === "string" &&
+		(SECURITY_MODES as readonly string[]).includes(value)
+		? (value as SecurityMode)
+		: fallback;
 }
 
 export function asAesEngine(value: unknown, fallback: AesEngine): AesEngine {
-	return value === "MANUAL" || value === "LIBRARY" ? value : fallback;
+	return typeof value === "string" &&
+		(AES_ENGINES as readonly string[]).includes(value)
+		? (value as AesEngine)
+		: fallback;
 }
 
 export function asKeyExchangeMethod(value: unknown): KeyExchangeMethod | null {
-	return value === "RSA-2048" ||
-		value === "DH-2048" ||
-		value === "ECDH" ||
-		value === "KYBER-768"
-		? value
+	return typeof value === "string" &&
+		(KEY_EXCHANGE_METHODS as readonly string[]).includes(value)
+		? (value as KeyExchangeMethod)
 		: null;
 }
 
@@ -132,9 +139,14 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 	if (!clientId) {
 		return null;
 	}
+	const avatarUrl =
+		typeof record.avatarUrl === "string" && record.avatarUrl.length > 0
+			? record.avatarUrl
+			: undefined;
 	return {
 		clientId,
 		name: asString(record.name, clientId),
+		...(avatarUrl ? { avatarUrl } : {}),
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
 		online: asBoolean(record.online, true),
@@ -279,7 +291,7 @@ export function parseChatMessage(
 		aesEngine: asAesEngine(record.aesEngine, defaults.aesEngine),
 		iv: typeof record.iv === "string" ? record.iv : null,
 		payload: asString(record.payload),
-		timestamp: asNumber(record.timestamp, Date.now()),
+		timestamp: asNumber(record.timestamp, asNumber(record.ts, Date.now())),
 	};
 }
 

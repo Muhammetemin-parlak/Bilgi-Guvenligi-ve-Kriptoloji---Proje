@@ -114,6 +114,7 @@ export interface HandshakeMetrics {
 }
 
 export interface CreateRoomInput {
+	id?: string;
 	name: string;
 	description?: string;
 	visibility: RoomVisibility;
@@ -129,6 +130,7 @@ export interface JoinRoomInput {
 }
 
 export interface SendMessageInput {
+	messageId?: string;
 	roomId: string;
 	text: string;
 	mode: SecurityMode;
@@ -136,8 +138,10 @@ export interface SendMessageInput {
 }
 
 export interface SendFileInput {
+	transferId?: string;
 	roomId: string;
 	file: File;
+	description?: string;
 	mode: SecurityMode;
 	aesEngine: AesEngine;
 }

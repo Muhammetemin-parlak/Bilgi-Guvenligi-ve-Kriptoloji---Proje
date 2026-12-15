@@ -1,21 +1,16 @@
-import type {
-	Envelope,
-	ErrorCode,
-	PushEnvelope,
-	ReqEnvelope,
-	ResEnvelope,
+import {
+	type Envelope,
+	type ErrorCode,
+	MAX_FRAME_BYTES,
+	PROTOCOL_VERSION,
+	type PushEnvelope,
+	type ReqEnvelope,
+	type ResEnvelope,
 } from "@kripto/protocol";
 import { utf8ByteLength } from "../lib/encoding.ts";
 import { createAbortError, isRecord } from "./parsers.ts";
 
-/**
- * Browser-safe subset of the Envelope v1 constants.
- *
- * The protocol package re-exports Buffer-based helpers, so this module inlines
- * the numeric constants instead of importing runtime values from it.
- */
-export const PROTOCOL_VERSION = 1;
-export const MAX_FRAME_BYTES = 1_048_576;
+export { MAX_FRAME_BYTES, PROTOCOL_VERSION };
 export const MAX_IN_FLIGHT = 64;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 

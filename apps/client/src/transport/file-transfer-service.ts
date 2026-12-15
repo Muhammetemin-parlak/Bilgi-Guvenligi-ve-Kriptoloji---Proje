@@ -1,4 +1,8 @@
-import type { AesEngine, SecurityMode } from "@kripto/protocol";
+import {
+	type AesEngine,
+	FILE_CHUNK_SIZE_BYTES,
+	type SecurityMode,
+} from "@kripto/protocol";
 import type { FileTransferItem, SendFileInput } from "../types/domain.ts";
 import type { CryptoBridge } from "./crypto-bridge.ts";
 import {
@@ -13,7 +17,7 @@ import type { RelayPushEvent, SendFileCallbacks } from "./relay-adapter.ts";
 import type { RpcSocket } from "./rpc-socket.ts";
 
 /** Payload size of a single `file.chunk` frame: 64 KiB. */
-export const WS_FILE_CHUNK_SIZE_BYTES = 65_536;
+export const WS_FILE_CHUNK_SIZE_BYTES = FILE_CHUNK_SIZE_BYTES;
 
 export interface FileTransferServiceOptions {
 	rpc: RpcSocket;
@@ -107,7 +111,7 @@ export class FileTransferService {
 			throw new Error("Boş dosyalar aktarılamaz.");
 		}
 
-		const transferId = createId("transfer");
+		const transferId = input.transferId ?? createId("transfer");
 		const controller = new AbortController();
 		this.activeUploads.set(transferId, controller);
 
@@ -141,6 +145,7 @@ export class FileTransferService {
 			fromName: this.getDisplayName(),
 			fileName,
 			mimeType,
+			...(input.description ? { description: input.description } : {}),
 			sizeBytes: input.file.size,
 			sha256: "",
 			mode,
@@ -166,10 +171,12 @@ export class FileTransferService {
 					roomId: input.roomId,
 					fileName,
 					mimeType,
+					...(input.description ? { description: input.description } : {}),
 					sizeBytes: input.file.size,
 					totalChunks,
 					sha256: transfer.sha256,
 					mode,
+					...(mode === "SECURE" ? { aesEngine } : {}),
 				},
 				{
 					signal: controller.signal,
@@ -328,6 +335,9 @@ export class FileTransferService {
 			aesEngine: this.getAesEngine(),
 			roomId: this.getActiveRoomId() ?? "",
 		});
+		if (available) {
+			transfer.status = "pending";
+		}
 		const pending = this.pendingDownloads.get(transfer.transferId);
 
 		if (pending) {
@@ -410,7 +420,14 @@ export class FileTransferService {
 				});
 			})
 			.catch((error) => {
-				this.finishDownload(pending, null, toErrorMessage(error));
+				const reason = toErrorMessage(error);
+				this.finishDownload(pending, null, reason);
+				this.emitEvent({
+					type: "file.complete",
+					transferId,
+					blob: null,
+					errorReason: reason,
+				});
 			});
 	}
 
@@ -430,25 +447,56 @@ export class FileTransferService {
 		}
 
 		pending.queue = pending.queue
-			.then(() => {
+			.then(async () => {
 				if (this.pendingDownloads.get(transferId) !== pending) {
 					return;
 				}
 
-				const blob = createBlobFromChunks(
-					pending.chunks,
-					pending.metadata?.mimeType ?? "application/octet-stream",
-				);
+				const mimeType =
+					pending.metadata?.mimeType ?? "application/octet-stream";
+				const fileName = pending.metadata?.fileName ?? transferId;
+				const blob = createBlobFromChunks(pending.chunks, mimeType);
+				const expectedSha256 = (sha256 || pending.metadata?.sha256 || "")
+					.trim()
+					.toLowerCase();
+
+				if (blob && expectedSha256.length > 0 && typeof File !== "undefined") {
+					const actualSha256 = (
+						await this.cryptoBridge.files.computeSha256(
+							new File([blob], fileName, { type: mimeType }),
+						)
+					).toLowerCase();
+					if (actualSha256 !== expectedSha256) {
+						const reason = "Dosya SHA-256 bütünlük doğrulaması başarısız oldu.";
+						this.finishDownload(pending, null, reason);
+						this.emitEvent({
+							type: "file.complete",
+							transferId,
+							blob: null,
+							sha256: actualSha256,
+							errorReason: reason,
+						});
+						return;
+					}
+				}
+
 				this.finishDownload(pending, blob);
 				this.emitEvent({
 					type: "file.complete",
 					transferId,
 					blob,
-					...(sha256 ? { sha256 } : {}),
+					...(expectedSha256 ? { sha256: expectedSha256 } : {}),
 				});
 			})
 			.catch((error) => {
-				this.finishDownload(pending, null, toErrorMessage(error));
+				const reason = toErrorMessage(error);
+				this.finishDownload(pending, null, reason);
+				this.emitEvent({
+					type: "file.complete",
+					transferId,
+					blob: null,
+					errorReason: reason,
+				});
 			});
 	}
 

@@ -87,6 +87,7 @@ export type RelayPushEvent =
 			transferId: string;
 			blob: Blob | null;
 			sha256?: string;
+			errorReason?: string;
 	  }
 	| { type: "file.available"; transfer: FileTransferItem };
 
@@ -99,6 +100,7 @@ export type RelayPushEvent =
 export interface RelayClientAdapter {
 	getMode(): RelayMode;
 	getStatus(): SessionStatus;
+	getHandshakeMetrics?(): HandshakeMetrics | null;
 	connect(params: RelayConnectParams): Promise<void>;
 	disconnect(): Promise<void>;
 	rekey(method: KeyExchangeMethod): Promise<HandshakeMetrics>;
@@ -112,7 +114,11 @@ export interface RelayClientAdapter {
 	createRoom(input: CreateRoomInput): Promise<RoomSummary>;
 	updateRoom(roomId: string, input: UpdateRoomInput): Promise<RoomSummary>;
 	joinRoom(input: JoinRoomInput): Promise<void>;
-	joinRoomByCode(joinCode: string): Promise<{ roomId: string }>;
+	joinRoomByCode(joinCode: string): Promise<{
+		roomId: string;
+		room?: RoomSummary;
+		members?: RoomMember[];
+	}>;
 	leaveRoom(roomId: string): Promise<void>;
 	destroyRoom(roomId: string, reason?: string): Promise<void>;
 	createJoinCode(roomId: string, ttlMs: number | null): Promise<RoomJoinCode>;

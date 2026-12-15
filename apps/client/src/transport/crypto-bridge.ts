@@ -17,6 +17,7 @@ export { base64ToBytes, bytesToBase64, createFallbackSha256 };
 export interface HandshakeParams {
 	method: KeyExchangeMethod;
 	rpc: RpcSocket;
+	clientId?: string;
 	signal?: AbortSignal;
 }
 
