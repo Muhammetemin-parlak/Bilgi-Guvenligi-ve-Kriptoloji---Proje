@@ -1,9 +1,14 @@
 import { ServerApp } from "./server-app.ts";
 
-const port = Number(process.env.PORT ?? 8080);
+const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? "0.0.0.0";
+const storageDir = process.env.STORAGE_DIR;
 
-const app = new ServerApp({ port, host });
+const app = new ServerApp({
+  port,
+  host,
+  ...(storageDir ? { storageDir } : {}),
+});
 
 async function main(): Promise<void> {
   await app.start();

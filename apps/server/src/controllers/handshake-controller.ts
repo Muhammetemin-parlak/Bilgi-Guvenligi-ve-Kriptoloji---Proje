@@ -57,6 +57,7 @@ export interface HandshakeControllerDeps {
   sessionStore: SessionStore;
   kxOrchestrator: KeyExchangeOrchestrator;
   logger: ServerLogger;
+  onSecurityChanged?: (clientId: string) => void;
 }
 
 /**
@@ -71,11 +72,13 @@ export class HandshakeController {
   private readonly sessionStore: SessionStore;
   private readonly kxOrchestrator: KeyExchangeOrchestrator;
   private readonly logger: ServerLogger;
+  private readonly onSecurityChanged?: (clientId: string) => void;
 
   constructor(deps: HandshakeControllerDeps) {
     this.sessionStore = deps.sessionStore;
     this.kxOrchestrator = deps.kxOrchestrator;
     this.logger = deps.logger;
+    this.onSecurityChanged = deps.onSecurityChanged;
   }
 
   /** Üç rotayı router'a kaydeder. ServerApp.registerRoutes() içinden tek satırla çağrılır. */
@@ -97,6 +100,7 @@ export class HandshakeController {
    */
   public handleSetMode(ctx: RequestContext, data: SetModePayload): void {
     this.sessionStore.setSecurityContext(ctx.clientId, data.mode, null, null);
+    this.onSecurityChanged?.(ctx.clientId);
     ctx.replyOk({ mode: data.mode });
   }
 
@@ -180,6 +184,7 @@ export class HandshakeController {
 
       // setSecurityContext eski anahtarı ve pendingKxState'i temizleyip yenisini kaydeder.
       this.sessionStore.setSecurityContext(ctx.clientId, "SECURE", method, aesKey);
+      this.onSecurityChanged?.(ctx.clientId);
 
       const packetBytes = serverPublicKeyBytes + clientPayload.length;
       this.logger.logHandshake(ctx.clientId, method, keyGenMs, exchangeMs, packetBytes);

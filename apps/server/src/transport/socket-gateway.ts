@@ -18,6 +18,7 @@ export class SocketGateway implements PacketSender {
   private readonly sessionStore: SessionStore;
   private readonly router: MessageRouter;
   private readonly logger: ServerLogger;
+  private onDisconnectHandler: ((clientId: string) => void) | null = null;
 
   constructor(
     sessionStore: SessionStore,
@@ -27,6 +28,18 @@ export class SocketGateway implements PacketSender {
     this.sessionStore = sessionStore;
     this.router = router;
     this.logger = logger;
+  }
+
+  public setOnDisconnect(handler: ((clientId: string) => void) | null): void {
+    this.onDisconnectHandler = handler;
+  }
+
+  public getBoundPort(): number | null {
+    const address = this.wss?.address();
+    if (address && typeof address === "object" && "port" in address) {
+      return address.port;
+    }
+    return null;
   }
 
   public listen(port: number, host = "0.0.0.0"): Promise<void> {
@@ -161,6 +174,7 @@ export class SocketGateway implements PacketSender {
     if (removed) {
       this.logger.logConnection(clientId, "DISCONNECTED");
       this.broadcastClientList();
+      this.onDisconnectHandler?.(clientId);
     }
   }
 }

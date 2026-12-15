@@ -1,6 +1,9 @@
+import { registerCryptoRoutes } from "./controllers/register-controllers.ts";
+import { RoomController } from "./controllers/room-controller.ts";
 import { ServerLogger } from "./core/server-logger.ts";
 import { MessageRouter } from "./router/message-router.ts";
 import { FileStorageService } from "./store/file-storage-service.ts";
+import { RoomStore } from "./store/room-store.ts";
 import { SessionStore } from "./store/session-store.ts";
 import { SocketGateway } from "./transport/socket-gateway.ts";
 
@@ -16,25 +19,39 @@ export class ServerApp {
   public readonly host: string;
   public readonly logger: ServerLogger;
   public readonly sessionStore: SessionStore;
+  public readonly roomStore: RoomStore;
   public readonly fileStorage: FileStorageService;
   public readonly router: MessageRouter;
   public readonly gateway: SocketGateway;
+  public readonly roomController: RoomController;
 
   private cleanupTimer: NodeJS.Timeout | null = null;
   private readonly fileTtlMs: number;
 
   constructor(options: ServerAppOptions = {}) {
-    this.port = options.port ?? 8080;
+    this.port = options.port ?? 3001;
     this.host = options.host ?? "0.0.0.0";
     this.fileTtlMs = options.fileTtlMs ?? 60 * 60 * 1000; // 1 saat
 
     this.logger = new ServerLogger();
     this.sessionStore = new SessionStore();
+    this.roomStore = new RoomStore();
     this.fileStorage = new FileStorageService(options.storageDir);
     this.router = new MessageRouter(this.sessionStore, this.logger);
     this.gateway = new SocketGateway(this.sessionStore, this.router, this.logger);
+    this.roomController = new RoomController({
+      roomStore: this.roomStore,
+      sessionStore: this.sessionStore,
+      sender: this.gateway,
+      logger: this.logger,
+      onBroadcastClientList: () => this.gateway.broadcastClientList(),
+    });
 
     this.registerRoutes();
+  }
+
+  public getBoundPort(): number {
+    return this.gateway.getBoundPort() ?? this.port;
   }
 
   public async start(): Promise<void> {
@@ -43,10 +60,13 @@ export class ServerApp {
 
     this.cleanupTimer = setInterval(() => {
       void this.fileStorage.cleanupExpired(this.fileTtlMs);
-    }, 10 * 60 * 1000);
+      this.roomController.cleanupExpiredRooms();
+    }, 60 * 1000);
     this.cleanupTimer.unref();
 
-    console.log(`[SERVER] WebSocket sunucusu ws://${this.host}:${this.port} adresinde dinliyor.`);
+    console.log(
+      `[SERVER] WebSocket sunucusu ws://${this.host}:${this.getBoundPort()} adresinde dinliyor.`,
+    );
   }
 
   public async stop(): Promise<void> {
@@ -57,11 +77,22 @@ export class ServerApp {
     await this.gateway.close();
   }
 
-  /**
-   * 1. Kişi transport/router omurgası hazır.
-   * 2. Kişi controller'ları (Handshake, Message, File) eklendiğinde rotalar buraya bağlanır.
-   */
   private registerRoutes(): void {
-    // Rotalar ilgili controller modülleri tamamlandığında router.register(...) ile bağlanacak.
+    registerCryptoRoutes({
+      router: this.router,
+      sessionStore: this.sessionStore,
+      fileStorage: this.fileStorage,
+      sender: this.gateway,
+      logger: this.logger,
+      roomStore: this.roomStore,
+      onSecurityChanged: (clientId) => {
+        this.gateway.broadcastClientList();
+        this.roomController.broadcastMemberSecurityUpdate(clientId);
+      },
+    });
+    this.roomController.register(this.router);
+    this.gateway.setOnDisconnect((clientId) => {
+      this.roomController.handleClientDisconnect(clientId);
+    });
   }
 }
