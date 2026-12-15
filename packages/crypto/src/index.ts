@@ -11,7 +11,8 @@ export type {
 	KeyExchangeStrategy,
 	ServerInitResult,
 } from "./types.ts";
-export { deriveAesKey } from "./hkdf.ts";
+export { bytesToHex } from "./bytes.ts";
+export { deriveAesKey, deriveHkdfBytes } from "./hkdf.ts";
 export { EcdhKeyExchange } from "./ecdh.ts";
 export { DhKeyExchange } from "./dh.ts";
 export { RsaKeyExchange } from "./rsa.ts";
@@ -21,6 +22,11 @@ export { decryptBlock, encryptBlock, expandKey } from "./aes.ts";
 export { AesDecryptError, aesCbcDecrypt, aesCbcEncrypt, pkcs7Pad, pkcs7Unpad } from "./aes-cbc.ts";
 export { CipherEngine } from "./cipher-engine.ts";
 export type { AesEngineMode } from "./cipher-engine.ts";
+export {
+	webCryptoAesCbcDecrypt,
+	webCryptoAesCbcEncrypt,
+	webCryptoSha256,
+} from "./webcrypto-aes.ts";
 export { benchmarkMethod, formatMarkdownTable, measureOnce, runBenchmark } from "./benchmark.ts";
 export type { BenchmarkResult, BenchmarkSample, BenchmarkStats } from "./benchmark.ts";
 

@@ -1,3 +1,4 @@
+import { bytesToHex } from "./bytes.ts";
 import { KeyExchangeOrchestrator } from "./orchestrator.ts";
 import type { KeyExchangeMethod } from "./types.ts";
 
@@ -32,9 +33,7 @@ export const BENCHMARK_METHODS: KeyExchangeMethod[] = [
 	"KYBER-768",
 ];
 
-function toHex(bytes: Uint8Array): string {
-	return Buffer.from(bytes).toString("hex");
-}
+const toHex = bytesToHex;
 
 export function mean(values: number[]): number {
 	return values.reduce((sum, v) => sum + v, 0) / values.length;

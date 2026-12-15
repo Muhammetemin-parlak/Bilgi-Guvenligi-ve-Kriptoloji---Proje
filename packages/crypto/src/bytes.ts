@@ -56,3 +56,12 @@ export function modPow(base: bigint, exp: bigint, modulus: bigint): bigint {
 export function toBufferSource(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 	return new Uint8Array(bytes);
 }
+
+/** Bayt dizisini küçük harfli onaltılık (hex) metne dönüştürür (tarayıcı uyumlu, Buffer kullanmaz). */
+export function bytesToHex(bytes: Uint8Array): string {
+	let hex = "";
+	for (let i = 0; i < bytes.length; i += 1) {
+		hex += (bytes[i] ?? 0).toString(16).padStart(2, "0");
+	}
+	return hex;
+}

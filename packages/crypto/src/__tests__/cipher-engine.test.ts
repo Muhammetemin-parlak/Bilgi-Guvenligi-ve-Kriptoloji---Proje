@@ -103,4 +103,72 @@ describe("CipherEngine", () => {
 		const data = crypto.randomBytes(200_000);
 		assert.equal(engine.sha256(data), crypto.createHash("sha256").update(data).digest("hex"));
 	});
+
+	for (const mode of MODES) {
+		it(`${mode} (async/WebCrypto): protokol Vektör 2 ve 3'ü doğru şifreler ve çözer`, async () => {
+			const engine = new CipherEngine(mode);
+			for (const vec of [
+				CRYPTO_TEST_VECTORS.aesNormalPadding,
+				CRYPTO_TEST_VECTORS.aesExactBlockPadding,
+			]) {
+				const key = hex(vec.keyHex);
+				const iv = hex(vec.ivHex);
+				const cipher = await engine.encryptAsync(utf8(vec.plaintextUtf8), key, iv);
+				assert.equal(toHex(cipher), vec.expectedCiphertextHex);
+				assert.equal(
+					new TextDecoder().decode(await engine.decryptAsync(cipher, key, iv)),
+					vec.plaintextUtf8,
+				);
+			}
+		});
+
+		it(`${mode} (async/WebCrypto): geçersiz uzunluk ve bozulmuş veriyi reddeder`, async () => {
+			const engine = new CipherEngine(mode);
+			const key = crypto.randomBytes(16);
+			const iv = crypto.randomBytes(16);
+			const cipher = await engine.encryptAsync(utf8("gizli"), key, iv);
+
+			await assert.rejects(() => engine.encryptAsync(utf8("x"), new Uint8Array(15), iv));
+			await assert.rejects(() => engine.encryptAsync(utf8("x"), key, new Uint8Array(17)));
+			await assert.rejects(() => engine.decryptAsync(cipher.slice(0, 15), key, iv), AesDecryptError);
+
+			const badIv = Uint8Array.from(iv);
+			badIv[15] = (badIv[15] as number) ^ 0xff;
+			await assert.rejects(() => engine.decryptAsync(cipher, key, badIv), AesDecryptError);
+		});
+	}
+
+	it("async MANUAL ve LIBRARY (WebCrypto) aynı çıktıyı üretir ve çapraz çözülür (0-150 bayt)", async () => {
+		const manual = new CipherEngine("MANUAL");
+		const library = new CipherEngine("LIBRARY");
+		for (let n = 0; n <= 150; n++) {
+			const key = crypto.randomBytes(16);
+			const iv = crypto.randomBytes(16);
+			const plain = crypto.randomBytes(n);
+
+			const fromManual = await manual.encryptAsync(plain, key, iv);
+			const fromLibrary = await library.encryptAsync(plain, key, iv);
+			assert.equal(toHex(fromManual), toHex(fromLibrary), `n=${n}`);
+
+			assert.equal(toHex(await library.decryptAsync(fromManual, key, iv)), plain.toString("hex"), `n=${n}`);
+			assert.equal(toHex(await manual.decryptAsync(fromLibrary, key, iv)), plain.toString("hex"), `n=${n}`);
+		}
+	});
+
+	it("sha256Async WebCrypto ile boş girdi, 'abc' ve büyük veride aynı özeti üretir", async () => {
+		const engine = new CipherEngine("LIBRARY");
+		assert.equal(
+			await engine.sha256Async(new Uint8Array(0)),
+			"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		);
+		assert.equal(
+			await engine.sha256Async(utf8("abc")),
+			"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+		);
+		const data = crypto.randomBytes(200_000);
+		assert.equal(
+			await engine.sha256Async(data),
+			crypto.createHash("sha256").update(data).digest("hex"),
+		);
+	});
 });
