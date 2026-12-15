@@ -134,6 +134,15 @@ export class FileStorageService {
     return this.completedFiles.get(transferId);
   }
 
+  public async abortTransfer(transferId: string): Promise<void> {
+    const active = this.activeTransfers.get(transferId);
+    if (!active) {
+      return;
+    }
+    this.activeTransfers.delete(transferId);
+    await rm(active.tempPath, { force: true }).catch(() => undefined);
+  }
+
   public async *readChunks(
     transferId: string,
     chunkSize = FILE_CHUNK_SIZE_BYTES

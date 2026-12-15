@@ -4,6 +4,7 @@ import type { KeyExchangeMethod, SecurityMode } from "@kripto/protocol";
 export class Session {
   public readonly clientId: string;
   public name: string;
+  public avatarUrl: string;
   public socket: WebSocket;
   public mode: SecurityMode;
   public kxMethod: KeyExchangeMethod | null;
@@ -14,6 +15,7 @@ export class Session {
   constructor(clientId: string, name: string, socket: WebSocket) {
     this.clientId = clientId;
     this.name = name || clientId;
+    this.avatarUrl = "";
     this.socket = socket;
     this.mode = "INSECURE";
     this.kxMethod = null;

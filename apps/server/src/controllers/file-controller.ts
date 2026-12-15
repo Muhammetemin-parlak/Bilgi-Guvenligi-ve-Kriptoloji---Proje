@@ -2,12 +2,15 @@ import { AesDecryptError } from "@kripto/crypto";
 import type { CipherEngine } from "@kripto/crypto";
 import {
   FILE_CHUNK_SIZE_BYTES,
+  fileCancelSchema,
   fileChunkSchema,
   fileDownloadSchema,
   fileEndSchema,
   fileStartSchema,
 } from "@kripto/protocol";
 import type {
+  AesEngine,
+  FileCancelPayload,
   FileChunkPayload,
   FileDownloadPayload,
   FileEndPayload,
@@ -28,6 +31,7 @@ export const FILE_ROUTES = {
   chunk: "file.chunk",
   end: "file.end",
   download: "file.download",
+  cancel: "file.cancel",
 } as const;
 
 const IV_BYTES = 16;
@@ -35,14 +39,19 @@ const IV_BYTES = 16;
 /** Bir aktarımın sunucudaki durumu (FileStorageService yalnızca baytları ve özeti tutar). */
 interface TransferInfo {
   transferId: string;
+  roomId: string | null;
   senderId: string;
+  senderName: string;
   to: string | null;
   mode: SecurityMode;
+  aesEngine?: AesEngine;
   fileName: string;
   mimeType: string;
+  description?: string;
   sizeBytes: number;
   totalChunks: number;
   sha256: string;
+  timestamp: number;
   receivedChunks: number;
   receivedBytes: number;
 }
@@ -78,18 +87,25 @@ export class FileController {
     this.logger = deps.logger;
   }
 
-  /** Dört rotayı router'a kaydeder. ServerApp.registerRoutes() içinden tek satırla çağrılır. */
+  /** Dosya transfer rotalarını router'a kaydeder. ServerApp.registerRoutes() içinden çağrılır. */
   public register(router: MessageRouter): void {
     router.register(FILE_ROUTES.start, fileStartSchema, (ctx, data) => this.handleStart(ctx, data));
     router.register(FILE_ROUTES.chunk, fileChunkSchema, (ctx, data) => this.handleChunk(ctx, data));
     router.register(FILE_ROUTES.end, fileEndSchema, (ctx, data) => this.handleEnd(ctx, data));
     router.register(FILE_ROUTES.download, fileDownloadSchema, (ctx, data) => this.handleDownload(ctx, data));
+    router.register(FILE_ROUTES.cancel, fileCancelSchema, (ctx, data) => this.handleCancel(ctx, data));
   }
 
   public async handleStart(ctx: RequestContext, data: FileStartPayload): Promise<void> {
     await this.guard(ctx, async () => {
       const session = ctx.session;
-      this.assertReady(session, data.mode);
+      const roomId = data.roomId ?? null;
+
+      if (roomId) {
+        this.relayEngine.assertRoomTransferAllowed(session, roomId, data.mode);
+      } else {
+        this.assertReady(session, data.mode);
+      }
 
       if (this.active.has(data.transferId) || this.completed.has(data.transferId)) {
         throw new RelayError("INVALID_PAYLOAD", `transferId zaten kullanımda: ${data.transferId}`);
@@ -98,11 +114,13 @@ export class FileController {
       if (data.totalChunks !== expectedChunks) {
         throw new RelayError(
           "INVALID_PAYLOAD",
-          `totalChunks (${data.totalChunks}) ${data.sizeBytes} bayt için ${expectedChunks} olmalıdır.`
+          `totalChunks (${data.totalChunks}) ${data.sizeBytes} bayt için ${expectedChunks} olmalıdır.`,
         );
       }
-      // Alıcı baştan uygun değilse (yok, farklı modda...) boşuna yükleme yaptırma.
-      this.relayEngine.findRecipients(session, data.to);
+      if (!roomId) {
+        // Düz modda alıcı baştan uygun değilse (yok, farklı modda...) boşuna yükleme yaptırma.
+        this.relayEngine.findRecipients(session, data.to);
+      }
 
       try {
         await this.fileStorage.initTransfer({
@@ -119,14 +137,19 @@ export class FileController {
 
       this.active.set(data.transferId, {
         transferId: data.transferId,
+        roomId,
         senderId: ctx.clientId,
+        senderName: session.name,
         to: data.to ?? null,
         mode: data.mode,
+        aesEngine: data.aesEngine,
         fileName: data.fileName,
         mimeType: data.mimeType,
+        ...(data.description ? { description: data.description } : {}),
         sizeBytes: data.sizeBytes,
         totalChunks: data.totalChunks,
         sha256: data.sha256.toLowerCase(),
+        timestamp: Date.now(),
         receivedChunks: 0,
         receivedBytes: 0,
       });
@@ -137,12 +160,24 @@ export class FileController {
   public async handleChunk(ctx: RequestContext, data: FileChunkPayload): Promise<void> {
     await this.guard(ctx, async () => {
       const transfer = this.requireOwnTransfer(ctx, data.transferId);
-      this.assertReady(ctx.session, transfer.mode);
+      if (transfer.roomId) {
+        if (
+          transfer.mode === "SECURE" &&
+          (ctx.session.aesKey === null || ctx.session.aesKey.byteLength !== 16)
+        ) {
+          throw new RelayError(
+            "HANDSHAKE_REQUIRED",
+            "SECURE modda önce anahtar değişimi tamamlanmalıdır.",
+          );
+        }
+      } else {
+        this.assertReady(ctx.session, transfer.mode);
+      }
 
       if (data.chunkIndex !== transfer.receivedChunks || data.chunkIndex >= transfer.totalChunks) {
         throw new RelayError(
           "INVALID_PAYLOAD",
-          `Beklenmeyen parça sırası. Beklenen=${transfer.receivedChunks}, Gelen=${data.chunkIndex}`
+          `Beklenmeyen parça sırası. Beklenen=${transfer.receivedChunks}, Gelen=${data.chunkIndex}`,
         );
       }
 
@@ -172,7 +207,7 @@ export class FileController {
       if (transfer.receivedChunks !== transfer.totalChunks || transfer.receivedBytes !== transfer.sizeBytes) {
         throw new RelayError(
           "INVALID_PAYLOAD",
-          `Dosya eksik: ${transfer.receivedChunks}/${transfer.totalChunks} dilim, ${transfer.receivedBytes}/${transfer.sizeBytes} bayt.`
+          `Dosya eksik: ${transfer.receivedChunks}/${transfer.totalChunks} dilim, ${transfer.receivedBytes}/${transfer.sizeBytes} bayt.`,
         );
       }
 
@@ -202,8 +237,10 @@ export class FileController {
       const requester = ctx.session;
       const allowed =
         transfer !== undefined &&
-        requester.clientId !== transfer.senderId &&
-        (transfer.to === null || transfer.to === requester.clientId);
+        (transfer.roomId
+          ? this.relayEngine.canAccessRoomTransfer(requester.clientId, transfer.roomId)
+          : requester.clientId !== transfer.senderId &&
+            (transfer.to === null || transfer.to === requester.clientId));
       if (transfer === undefined || !allowed) {
         // Başkasına ait dosyanın varlığı sızdırılmasın: ikisi de aynı hatayı verir.
         throw new RelayError("TARGET_NOT_FOUND", `İndirilebilir dosya bulunamadı: ${data.transferId}`);
@@ -212,9 +249,20 @@ export class FileController {
       await this.relayEngine.streamFileToClient(
         requester,
         transfer,
-        this.fileStorage.readChunks(transfer.transferId, FILE_CHUNK_SIZE_BYTES)
+        this.fileStorage.readChunks(transfer.transferId, FILE_CHUNK_SIZE_BYTES),
       );
       ctx.replyOk({ complete: true });
+    });
+  }
+
+  public async handleCancel(ctx: RequestContext, data: FileCancelPayload): Promise<void> {
+    await this.guard(ctx, async () => {
+      const transfer = this.active.get(data.transferId);
+      if (transfer && transfer.senderId === ctx.clientId) {
+        this.active.delete(data.transferId);
+        await this.fileStorage.abortTransfer(data.transferId);
+      }
+      ctx.replyOk({ cancelled: true });
     });
   }
 

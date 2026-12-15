@@ -32,8 +32,10 @@ export class MessageController {
     try {
       const deliveredTo = await this.relayEngine.relayText(ctx.session, {
         messageId: data.messageId,
+        roomId: data.roomId,
         to: data.to,
         mode: data.mode,
+        aesEngine: data.aesEngine,
         iv: data.iv,
         payload: data.payload,
       });
