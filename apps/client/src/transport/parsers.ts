@@ -3,6 +3,12 @@ import {
 	type AesEngine,
 	KEY_EXCHANGE_METHODS,
 	type KeyExchangeMethod,
+	ROOM_BANNER_PRESETS,
+	ROOM_VISIBILITIES,
+	type RoomBannerPreset,
+	type RoomPreviewResult,
+	type RoomPreviewSummary,
+	type RoomVisibility,
 	SECURITY_MODES,
 	type SecurityMode,
 } from "@kripto/protocol";
@@ -175,14 +181,15 @@ export function parseClientPresence(
 export interface ParsedHistory {
 	messages: ChatMessage[];
 	hasMore: boolean;
+	transfers: FileTransferItem[];
 } /** Normalizes `chat.history` responses that may be a bare array or wrapper. */
 export function parseHistory(value: unknown): ParsedHistory {
 	if (Array.isArray(value)) {
-		return { messages: value as ChatMessage[], hasMore: false };
+		return { messages: value as ChatMessage[], hasMore: false, transfers: [] };
 	}
 	const record = asRecord(value);
 	if (!record) {
-		return { messages: [], hasMore: false };
+		return { messages: [], hasMore: false, transfers: [] };
 	}
 	const rawMessages = Array.isArray(record.messages)
 		? record.messages
@@ -192,6 +199,139 @@ export function parseHistory(value: unknown): ParsedHistory {
 	return {
 		messages: rawMessages as ChatMessage[],
 		hasMore: asBoolean(record.hasMore, false),
+		transfers: [],
+	};
+}
+
+export interface RawHistoryMessage {
+	id: string;
+	roomId: string;
+	from: string;
+	fromName: string;
+	mode: SecurityMode;
+	aesEngine: AesEngine;
+	iv: string | null;
+	payload: string;
+	text?: string;
+	timestamp: number;
+	status: ChatMessage["status"];
+}
+
+export interface ParsedRawHistory {
+	messages: RawHistoryMessage[];
+	hasMore: boolean;
+	transfers: FileTransferItem[];
+}
+
+export function parseRawHistory(
+	value: unknown,
+	defaults: ChatMessageDefaults,
+): ParsedRawHistory {
+	const record = asRecord(value);
+	const rawMessages = Array.isArray(value)
+		? value
+		: Array.isArray(record?.messages)
+			? record.messages
+			: Array.isArray(record?.history)
+				? record.history
+				: [];
+	const messages: RawHistoryMessage[] = rawMessages.map((entry) => {
+		const item = asRecord(entry) ?? {};
+		const mode = asSecurityMode(item.mode, defaults.mode);
+		return {
+			id: asString(item.id, asString(item.messageId, createId("hist"))),
+			roomId: asString(item.roomId, defaults.roomId),
+			from: asString(item.from, "unknown"),
+			fromName: asString(item.fromName, asString(item.from, "Bilinmeyen")),
+			mode,
+			aesEngine: asAesEngine(item.aesEngine, defaults.aesEngine),
+			iv: typeof item.iv === "string" ? item.iv : null,
+			payload: asString(item.payload),
+			...(typeof item.text === "string" ? { text: item.text } : {}),
+			timestamp: asNumber(item.timestamp, Date.now()),
+			status: "sent",
+		};
+	});
+
+	const rawTransfers = Array.isArray(record?.transfers) ? record.transfers : [];
+	const transfers: FileTransferItem[] = rawTransfers.map((entry) => ({
+		...parseFileTransferItem(entry, defaults),
+		direction: "download",
+		status: "pending",
+		progress: 0,
+	}));
+
+	return {
+		messages,
+		hasMore: asBoolean(record?.hasMore, false),
+		transfers,
+	};
+}
+
+function asRoomVisibility(value: unknown): RoomVisibility | undefined {
+	return typeof value === "string" &&
+		(ROOM_VISIBILITIES as readonly string[]).includes(value)
+		? (value as RoomVisibility)
+		: undefined;
+}
+
+function asRoomBannerPreset(value: unknown): RoomBannerPreset | undefined {
+	return typeof value === "string" &&
+		(ROOM_BANNER_PRESETS as readonly string[]).includes(value)
+		? (value as RoomBannerPreset)
+		: undefined;
+}
+
+function parseRoomPreviewSummary(
+	value: unknown,
+): RoomPreviewSummary | undefined {
+	const record = asRecord(value);
+	if (!record) {
+		return undefined;
+	}
+	const id = asString(record.id);
+	const name = asString(record.name);
+	const visibility = asRoomVisibility(record.visibility);
+	if (!id || !name || !visibility) {
+		return undefined;
+	}
+	const description =
+		typeof record.description === "string" ? record.description : undefined;
+	const banner = asRoomBannerPreset(record.banner);
+	const bannerImageUrl =
+		typeof record.bannerImageUrl === "string"
+			? record.bannerImageUrl
+			: undefined;
+	return {
+		id,
+		name,
+		...(description ? { description } : {}),
+		...(banner ? { banner } : {}),
+		...(bannerImageUrl ? { bannerImageUrl } : {}),
+		visibility,
+		mode: asSecurityMode(record.mode, "SECURE"),
+		memberCount: asNumber(record.memberCount, 0),
+		createdAt: asNumber(record.createdAt, 0),
+	};
+}
+
+export function parseRoomPreview(
+	value: unknown,
+	fallbackRoomId: string,
+): RoomPreviewResult {
+	const record = asRecord(value) ?? {};
+	const visibility = asRoomVisibility(record.visibility);
+	const room = parseRoomPreviewSummary(record.room);
+	return {
+		exists: asBoolean(record.exists, false),
+		roomId: asString(record.roomId, fallbackRoomId),
+		...(visibility ? { visibility } : {}),
+		requiresCode: asBoolean(record.requiresCode, false),
+		codeValid: asBoolean(record.codeValid, false),
+		banned: asBoolean(record.banned, false),
+		alreadyMember: asBoolean(record.alreadyMember, false),
+		isOwner: asBoolean(record.isOwner, false),
+		...(room ? { room } : {}),
 	};
 }
 

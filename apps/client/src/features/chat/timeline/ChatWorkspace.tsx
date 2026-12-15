@@ -47,6 +47,7 @@ import {
 	dismissFailedMessage,
 	hasMoreRoomHistory,
 	inspectTimelineEntry,
+	loadInitialRoomHistory,
 	retryFileTransfer,
 	retryMessage,
 	sendMessageWithAttachments,
@@ -96,6 +97,17 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 		sessionStore,
 		(state) => state.displayName,
 	);
+	const sessionStatus = useSelector(sessionStore, (state) => state.status);
+	const isJoinedRoom = useSelector(roomStore, (state) =>
+		state.joinedRoomIds.includes(roomId),
+	);
+	const isRelayRoomSynced = useSelector(
+		roomStore,
+		(state) => state.relaySyncedRoomId === roomId,
+	);
+	const isInitialHistoryLoaded = useSelector(chatStore, (state) =>
+		Boolean(state.initialHistoryLoadedByRoom[roomId]),
+	);
 	const roomExpiresAt = useSelector(
 		roomStore,
 		(state) => state.roomExpiresAtByRoom[roomId] ?? null,
@@ -125,6 +137,24 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 	useEffect(() => {
 		ensureRoomLifetime(roomId);
 	}, [roomId]);
+
+	useEffect(() => {
+		if (
+			sessionStatus !== "connected" ||
+			!isJoinedRoom ||
+			!isRelayRoomSynced ||
+			isInitialHistoryLoaded
+		) {
+			return;
+		}
+		void loadInitialRoomHistory(roomId);
+	}, [
+		isInitialHistoryLoaded,
+		isJoinedRoom,
+		isRelayRoomSynced,
+		roomId,
+		sessionStatus,
+	]);
 
 	const { attachmentsByMessageId, linkedTransferIds } = useMemo(() => {
 		const byId = new Map<string, FileTransferItem>();

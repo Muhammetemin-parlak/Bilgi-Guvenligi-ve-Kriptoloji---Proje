@@ -2,6 +2,7 @@ import type {
 	AesEngine,
 	KeyExchangeMethod,
 	PushEnvelope,
+	RoomPreviewResult,
 	SecurityMode,
 } from "@kripto/protocol";
 import { getWebSocketUrl } from "../lib/ws-config.ts";
@@ -31,10 +32,11 @@ import {
 	parseChatMessage,
 	parseClientsListPush,
 	parseFilePushPayload,
-	parseHistory,
+	parseRawHistory,
 	parseRoomDestroyedPush,
 	parseRoomJoinCode,
 	parseRoomMembersPush,
+	parseRoomPreview,
 	parseRoomSummary,
 	parseRoomUpdatedPush,
 	toErrorMessage,
@@ -158,6 +160,10 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		return this.metrics;
 	}
 
+	public getSessionKeyHex(): string | null {
+		return this.sessionKeyHex;
+	}
+
 	public hasSessionKey(): boolean {
 		return this.sessionKeyHex !== null;
 	}
@@ -194,6 +200,11 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				signal: params.signal,
 				timeoutMs: this.requestTimeoutMs,
 			});
+
+			if (params.skipHandshake) {
+				this.setStatus("connected");
+				return;
+			}
 
 			if (this.avatarUrl) {
 				await this.request("session.profile", {
@@ -232,6 +243,27 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		this.metrics = null;
 		this.activeRoomId = null;
 		this.setStatus("disconnected");
+	}
+
+	public async ensureHandshake(
+		method: KeyExchangeMethod,
+	): Promise<HandshakeMetrics> {
+		if (
+			this.sessionKeyHex !== null &&
+			this.keyExchangeMethod === method &&
+			this.metrics !== null
+		) {
+			return this.metrics;
+		}
+		this.setStatus("handshaking");
+		try {
+			const metrics = await this.rekey(method);
+			this.setStatus("connected");
+			return metrics;
+		} catch (error) {
+			this.setStatus(this.rpc.status === "open" ? "connected" : "disconnected");
+			throw error;
+		}
 	}
 
 	public async rekey(method: KeyExchangeMethod): Promise<HandshakeMetrics> {
@@ -289,6 +321,17 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			RoomSummary[] | { rooms?: RoomSummary[] }
 		>("room.list", {});
 		return Array.isArray(response) ? response : (response.rooms ?? []);
+	}
+
+	public async previewRoom(
+		roomId: string,
+		joinCode?: string | null,
+	): Promise<RoomPreviewResult> {
+		const response = await this.request<unknown>("room.preview", {
+			roomId,
+			joinCode: joinCode ?? null,
+		});
+		return parseRoomPreview(response, roomId);
 	}
 
 	public async createRoom(input: CreateRoomInput): Promise<RoomSummary> {
@@ -420,19 +463,82 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	public async loadHistory(
 		roomId: string,
 		options: LoadHistoryOptions = {},
-	): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+	): Promise<{
+		messages: ChatMessage[];
+		hasMore: boolean;
+		transfers: FileTransferItem[];
+	}> {
 		const cursor = options.cursor;
 		const response = await this.request<unknown>(
 			"chat.history",
 			{
 				roomId,
-				limit: options.limit ?? 30,
+				limit: options.limit ?? 50,
 				beforeTimestamp: cursor?.beforeTimestamp ?? null,
 				beforeId: cursor?.beforeId ?? null,
 			},
 			{ signal: options.signal },
 		);
-		return parseHistory(response);
+		const parsed = parseRawHistory(response, {
+			mode: this.securityMode,
+			aesEngine: this.aesEngine,
+			roomId,
+		});
+
+		const messages: ChatMessage[] = [];
+		for (const item of parsed.messages) {
+			if (
+				item.mode === "SECURE" &&
+				item.iv !== null &&
+				item.payload.length > 0
+			) {
+				let text = "";
+				let status: ChatMessage["status"] = "sent";
+				let errorReason: string | undefined;
+				try {
+					text = await this.cryptoBridge.messages.decryptMessage({
+						iv: item.iv,
+						payload: item.payload,
+						mode: "SECURE",
+						aesEngine: item.aesEngine,
+					});
+				} catch (error) {
+					status = "failed";
+					text = "";
+					errorReason = toErrorMessage(error);
+				}
+				messages.push({
+					id: item.id,
+					roomId: item.roomId,
+					from: item.from,
+					fromName: item.fromName,
+					mode: item.mode,
+					aesEngine: item.aesEngine,
+					text,
+					timestamp: item.timestamp,
+					status,
+					...(errorReason ? { errorReason } : {}),
+				});
+			} else {
+				messages.push({
+					id: item.id,
+					roomId: item.roomId,
+					from: item.from,
+					fromName: item.fromName,
+					mode: item.mode,
+					...(item.mode === "SECURE" ? { aesEngine: item.aesEngine } : {}),
+					text: item.text ?? item.payload,
+					timestamp: item.timestamp,
+					status: item.status,
+				});
+			}
+		}
+
+		return {
+			messages,
+			hasMore: parsed.hasMore,
+			transfers: parsed.transfers,
+		};
 	}
 
 	public async sendMessage(input: SendMessageInput): Promise<ChatMessage> {

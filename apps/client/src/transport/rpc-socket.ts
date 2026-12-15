@@ -18,6 +18,7 @@ export type RpcSocketStatus = "idle" | "connecting" | "open" | "closed";
 
 export interface WireFrameEvent {
 	id: string;
+	seq?: number;
 	direction: "outbound" | "inbound";
 	rawJson: string;
 	byteLength: number;
@@ -146,6 +147,7 @@ export class RpcSocket {
 	private socket: WebSocketLike | null = null;
 	private statusValue: RpcSocketStatus = "idle";
 	private nextRequestId = 1;
+	private wireFrameSeq = 0;
 	private readonly pending = new Map<string, PendingRequest>();
 	private readonly pushHandlers = new Map<string, Set<PushHandler>>();
 	private readonly wireFrameHandlers = new Set<WireFrameHandler>();
@@ -386,6 +388,7 @@ export class RpcSocket {
 
 			this.emitWireFrame({
 				id,
+				seq: ++this.wireFrameSeq,
 				direction: "outbound",
 				rawJson,
 				byteLength,
@@ -488,6 +491,7 @@ export class RpcSocket {
 
 		this.emitWireFrame({
 			id: getEnvelopeId(parsed),
+			seq: ++this.wireFrameSeq,
 			direction: "inbound",
 			rawJson,
 			byteLength,

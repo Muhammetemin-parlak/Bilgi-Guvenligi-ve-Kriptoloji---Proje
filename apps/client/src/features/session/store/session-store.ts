@@ -15,6 +15,7 @@ import {
 
 const CLIENT_ID_STORAGE_KEY = "kripto:client-id";
 const SESSION_PREFS_STORAGE_KEY = "kripto:session-prefs:v1";
+const TAB_SESSION_PREFS_STORAGE_KEY = "kripto:tab-session-prefs:v1";
 
 interface PersistedSessionPrefs {
 	displayName: string;
@@ -64,21 +65,14 @@ function isValidAesEngine(value: unknown): value is AesEngine {
 	);
 }
 
-function loadSessionPrefs(): PersistedSessionPrefs {
-	const fallback: PersistedSessionPrefs = {
-		displayName: "Yiğit",
-		avatarUrl: "",
-		method: "ECDH",
-		aesEngine: "LIBRARY",
-	};
-	if (typeof window === "undefined") {
-		return fallback;
+function parseStoredSessionPrefs(
+	raw: string | null,
+	fallback: PersistedSessionPrefs,
+): PersistedSessionPrefs | null {
+	if (!raw) {
+		return null;
 	}
 	try {
-		const raw = window.localStorage.getItem(SESSION_PREFS_STORAGE_KEY);
-		if (!raw) {
-			return fallback;
-		}
 		const parsed = JSON.parse(raw) as Partial<PersistedSessionPrefs>;
 		return {
 			displayName:
@@ -96,6 +90,41 @@ function loadSessionPrefs(): PersistedSessionPrefs {
 				: fallback.aesEngine,
 		};
 	} catch {
+		return null;
+	}
+}
+
+function loadSessionPrefs(): PersistedSessionPrefs {
+	const fallback: PersistedSessionPrefs = {
+		displayName: "Yiğit",
+		avatarUrl: "",
+		method: "ECDH",
+		aesEngine: "LIBRARY",
+	};
+	if (typeof window === "undefined") {
+		return fallback;
+	}
+	try {
+		const tabPrefs = parseStoredSessionPrefs(
+			window.sessionStorage.getItem(TAB_SESSION_PREFS_STORAGE_KEY),
+			fallback,
+		);
+		if (tabPrefs) {
+			return tabPrefs;
+		}
+		const defaultPrefs =
+			parseStoredSessionPrefs(
+				window.localStorage.getItem(SESSION_PREFS_STORAGE_KEY),
+				fallback,
+			) ?? fallback;
+		// Snapshot defaults into per-tab sessionStorage so future changes in other
+		// tabs do not overwrite this open tab across reloads.
+		window.sessionStorage.setItem(
+			TAB_SESSION_PREFS_STORAGE_KEY,
+			JSON.stringify(defaultPrefs),
+		);
+		return defaultPrefs;
+	} catch {
 		return fallback;
 	}
 }
@@ -108,6 +137,7 @@ export interface SessionState {
 	mode: SecurityMode;
 	method: KeyExchangeMethod;
 	aesEngine: AesEngine;
+	sessionKeyHex: string | null;
 	metrics: HandshakeMetrics | null;
 	handshakeCount: number;
 	lastHandshakeAt: number;
@@ -123,6 +153,7 @@ export const sessionStore = new Store<SessionState>({
 	mode: "SECURE",
 	method: initialPrefs.method,
 	aesEngine: initialPrefs.aesEngine,
+	sessionKeyHex: null,
 	metrics: null,
 	handshakeCount: 0,
 	lastHandshakeAt: 0,
@@ -147,11 +178,14 @@ if (typeof window !== "undefined") {
 			return;
 		}
 		lastSavedPrefs = { displayName, avatarUrl, method, aesEngine };
+		const serialized = JSON.stringify(lastSavedPrefs);
 		try {
-			window.localStorage.setItem(
-				SESSION_PREFS_STORAGE_KEY,
-				JSON.stringify(lastSavedPrefs),
-			);
+			window.sessionStorage.setItem(TAB_SESSION_PREFS_STORAGE_KEY, serialized);
+		} catch {
+			// Ignore storage quota or private-mode errors.
+		}
+		try {
+			window.localStorage.setItem(SESSION_PREFS_STORAGE_KEY, serialized);
 		} catch {
 			// Ignore storage quota or private-mode errors.
 		}
@@ -160,6 +194,7 @@ if (typeof window !== "undefined") {
 
 let handshakeAbortController: AbortController | null = null;
 let connectPromise: Promise<void> | null = null;
+let connectKind: "transport" | "full" | null = null;
 
 export function cancelPendingHandshake(): void {
 	if (handshakeAbortController) {
@@ -190,20 +225,46 @@ export function setSessionStatus(status: SessionStatus): void {
 	sessionStore.setState((prev) => ({ ...prev, status }));
 }
 
+export function applySessionPreferences(prefs: {
+	displayName?: string;
+	avatarUrl?: string;
+	mode?: SecurityMode;
+	method?: KeyExchangeMethod;
+	aesEngine?: AesEngine;
+}): void {
+	sessionStore.setState((prev) => ({
+		...prev,
+		...(prefs.displayName !== undefined
+			? { displayName: prefs.displayName.trim() || "Misafir" }
+			: {}),
+		...(prefs.avatarUrl !== undefined
+			? { avatarUrl: prefs.avatarUrl.trim() }
+			: {}),
+		...(prefs.mode !== undefined ? { mode: prefs.mode } : {}),
+		...(prefs.method !== undefined ? { method: prefs.method } : {}),
+		...(prefs.aesEngine !== undefined ? { aesEngine: prefs.aesEngine } : {}),
+	}));
+}
+
 export function setSecurityMode(mode: SecurityMode): void {
-	sessionStore.setState((prev) => ({ ...prev, mode }));
+	sessionStore.setState((prev) => ({
+		...prev,
+		mode,
+		...(mode === "INSECURE" ? { sessionKeyHex: null } : {}),
+	}));
 	syncRelay((adapter) =>
 		adapter.setSecurityMode(mode).then(() => {
 			if (mode === "SECURE") {
 				const metrics = adapter.getHandshakeMetrics?.() ?? null;
-				if (metrics) {
-					sessionStore.setState((prev) => ({
-						...prev,
-						metrics,
-						handshakeCount: prev.handshakeCount + 1,
-						lastHandshakeAt: Date.now(),
-					}));
-				}
+				const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
+				sessionStore.setState((prev) => ({
+					...prev,
+					...(metrics
+						? { metrics, handshakeCount: prev.handshakeCount + 1 }
+						: {}),
+					...(sessionKeyHex !== null ? { sessionKeyHex } : {}),
+					lastHandshakeAt: Date.now(),
+				}));
 			}
 		}),
 	);
@@ -230,26 +291,13 @@ export function setHandshakeMetrics(metrics: HandshakeMetrics | null): void {
 	sessionStore.setState((prev) => ({ ...prev, metrics }));
 }
 
-export function connectSession(): Promise<void> {
+function startConnectFlow(skipHandshake: boolean): Promise<void> {
 	const adapter = getRelayAdapter();
-	if (adapter.getStatus() === "connected") {
-		const metrics = adapter.getHandshakeMetrics?.() ?? null;
-		sessionStore.setState((prev) => ({
-			...prev,
-			status: "connected",
-			...(metrics && !prev.metrics ? { metrics } : {}),
-		}));
-		return Promise.resolve();
-	}
-
-	if (connectPromise) {
-		return connectPromise;
-	}
-
 	cancelPendingHandshake();
 	const controller = new AbortController();
 	handshakeAbortController = controller;
 	const state = sessionStore.state;
+	const kind: "transport" | "full" = skipHandshake ? "transport" : "full";
 
 	sessionStore.setState((prev) => ({ ...prev, status: "connecting" }));
 
@@ -262,45 +310,156 @@ export function connectSession(): Promise<void> {
 				avatarUrl: state.avatarUrl,
 				mode: state.mode,
 				method: state.method,
+				skipHandshake,
 				signal: controller.signal,
 			});
 			if (handshakeAbortController !== controller) {
 				return;
 			}
 			handshakeAbortController = null;
+			await adapter.setAesEngine(sessionStore.state.aesEngine);
 			const metrics = adapter.getHandshakeMetrics?.() ?? null;
+			const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
 			sessionStore.setState((prev) => ({
 				...prev,
 				status: "connected",
+				sessionKeyHex,
 				...(metrics
 					? {
 							metrics,
 							handshakeCount: prev.handshakeCount + 1,
+							lastHandshakeAt: Date.now(),
 						}
 					: {}),
-				lastHandshakeAt: Date.now(),
 			}));
 		} catch (error) {
 			if (handshakeAbortController === controller) {
 				handshakeAbortController = null;
-				sessionStore.setState((prev) => ({ ...prev, status: "error" }));
+				sessionStore.setState((prev) => ({
+					...prev,
+					status: "error",
+					sessionKeyHex: null,
+				}));
 			}
 			throw error;
 		} finally {
 			if (connectPromise === active) {
 				connectPromise = null;
+				connectKind = null;
 			}
 		}
 	})();
 
 	connectPromise = active;
+	connectKind = kind;
 	return active;
+}
+
+export async function connectTransportOnly(): Promise<void> {
+	const adapter = getRelayAdapter();
+	if (adapter.getStatus() === "connected") {
+		sessionStore.setState((prev) => ({ ...prev, status: "connected" }));
+		return;
+	}
+	if (connectPromise) {
+		await connectPromise;
+		return;
+	}
+	await startConnectFlow(true);
+}
+
+export async function ensureSessionHandshake(
+	methodOverride?: KeyExchangeMethod,
+): Promise<void> {
+	const targetMethod = methodOverride ?? sessionStore.state.method;
+	if (methodOverride) {
+		sessionStore.setState((prev) => ({ ...prev, method: targetMethod }));
+	}
+	await connectTransportOnly();
+
+	const adapter = getRelayAdapter();
+	const current = sessionStore.state;
+	await adapter.updateProfile({
+		displayName: current.displayName,
+		avatarUrl: current.avatarUrl,
+	});
+	await adapter.setAesEngine(current.aesEngine);
+
+	if (current.mode === "SECURE" && adapter.ensureHandshake) {
+		const hadSameKey =
+			Boolean(adapter.hasSessionKey?.()) &&
+			adapter.getHandshakeMetrics?.()?.method === targetMethod;
+		if (!hadSameKey) {
+			sessionStore.setState((prev) => ({ ...prev, status: "handshaking" }));
+		}
+		const metrics = await adapter.ensureHandshake(targetMethod);
+		const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
+		sessionStore.setState((prev) => ({
+			...prev,
+			status: "connected",
+			method: targetMethod,
+			metrics,
+			sessionKeyHex,
+			...(!hadSameKey
+				? {
+						handshakeCount: prev.handshakeCount + 1,
+						lastHandshakeAt: Date.now(),
+					}
+				: {}),
+		}));
+	} else {
+		sessionStore.setState((prev) => ({
+			...prev,
+			status: "connected",
+			sessionKeyHex: adapter.getSessionKeyHex?.() ?? null,
+		}));
+	}
+}
+
+export async function connectSession(): Promise<void> {
+	const adapter = getRelayAdapter();
+	if (adapter.getStatus() === "connected") {
+		if (sessionStore.state.mode === "SECURE" && !adapter.hasSessionKey?.()) {
+			await ensureSessionHandshake(sessionStore.state.method);
+			return;
+		}
+		const metrics = adapter.getHandshakeMetrics?.() ?? null;
+		const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
+		sessionStore.setState((prev) => ({
+			...prev,
+			status: "connected",
+			sessionKeyHex,
+			...(metrics && !prev.metrics ? { metrics } : {}),
+		}));
+		return;
+	}
+
+	if (connectPromise) {
+		const inFlightKind = connectKind;
+		await connectPromise;
+		if (
+			inFlightKind === "transport" &&
+			sessionStore.state.mode === "SECURE" &&
+			!adapter.hasSessionKey?.()
+		) {
+			await ensureSessionHandshake(sessionStore.state.method);
+		}
+		return;
+	}
+
+	await startConnectFlow(false);
 }
 
 export async function disconnectSession(): Promise<void> {
 	cancelPendingHandshake();
+	connectPromise = null;
+	connectKind = null;
 	await getRelayAdapter().disconnect();
-	sessionStore.setState((prev) => ({ ...prev, status: "disconnected" }));
+	sessionStore.setState((prev) => ({
+		...prev,
+		status: "disconnected",
+		sessionKeyHex: null,
+	}));
 }
 
 export function requestKeyExchange(method: KeyExchangeMethod): void {
@@ -322,7 +481,8 @@ export function requestKeyExchange(method: KeyExchangeMethod): void {
 
 	const controller = new AbortController();
 	handshakeAbortController = controller;
-	void getRelayAdapter()
+	const adapter = getRelayAdapter();
+	void adapter
 		.rekey(method)
 		.then((metrics) => {
 			if (handshakeAbortController !== controller) {
@@ -333,6 +493,7 @@ export function requestKeyExchange(method: KeyExchangeMethod): void {
 				...prev,
 				status: "connected",
 				metrics,
+				sessionKeyHex: adapter.getSessionKeyHex?.() ?? null,
 				handshakeCount: prev.handshakeCount + 1,
 				lastHandshakeAt: Date.now(),
 			}));

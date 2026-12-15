@@ -268,7 +268,7 @@ export function wireFrameToInspectorPacket(
 	}
 
 	return {
-		id: `wire-${event.id}`,
+		id: `wire-${event.seq ?? event.timestamp}-${event.direction}-${event.id}`,
 		sourceEntryId,
 		roomId: readString(data, "roomId") ?? options.roomId,
 		kind,

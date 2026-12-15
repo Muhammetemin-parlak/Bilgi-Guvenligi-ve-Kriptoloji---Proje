@@ -1,6 +1,7 @@
 import type {
 	AesEngine,
 	KeyExchangeMethod,
+	RoomPreviewResult,
 	SecurityMode,
 } from "@kripto/protocol";
 import type {
@@ -29,6 +30,7 @@ export interface RelayConnectParams {
 	avatarUrl?: string;
 	/** Optional override; WS adapters fall back to `getWebSocketUrl()`. */
 	url?: string;
+	skipHandshake?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -101,8 +103,11 @@ export interface RelayClientAdapter {
 	getMode(): RelayMode;
 	getStatus(): SessionStatus;
 	getHandshakeMetrics?(): HandshakeMetrics | null;
+	getSessionKeyHex?(): string | null;
+	hasSessionKey?(): boolean;
 	connect(params: RelayConnectParams): Promise<void>;
 	disconnect(): Promise<void>;
+	ensureHandshake?(method: KeyExchangeMethod): Promise<HandshakeMetrics>;
 	rekey(method: KeyExchangeMethod): Promise<HandshakeMetrics>;
 	updateProfile(input: {
 		displayName?: string;
@@ -111,6 +116,10 @@ export interface RelayClientAdapter {
 	setSecurityMode(mode: SecurityMode): Promise<void>;
 	setAesEngine(engine: AesEngine): Promise<void>;
 	listRooms(): Promise<RoomSummary[]>;
+	previewRoom(
+		roomId: string,
+		joinCode?: string | null,
+	): Promise<RoomPreviewResult>;
 	createRoom(input: CreateRoomInput): Promise<RoomSummary>;
 	updateRoom(roomId: string, input: UpdateRoomInput): Promise<RoomSummary>;
 	joinRoom(input: JoinRoomInput): Promise<void>;
@@ -128,7 +137,11 @@ export interface RelayClientAdapter {
 	loadHistory(
 		roomId: string,
 		options?: LoadHistoryOptions,
-	): Promise<{ messages: ChatMessage[]; hasMore: boolean }>;
+	): Promise<{
+		messages: ChatMessage[];
+		hasMore: boolean;
+		transfers: FileTransferItem[];
+	}>;
 	sendMessage(input: SendMessageInput): Promise<ChatMessage>;
 	sendMessageWithAttachments(
 		input: SendMessageWithAttachmentsInput,

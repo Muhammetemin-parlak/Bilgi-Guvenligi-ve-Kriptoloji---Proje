@@ -17,7 +17,6 @@ import { AES_ENGINE_LABELS, KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { formatTime } from "@/lib/formatters";
 import { getWebSocketUrl } from "@/lib/ws-config";
 import {
-	deriveMockSessionKeyHex,
 	formatHexGroups,
 	getWiresharkFilterFromWsUrl,
 } from "../model/packet-model";
@@ -27,7 +26,10 @@ export interface InspectorSessionTabProps {
 }
 
 export function InspectorSessionTab({ roomId }: InspectorSessionTabProps) {
-	const clientId = useSelector(sessionStore, (state) => state.clientId);
+	const liveSessionKeyHex = useSelector(
+		sessionStore,
+		(state) => state.sessionKeyHex,
+	);
 	const status = useSelector(sessionStore, (state) => state.status);
 	const method = useSelector(sessionStore, (state) => state.method);
 	const aesEngine = useSelector(sessionStore, (state) => state.aesEngine);
@@ -45,10 +47,11 @@ export function InspectorSessionTab({ roomId }: InspectorSessionTabProps) {
 
 	const isRoomSecure = (room?.mode ?? "SECURE") === "SECURE";
 	const activeSpec = KEY_EXCHANGE_SPECS[method];
-	const sessionKeyHex = deriveMockSessionKeyHex(clientId, method);
-	const formattedKey = isKeyRevealed
-		? formatHexGroups(sessionKeyHex, 4)
-		: "•••• •••• •••• •••• •••• •••• •••• ••••";
+	const formattedKey = !liveSessionKeyHex
+		? "Anahtar henüz türetilmedi"
+		: isKeyRevealed
+			? formatHexGroups(liveSessionKeyHex, 4)
+			: "•••• •••• •••• •••• •••• •••• •••• ••••";
 	const wiresharkFilter = getWiresharkFilterFromWsUrl(getWebSocketUrl());
 
 	return (
@@ -96,28 +99,34 @@ export function InspectorSessionTab({ roomId }: InspectorSessionTabProps) {
 						Oturum Anahtarı
 					</span>
 					<div className="flex items-center gap-1">
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							onClick={() => setIsKeyRevealed((prev) => !prev)}
-							aria-label={isKeyRevealed ? "Anahtarı gizle" : "Anahtarı göster"}
-							title={isKeyRevealed ? "Gizle" : "Göster"}
-							className="size-7 p-0 text-muted-foreground hover:text-foreground"
-						>
-							{isKeyRevealed ? (
-								<EyeOff className="h-3.5 w-3.5" />
-							) : (
-								<Eye className="h-3.5 w-3.5" />
-							)}
-						</Button>
-						<CopyButton
-							value={sessionKeyHex}
-							label="Anahtarı kopyala"
-							iconOnly
-							variant="plain"
-							className="h-7 w-7 shrink-0"
-						/>
+						{liveSessionKeyHex ? (
+							<>
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									onClick={() => setIsKeyRevealed((prev) => !prev)}
+									aria-label={
+										isKeyRevealed ? "Anahtarı gizle" : "Anahtarı göster"
+									}
+									title={isKeyRevealed ? "Gizle" : "Göster"}
+									className="size-7 p-0 text-muted-foreground hover:text-foreground"
+								>
+									{isKeyRevealed ? (
+										<EyeOff className="h-3.5 w-3.5" />
+									) : (
+										<Eye className="h-3.5 w-3.5" />
+									)}
+								</Button>
+								<CopyButton
+									value={liveSessionKeyHex}
+									label="Anahtarı kopyala"
+									iconOnly
+									variant="plain"
+									className="h-7 w-7 shrink-0"
+								/>
+							</>
+						) : null}
 					</div>
 				</div>
 

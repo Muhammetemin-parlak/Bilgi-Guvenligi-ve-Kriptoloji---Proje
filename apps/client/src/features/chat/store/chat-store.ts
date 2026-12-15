@@ -34,6 +34,7 @@ export interface ChatState {
 	historyCursorByRoom: Record<string, number>;
 	hasMoreHistoryByRoom: Record<string, boolean>;
 	isLoadingHistoryByRoom: Record<string, boolean>;
+	initialHistoryLoadedByRoom: Record<string, boolean>;
 }
 
 const CHAT_STORAGE_KEY = "kripto:chat:v1";
@@ -49,6 +50,7 @@ function loadInitialChatData(): ChatState {
 		historyCursorByRoom: {},
 		hasMoreHistoryByRoom: {},
 		isLoadingHistoryByRoom: {},
+		initialHistoryLoadedByRoom: {},
 	};
 	if (typeof window === "undefined") {
 		return fallback;
@@ -71,6 +73,7 @@ function loadInitialChatData(): ChatState {
 			historyCursorByRoom: {},
 			hasMoreHistoryByRoom: {},
 			isLoadingHistoryByRoom: {},
+			initialHistoryLoadedByRoom: {},
 		};
 	} catch {
 		return fallback;
@@ -174,6 +177,124 @@ export function updateTransferItem(
 	}));
 }
 
+function mergeMessagesAscending(
+	incoming: ReadonlyArray<ChatMessage>,
+	existing: ReadonlyArray<ChatMessage>,
+): ChatMessage[] {
+	const byId = new Map<string, ChatMessage>();
+	for (const msg of incoming) {
+		byId.set(msg.id, msg);
+	}
+	for (const msg of existing) {
+		byId.set(msg.id, msg);
+	}
+	return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+}
+
+function mergeTransfersAscending(
+	incoming: ReadonlyArray<FileTransferItem>,
+	existing: ReadonlyArray<FileTransferItem>,
+): FileTransferItem[] {
+	const byId = new Map<string, FileTransferItem>();
+	for (const item of incoming) {
+		byId.set(item.transferId, item);
+	}
+	for (const item of existing) {
+		byId.set(item.transferId, item);
+	}
+	return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export function resetRoomHistoryLoaded(roomId?: string): void {
+	chatStore.setState((prev) => {
+		if (!roomId) {
+			return {
+				...prev,
+				initialHistoryLoadedByRoom: {},
+			};
+		}
+		if (!(roomId in prev.initialHistoryLoadedByRoom)) {
+			return prev;
+		}
+		const nextLoaded = { ...prev.initialHistoryLoadedByRoom };
+		delete nextLoaded[roomId];
+		return {
+			...prev,
+			initialHistoryLoadedByRoom: nextLoaded,
+		};
+	});
+}
+
+export async function loadInitialRoomHistory(
+	roomId: string,
+	limit = 50,
+): Promise<void> {
+	const state = chatStore.state;
+	if (
+		!isRelayConnected() ||
+		state.isLoadingHistoryByRoom[roomId] ||
+		state.initialHistoryLoadedByRoom[roomId]
+	) {
+		return;
+	}
+
+	const generation = getRoomGeneration(roomId);
+	chatStore.setState((prev) => ({
+		...prev,
+		isLoadingHistoryByRoom: {
+			...prev.isLoadingHistoryByRoom,
+			[roomId]: true,
+		},
+	}));
+
+	try {
+		const res = await getRelayAdapter().loadHistory(roomId, { limit });
+		if (getRoomGeneration(roomId) !== generation) {
+			return;
+		}
+		chatStore.setState((prev) => ({
+			...prev,
+			messagesByRoom: {
+				...prev.messagesByRoom,
+				[roomId]: mergeMessagesAscending(
+					res.messages,
+					prev.messagesByRoom[roomId] ?? [],
+				),
+			},
+			transfersByRoom: {
+				...prev.transfersByRoom,
+				[roomId]: mergeTransfersAscending(
+					res.transfers,
+					prev.transfersByRoom[roomId] ?? [],
+				),
+			},
+			hasMoreHistoryByRoom: {
+				...prev.hasMoreHistoryByRoom,
+				[roomId]: res.hasMore,
+			},
+			initialHistoryLoadedByRoom: {
+				...prev.initialHistoryLoadedByRoom,
+				[roomId]: true,
+			},
+			isLoadingHistoryByRoom: {
+				...prev.isLoadingHistoryByRoom,
+				[roomId]: false,
+			},
+		}));
+	} catch {
+		if (getRoomGeneration(roomId) !== generation) {
+			return;
+		}
+		chatStore.setState((prev) => ({
+			...prev,
+			isLoadingHistoryByRoom: {
+				...prev.isLoadingHistoryByRoom,
+				[roomId]: false,
+			},
+		}));
+	}
+}
+
 export function hasMoreRoomHistory(roomId: string): boolean {
 	const state = chatStore.state;
 	return Boolean(state.hasMoreHistoryByRoom[roomId]);
@@ -194,6 +315,13 @@ export async function loadOlderHistory(
 
 	const generation = getRoomGeneration(roomId);
 	const currentPage = state.historyCursorByRoom[roomId] ?? 0;
+	const existing = state.messagesByRoom[roomId] ?? [];
+	const oldest = existing[0];
+	const resolvedCursor =
+		options?.cursor ??
+		(oldest
+			? { beforeTimestamp: oldest.timestamp, beforeId: oldest.id }
+			: undefined);
 
 	chatStore.setState((prev) => ({
 		...prev,
@@ -203,7 +331,10 @@ export async function loadOlderHistory(
 		},
 	}));
 	try {
-		const res = await getRelayAdapter().loadHistory(roomId, options);
+		const res = await getRelayAdapter().loadHistory(roomId, {
+			...options,
+			cursor: resolvedCursor,
+		});
 		if (getRoomGeneration(roomId) !== generation) {
 			return;
 		}
@@ -211,7 +342,10 @@ export async function loadOlderHistory(
 			...prev,
 			messagesByRoom: {
 				...prev.messagesByRoom,
-				[roomId]: [...res.messages, ...(prev.messagesByRoom[roomId] ?? [])],
+				[roomId]: mergeMessagesAscending(
+					res.messages,
+					prev.messagesByRoom[roomId] ?? [],
+				),
 			},
 			historyCursorByRoom: {
 				...prev.historyCursorByRoom,
@@ -939,6 +1073,9 @@ export function purgeRoomChatData(roomId: string): void {
 		const nextLoadingByRoom = { ...prev.isLoadingHistoryByRoom };
 		delete nextLoadingByRoom[roomId];
 
+		const nextInitialLoadedByRoom = { ...prev.initialHistoryLoadedByRoom };
+		delete nextInitialLoadedByRoom[roomId];
+
 		return {
 			...prev,
 			messagesByRoom: nextMessagesByRoom,
@@ -946,6 +1083,7 @@ export function purgeRoomChatData(roomId: string): void {
 			historyCursorByRoom: nextCursorByRoom,
 			hasMoreHistoryByRoom: nextHasMoreByRoom,
 			isLoadingHistoryByRoom: nextLoadingByRoom,
+			initialHistoryLoadedByRoom: nextInitialLoadedByRoom,
 			inspectedEntryId:
 				prev.inspectedEntryId && roomEntryIds.has(prev.inspectedEntryId)
 					? null

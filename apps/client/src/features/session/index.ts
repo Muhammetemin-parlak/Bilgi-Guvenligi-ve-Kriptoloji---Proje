@@ -25,10 +25,13 @@ export {
 	resolveClientDisplayName,
 } from "./lib/identity";
 export {
+	applySessionPreferences,
 	cancelPendingHandshake,
 	completeSetup,
 	connectSession,
+	connectTransportOnly,
 	disconnectSession,
+	ensureSessionHandshake,
 	isSetupComplete,
 	requestKeyExchange,
 	type SessionState,
