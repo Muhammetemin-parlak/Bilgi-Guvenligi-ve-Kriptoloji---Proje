@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { KEY_EXCHANGE_METHODS, SECURITY_MODES } from "./session.ts";
+import {
+  KEY_EXCHANGE_METHODS,
+  SECURITY_MODES,
+  type SecurityMode,
+} from "./session.ts";
 
 export const ROOM_VISIBILITIES = ["public", "private"] as const;
 export type RoomVisibility = (typeof ROOM_VISIBILITIES)[number];
@@ -121,3 +125,33 @@ export const roomBanPayloadSchema = z.object({
   clientId: z.string().min(1),
 });
 export type RoomBanPayload = z.infer<typeof roomBanPayloadSchema>;
+
+export const roomPreviewPayloadSchema = z.object({
+  roomId: z.string().min(1),
+  joinCode: z.string().nullable().optional(),
+});
+export type RoomPreviewPayload = z.infer<typeof roomPreviewPayloadSchema>;
+
+export interface RoomPreviewSummary {
+  id: string;
+  name: string;
+  description?: string;
+  banner?: RoomBannerPreset;
+  bannerImageUrl?: string;
+  visibility: RoomVisibility;
+  mode: SecurityMode;
+  memberCount: number;
+  createdAt: number;
+}
+
+export interface RoomPreviewResult {
+  exists: boolean;
+  roomId: string;
+  visibility?: RoomVisibility;
+  requiresCode: boolean;
+  codeValid: boolean;
+  banned: boolean;
+  alreadyMember: boolean;
+  isOwner: boolean;
+  room?: RoomPreviewSummary;
+}

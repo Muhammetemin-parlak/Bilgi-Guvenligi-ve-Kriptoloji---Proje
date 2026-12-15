@@ -100,7 +100,9 @@ export class HandshakeController {
    */
   public handleSetMode(ctx: RequestContext, data: SetModePayload): void {
     this.sessionStore.setSecurityContext(ctx.clientId, data.mode, null, null);
-    this.onSecurityChanged?.(ctx.clientId);
+    if (data.mode === "INSECURE") {
+      this.onSecurityChanged?.(ctx.clientId);
+    }
     ctx.replyOk({ mode: data.mode });
   }
 

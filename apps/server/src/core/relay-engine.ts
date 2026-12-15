@@ -179,6 +179,23 @@ export class RelayEngine {
       const room = this.requireRoomMembership(sender.clientId, meta.roomId);
       const recipients = this.resolveRoomRecipients(sender.clientId, room, false);
       const timestamp = meta.timestamp ?? Date.now();
+      this.roomStore?.appendTransfer(meta.roomId, {
+        transferId: meta.transferId,
+        roomId: meta.roomId,
+        from: sender.clientId,
+        fromName: sender.name,
+        fileName: meta.fileName,
+        mimeType: meta.mimeType,
+        ...(meta.description ? { description: meta.description } : {}),
+        sizeBytes: meta.sizeBytes,
+        totalChunks: meta.totalChunks,
+        sha256: meta.sha256,
+        mode: meta.mode,
+        ...(meta.mode === "SECURE" && meta.aesEngine
+          ? { aesEngine: meta.aesEngine }
+          : {}),
+        timestamp,
+      });
       for (const recipient of recipients) {
         this.sender.sendPush(recipient.socket, "file.available", {
           transferId: meta.transferId,

@@ -6,6 +6,8 @@ import type {
   RoomCreatePayload,
   RoomJoinCode,
   RoomMember,
+  RoomPreviewResult,
+  RoomPreviewSummary,
   RoomSummary,
   RoomUpdatePayload,
   RoomVisibility,
@@ -17,6 +19,7 @@ import type { SessionStore } from "./session-store.ts";
 
 const DEFAULT_ROOM_TTL_MS = 30 * 60_000;
 const MAX_ROOM_HISTORY = 500;
+const MAX_ROOM_TRANSFERS = 100;
 const WS_OPEN = 1;
 
 export interface StoredRoomMessage {
@@ -29,6 +32,22 @@ export interface StoredRoomMessage {
   text: string;
   timestamp: number;
   status: "sent";
+}
+
+export interface StoredRoomTransfer {
+  transferId: string;
+  roomId: string;
+  from: string;
+  fromName: string;
+  fileName: string;
+  mimeType: string;
+  description?: string;
+  sizeBytes: number;
+  totalChunks: number;
+  sha256: string;
+  mode: SecurityMode;
+  aesEngine?: AesEngine;
+  timestamp: number;
 }
 
 export interface ServerRoom {
@@ -47,6 +66,7 @@ export interface ServerRoom {
   createdAt: number;
   expiresAt: number | null;
   messages: StoredRoomMessage[];
+  transfers: StoredRoomTransfer[];
 }
 
 export interface ExpiredRoomInfo {
@@ -181,8 +201,11 @@ export class RoomStore {
       createdAt: now,
       expiresAt,
       messages: [],
+      transfers: [],
     };
 
+    // Enforce single-room invariant: creating a room moves the client out of any previous room.
+    this.removeMemberFromOtherRooms(owner.clientId, id);
     this.rooms.set(id, room);
     return room;
   }
@@ -263,7 +286,8 @@ export class RoomStore {
       throw new RelayError("BANNED", "Bu odadan yasaklandınız.");
     }
 
-    if (room.visibility === "private" && !room.memberIds.has(clientId)) {
+    const isOwner = room.ownerId === clientId;
+    if (room.visibility === "private" && !room.memberIds.has(clientId) && !isOwner) {
       const activeCodes = this.getActiveCodes(room, now);
       const valid =
         trimmedCode.length > 0 &&
@@ -276,8 +300,87 @@ export class RoomStore {
       }
     }
 
+    // Enforce single-room invariant: a client can belong to at most one room at a time.
+    this.removeMemberFromOtherRooms(clientId, room.id);
     room.memberIds.add(clientId);
     return room;
+  }
+
+  public previewRoom(
+    roomId: string,
+    viewerClientId: string,
+    joinCode?: string | null,
+  ): RoomPreviewResult {
+    const room = this.getRoom(roomId);
+    if (!room) {
+      return {
+        exists: false,
+        roomId,
+        requiresCode: false,
+        codeValid: false,
+        banned: false,
+        alreadyMember: false,
+        isOwner: false,
+      };
+    }
+
+    if (room.bannedClientIds.has(viewerClientId)) {
+      return {
+        exists: true,
+        roomId,
+        visibility: room.visibility,
+        requiresCode: false,
+        codeValid: false,
+        banned: true,
+        alreadyMember: false,
+        isOwner: false,
+      };
+    }
+
+    const alreadyMember = room.memberIds.has(viewerClientId);
+    const isOwner = room.ownerId === viewerClientId;
+    if (room.visibility === "public") {
+      return {
+        exists: true,
+        roomId,
+        visibility: "public",
+        requiresCode: false,
+        codeValid: true,
+        banned: false,
+        alreadyMember,
+        isOwner,
+        room: this.toPreviewSummary(room),
+      };
+    }
+
+    const trimmedCode = joinCode?.trim() ?? "";
+    const activeCodes = this.getActiveCodes(room, Date.now());
+    const codeMatches =
+      trimmedCode.length > 0 &&
+      activeCodes.some((grant) => grant.code === trimmedCode);
+    const authorized = alreadyMember || isOwner || codeMatches;
+
+    return {
+      exists: true,
+      roomId,
+      visibility: "private",
+      requiresCode: !(alreadyMember || isOwner),
+      codeValid: codeMatches,
+      banned: false,
+      alreadyMember,
+      isOwner,
+      ...(authorized ? { room: this.toPreviewSummary(room) } : {}),
+    };
+  }
+
+  public removeMemberFromOtherRooms(clientId: string, keepRoomId: string): ServerRoom[] {
+    const leftRooms: ServerRoom[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.id !== keepRoomId && room.memberIds.delete(clientId)) {
+        leftRooms.push(room);
+      }
+    }
+    return leftRooms;
   }
 
   public leaveRoom(roomId: string, clientId: string): ServerRoom {
@@ -401,6 +504,20 @@ export class RoomStore {
     };
   }
 
+  private toPreviewSummary(room: ServerRoom): RoomPreviewSummary {
+    return {
+      id: room.id,
+      name: room.name,
+      ...(room.description ? { description: room.description } : {}),
+      ...(room.banner ? { banner: room.banner } : {}),
+      ...(room.bannerImageUrl ? { bannerImageUrl: room.bannerImageUrl } : {}),
+      visibility: room.visibility,
+      mode: room.mode,
+      memberCount: room.memberIds.size,
+      createdAt: room.createdAt,
+    };
+  }
+
   public getRoomMembers(roomId: string, sessionStore: SessionStore): RoomMember[] {
     const room = this.getRoom(roomId);
     if (!room) {
@@ -434,6 +551,29 @@ export class RoomStore {
     if (room.messages.length > MAX_ROOM_HISTORY) {
       room.messages.splice(0, room.messages.length - MAX_ROOM_HISTORY);
     }
+  }
+
+  public appendTransfer(roomId: string, transfer: StoredRoomTransfer): void {
+    const room = this.getRoom(roomId);
+    if (!room) {
+      return;
+    }
+    const existingIndex = room.transfers.findIndex(
+      (item) => item.transferId === transfer.transferId,
+    );
+    if (existingIndex >= 0) {
+      room.transfers[existingIndex] = transfer;
+      return;
+    }
+    room.transfers.push(transfer);
+    if (room.transfers.length > MAX_ROOM_TRANSFERS) {
+      room.transfers.splice(0, room.transfers.length - MAX_ROOM_TRANSFERS);
+    }
+  }
+
+  public getTransfers(roomId: string): StoredRoomTransfer[] {
+    const room = this.requireRoom(roomId);
+    return [...room.transfers];
   }
 
   public getHistory(

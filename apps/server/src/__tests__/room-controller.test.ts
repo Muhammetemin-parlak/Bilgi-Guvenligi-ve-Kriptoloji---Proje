@@ -89,6 +89,7 @@ async function setup() {
     sessionStore,
     sender,
     logger,
+    cipherEngine: cipher,
   });
   const messageController = new MessageController({ relayEngine });
   const fileController = new FileController({
@@ -245,12 +246,6 @@ describe("RoomStore & RoomController", () => {
       visibility: "public",
       mode: "SECURE",
     });
-    await env.send("a", ROOM_ROUTES.create, {
-      id: "insecure-room",
-      name: "Açık",
-      visibility: "public",
-      mode: "INSECURE",
-    });
 
     // Tek başına odada mesaj göndermek TARGET_NOT_FOUND fırlatmaz
     const iv0 = new Uint8Array(16).fill(1);
@@ -267,7 +262,6 @@ describe("RoomStore & RoomController", () => {
 
     // B güvenli odaya katılır, C katılmaz (izolasyon kontrolü)
     await env.send("b", ROOM_ROUTES.join, { roomId: "secure-room" });
-    await env.send("b", ROOM_ROUTES.join, { roomId: "insecure-room" });
 
     // SECURE odada INSECURE mesaj reddedilir
     const policyErr = await env.send("a", MESSAGE_ROUTES.send, {
@@ -278,18 +272,6 @@ describe("RoomStore & RoomController", () => {
       payload: "yasak",
     });
     assert.equal(policyErr.error?.code, "MODE_MISMATCH");
-
-    // INSECURE odada SECURE oturuma sahip A düz metin mesaj gönderebilir
-    const openMsg = await env.send("a", MESSAGE_ROUTES.send, {
-      messageId: "m-open",
-      roomId: "insecure-room",
-      mode: "INSECURE",
-      iv: null,
-      payload: "Herkese selam",
-    });
-    assert.equal(openMsg.ok, true);
-    assert.deepEqual(openMsg.data.deliveredTo, ["b"]);
-    assert.equal(env.pushesTo("c", "chat.message").length, 0);
 
     // SECURE odada şifreli mesaj yalnızca oda üyesi B'ye gider, geçmişte tutulur
     const iv1 = new Uint8Array(16).fill(2);
@@ -313,7 +295,7 @@ describe("RoomStore & RoomController", () => {
     );
     assert.equal(decrypted, "Oda sırrı");
 
-    // Geçmiş sorgusu sayfalaması
+    // Geçmiş sorgusu sayfalaması: SECURE geçmiş B'nin anahtarıyla şifreli döner (düz text sızmaz)
     const hist1 = await env.send("b", ROOM_ROUTES.history, {
       roomId: "secure-room",
       limit: 1,
@@ -322,6 +304,15 @@ describe("RoomStore & RoomController", () => {
     assert.equal(hist1.data.hasMore, true);
     assert.equal(hist1.data.messages.length, 1);
     assert.equal(hist1.data.messages[0].id, "m-sec");
+    assert.equal(hist1.data.messages[0].text, undefined);
+    const hist1Text = new TextDecoder().decode(
+      env.cipher.decrypt(
+        decodeBase64(hist1.data.messages[0].payload)!,
+        KEYS.b!,
+        decodeBase64(hist1.data.messages[0].iv)!,
+      ),
+    );
+    assert.equal(hist1Text, "Oda sırrı");
 
     const hist2 = await env.send("b", ROOM_ROUTES.history, {
       roomId: "secure-room",
@@ -331,6 +322,34 @@ describe("RoomStore & RoomController", () => {
     assert.equal(hist2.ok, true);
     assert.equal(hist2.data.hasMore, false);
     assert.equal(hist2.data.messages[0].id, "m-solo");
+    const hist2Text = new TextDecoder().decode(
+      env.cipher.decrypt(
+        decodeBase64(hist2.data.messages[0].payload)!,
+        KEYS.b!,
+        decodeBase64(hist2.data.messages[0].iv)!,
+      ),
+    );
+    assert.equal(hist2Text, "İlk mesaj");
+
+    // INSECURE odada SECURE oturuma sahip A düz metin mesaj gönderebilir
+    await env.send("a", ROOM_ROUTES.create, {
+      id: "insecure-room",
+      name: "Açık",
+      visibility: "public",
+      mode: "INSECURE",
+    });
+    await env.send("b", ROOM_ROUTES.join, { roomId: "insecure-room" });
+
+    const openMsg = await env.send("a", MESSAGE_ROUTES.send, {
+      messageId: "m-open",
+      roomId: "insecure-room",
+      mode: "INSECURE",
+      iv: null,
+      payload: "Herkese selam",
+    });
+    assert.equal(openMsg.ok, true);
+    assert.deepEqual(openMsg.data.deliveredTo, ["b"]);
+    assert.equal(env.pushesTo("c", "chat.message").length, 0);
   });
 
   it("oda içi şifreli dosya yükleme, file.cancel ve oda üyesine indirme çalışır", async () => {
@@ -422,5 +441,94 @@ describe("RoomStore & RoomController", () => {
         env.cipher.decrypt(decodeBase64(p.data.payload)!, KEYS.b!, decodeBase64(p.data.iv)!),
       );
     assert.equal(sha256(Buffer.concat(bChunks)), sha256(file));
+
+    // Sonradan odaya katılan C ilk geçmiş sorgusunda önceki dosya aktarımını görür ve indirebilir
+    await env.send("c", ROOM_ROUTES.join, { roomId: "dosya-odasi" });
+    const histC = await env.send("c", ROOM_ROUTES.history, { roomId: "dosya-odasi" });
+    assert.equal(histC.ok, true);
+    assert.equal(histC.data.transfers.length, 1);
+    assert.equal(histC.data.transfers[0].transferId, "t-room-1");
+    assert.equal(histC.data.transfers[0].fileName, "sunum.pdf");
+  });
+
+  it("tek oda kuralı, kurucunun özel odaya kodsuz dönüşü ve room.preview gizliliği çalışır", async () => {
+    const env = await setup();
+
+    // A oda 1'i oluşturur, sonra oda 2'ye katılır -> oda 1'den otomatik çıkarılır
+    await env.send("a", ROOM_ROUTES.create, {
+      id: "oda-1",
+      name: "Birinci Oda",
+      visibility: "public",
+      mode: "INSECURE",
+    });
+    await env.send("b", ROOM_ROUTES.join, { roomId: "oda-1" });
+    await env.send("c", ROOM_ROUTES.create, {
+      id: "oda-2",
+      name: "İkinci Oda",
+      visibility: "public",
+      mode: "INSECURE",
+    });
+
+    await env.send("a", ROOM_ROUTES.join, { roomId: "oda-2" });
+    assert.equal(env.roomStore.isMember("oda-1", "a"), false);
+    assert.equal(env.roomStore.isMember("oda-2", "a"), true);
+    const lastOda1Members = env
+      .pushesTo("b", "room.members")
+      .filter((p) => p.data.roomId === "oda-1")
+      .at(-1);
+    assert.deepEqual(
+      lastOda1Members?.data.members.map((m: { clientId: string }) => m.clientId),
+      ["b"],
+    );
+
+    // Özel oda: kurucu A ayrılıp tekrar kodsuz katılabilir ve listede görmeye devam eder
+    const privCreate = await env.send("a", ROOM_ROUTES.create, {
+      id: "gizli-oda",
+      name: "Gizli Lab",
+      description: "Davetliler için",
+      visibility: "private",
+      mode: "SECURE",
+    });
+    const privCode = privCreate.data.room.joinCode as string;
+    await env.send("a", ROOM_ROUTES.leave, { roomId: "gizli-oda" });
+    const listA = await env.send("a", ROOM_ROUTES.list, {});
+    assert.ok(listA.data.rooms.some((r: { id: string }) => r.id === "gizli-oda"));
+    const rejoinOwner = await env.send("a", ROOM_ROUTES.join, { roomId: "gizli-oda" });
+    assert.equal(rejoinOwner.ok, true);
+
+    // room.preview kontrolleri
+    const missingPreview = await env.send("b", ROOM_ROUTES.preview, { roomId: "yok-boyle-bir-oda" });
+    assert.equal(missingPreview.data.exists, false);
+
+    const publicPreview = await env.send("b", ROOM_ROUTES.preview, { roomId: "oda-1" });
+    assert.equal(publicPreview.data.exists, true);
+    assert.equal(publicPreview.data.requiresCode, false);
+    assert.equal(publicPreview.data.room.name, "Birinci Oda");
+
+    const privateLocked = await env.send("b", ROOM_ROUTES.preview, { roomId: "gizli-oda" });
+    assert.equal(privateLocked.data.exists, true);
+    assert.equal(privateLocked.data.visibility, "private");
+    assert.equal(privateLocked.data.requiresCode, true);
+    assert.equal(privateLocked.data.codeValid, false);
+    assert.equal(privateLocked.data.room, undefined);
+
+    const privateWrongCode = await env.send("b", ROOM_ROUTES.preview, {
+      roomId: "gizli-oda",
+      joinCode: "000000",
+    });
+    assert.equal(privateWrongCode.data.codeValid, false);
+    assert.equal(privateWrongCode.data.room, undefined);
+
+    const privateUnlocked = await env.send("b", ROOM_ROUTES.preview, {
+      roomId: "gizli-oda",
+      joinCode: privCode,
+    });
+    assert.equal(privateUnlocked.data.codeValid, true);
+    assert.equal(privateUnlocked.data.room.name, "Gizli Lab");
+
+    await env.send("a", ROOM_ROUTES.ban, { roomId: "oda-1", clientId: "b" });
+    const bannedPreview = await env.send("b", ROOM_ROUTES.preview, { roomId: "oda-1" });
+    assert.equal(bannedPreview.data.banned, true);
+    assert.equal(bannedPreview.data.room, undefined);
   });
 });

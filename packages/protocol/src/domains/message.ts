@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { AES_ENGINES, SECURITY_MODES } from "./session.ts";
+import {
+  AES_ENGINES,
+  type AesEngine,
+  SECURITY_MODES,
+  type SecurityMode,
+} from "./session.ts";
 
 export const messageSendPayloadSchema = z.object({
   messageId: z.string().min(1),
@@ -31,3 +36,33 @@ export const chatHistoryPayloadSchema = z.object({
 });
 export type ChatHistoryPayload = z.infer<typeof chatHistoryPayloadSchema>;
 export const messageHistoryPayloadSchema = chatHistoryPayloadSchema;
+
+export interface ChatHistoryWireMessage {
+  id: string;
+  roomId: string;
+  from: string;
+  fromName: string;
+  mode: SecurityMode;
+  aesEngine?: AesEngine;
+  iv?: string | null;
+  payload?: string;
+  text?: string;
+  timestamp: number;
+  status: "sent";
+}
+
+export interface ChatHistoryWireTransfer {
+  transferId: string;
+  roomId: string;
+  from: string;
+  fromName: string;
+  fileName: string;
+  mimeType: string;
+  description?: string;
+  sizeBytes: number;
+  totalChunks: number;
+  sha256: string;
+  mode: SecurityMode;
+  aesEngine?: AesEngine;
+  timestamp: number;
+}

@@ -1,3 +1,4 @@
+import { CipherEngine } from "@kripto/crypto";
 import { registerCryptoRoutes } from "./controllers/register-controllers.ts";
 import { RoomController } from "./controllers/room-controller.ts";
 import { ServerLogger } from "./core/server-logger.ts";
@@ -27,6 +28,7 @@ export class ServerApp {
 
   private cleanupTimer: NodeJS.Timeout | null = null;
   private readonly fileTtlMs: number;
+  private readonly cipherEngine = new CipherEngine("MANUAL");
 
   constructor(options: ServerAppOptions = {}) {
     this.port = options.port ?? 3001;
@@ -44,6 +46,7 @@ export class ServerApp {
       sessionStore: this.sessionStore,
       sender: this.gateway,
       logger: this.logger,
+      cipherEngine: this.cipherEngine,
       onBroadcastClientList: () => this.gateway.broadcastClientList(),
     });
 
@@ -85,6 +88,7 @@ export class ServerApp {
       sender: this.gateway,
       logger: this.logger,
       roomStore: this.roomStore,
+      cipherEngine: this.cipherEngine,
       onSecurityChanged: (clientId) => {
         this.gateway.broadcastClientList();
         this.roomController.broadcastMemberSecurityUpdate(clientId);

@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import type { CipherEngine } from "@kripto/crypto";
 import {
   chatHistoryPayloadSchema,
   roomBanPayloadSchema,
@@ -9,6 +11,7 @@ import {
   roomKickPayloadSchema,
   roomLeavePayloadSchema,
   roomListPayloadSchema,
+  roomPreviewPayloadSchema,
   roomUpdatePayloadSchema,
   sessionProfilePayloadSchema,
 } from "@kripto/protocol";
@@ -22,9 +25,11 @@ import type {
   RoomJoinPayload,
   RoomKickPayload,
   RoomLeavePayload,
+  RoomPreviewPayload,
   RoomUpdatePayload,
   SessionProfilePayload,
 } from "@kripto/protocol";
+import { encodeBase64 } from "../core/base64.ts";
 import { RelayError } from "../core/relay-engine.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
 import type { MessageRouter } from "../router/message-router.ts";
@@ -36,6 +41,7 @@ import type { RequestContext } from "../transport/request-context.ts";
 export const ROOM_ROUTES = {
   profile: "session.profile",
   list: "room.list",
+  preview: "room.preview",
   create: "room.create",
   update: "room.update",
   join: "room.join",
@@ -49,12 +55,14 @@ export const ROOM_ROUTES = {
 } as const;
 
 const WS_OPEN = 1;
+const IV_BYTES = 16;
 
 export interface RoomControllerDeps {
   roomStore: RoomStore;
   sessionStore: SessionStore;
   sender: PacketSender;
   logger: ServerLogger;
+  cipherEngine?: CipherEngine;
   onBroadcastClientList?: () => void;
 }
 
@@ -67,6 +75,7 @@ export class RoomController {
   private readonly sessionStore: SessionStore;
   private readonly sender: PacketSender;
   private readonly logger: ServerLogger;
+  private readonly cipherEngine?: CipherEngine;
   private readonly onBroadcastClientList?: () => void;
 
   constructor(deps: RoomControllerDeps) {
@@ -74,6 +83,7 @@ export class RoomController {
     this.sessionStore = deps.sessionStore;
     this.sender = deps.sender;
     this.logger = deps.logger;
+    this.cipherEngine = deps.cipherEngine;
     this.onBroadcastClientList = deps.onBroadcastClientList;
   }
 
@@ -83,6 +93,9 @@ export class RoomController {
     );
     router.register(ROOM_ROUTES.list, roomListPayloadSchema, (ctx) =>
       this.handleList(ctx),
+    );
+    router.register(ROOM_ROUTES.preview, roomPreviewPayloadSchema, (ctx, data) =>
+      this.handlePreview(ctx, data),
     );
     router.register(ROOM_ROUTES.create, roomCreatePayloadSchema, (ctx, data) =>
       this.handleCreate(ctx, data),
@@ -141,10 +154,21 @@ export class RoomController {
     ctx.replyOk({ rooms });
   }
 
+  public handlePreview(ctx: RequestContext, data: RoomPreviewPayload): void {
+    const preview = this.roomStore.previewRoom(
+      data.roomId,
+      ctx.clientId,
+      data.joinCode,
+    );
+    ctx.replyOk(preview);
+  }
+
   public handleCreate(ctx: RequestContext, data: RoomCreatePayload): void {
+    const previousRoomIds = this.roomStore.getClientRoomIds(ctx.clientId);
     const room = this.roomStore.createRoom(ctx.session, data);
     const summaryForOwner = this.roomStore.toRoomSummary(room, ctx.clientId);
 
+    this.notifyLeftRooms(previousRoomIds, room.id);
     this.broadcastRoomUpdated(room);
     this.broadcastRoomMembers(room.id);
 
@@ -163,10 +187,12 @@ export class RoomController {
 
   public handleJoin(ctx: RequestContext, data: RoomJoinPayload): void {
     this.guard(ctx, () => {
+      const previousRoomIds = this.roomStore.getClientRoomIds(ctx.clientId);
       const room = this.roomStore.joinRoom(ctx.clientId, data);
       const members = this.roomStore.getRoomMembers(room.id, this.sessionStore);
       const summary = this.roomStore.toRoomSummary(room, ctx.clientId);
 
+      this.notifyLeftRooms(previousRoomIds, room.id);
       this.broadcastRoomMembers(room.id);
       this.broadcastRoomUpdated(room);
 
@@ -281,8 +307,75 @@ export class RoomController {
         );
       }
       const result = this.roomStore.getHistory(data.roomId, data);
-      ctx.replyOk(result);
+      const messages = result.messages.map((msg) => {
+        if (msg.mode === "SECURE" && this.cipherEngine) {
+          if (!ctx.session.aesKey || ctx.session.aesKey.length !== IV_BYTES) {
+            throw new RelayError(
+              "HANDSHAKE_REQUIRED",
+              "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
+            );
+          }
+          const iv = randomBytes(IV_BYTES);
+          const plainBytes = new TextEncoder().encode(msg.text);
+          const cipherBytes = this.cipherEngine.encrypt(
+            plainBytes,
+            ctx.session.aesKey,
+            iv,
+          );
+          return {
+            id: msg.id,
+            roomId: msg.roomId,
+            from: msg.from,
+            fromName: msg.fromName,
+            mode: msg.mode,
+            ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+            iv: encodeBase64(iv),
+            payload: encodeBase64(cipherBytes),
+            timestamp: msg.timestamp,
+            status: msg.status,
+          };
+        }
+        return {
+          id: msg.id,
+          roomId: msg.roomId,
+          from: msg.from,
+          fromName: msg.fromName,
+          mode: msg.mode,
+          ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+          iv: null,
+          payload: msg.text,
+          timestamp: msg.timestamp,
+          status: msg.status,
+        };
+      });
+
+      const isInitialPage =
+        (data.beforeId === undefined || data.beforeId === null) &&
+        (data.beforeTimestamp === undefined || data.beforeTimestamp === null);
+      const transfers = isInitialPage
+        ? this.roomStore.getTransfers(data.roomId)
+        : undefined;
+
+      ctx.replyOk({
+        messages,
+        hasMore: result.hasMore,
+        ...(transfers !== undefined ? { transfers } : {}),
+      });
     });
+  }
+
+  private notifyLeftRooms(previousRoomIds: string[], currentRoomId: string): void {
+    for (const prevId of previousRoomIds) {
+      if (prevId === currentRoomId) {
+        continue;
+      }
+      const prevRoom = this.roomStore.getRoom(prevId);
+      if (!prevRoom) {
+        continue;
+      }
+      this.broadcastRoomMembers(prevId);
+      this.broadcastRoomUpdated(prevRoom);
+    }
   }
 
   public handleClientDisconnect(clientId: string): void {
