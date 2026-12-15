@@ -1,19 +1,19 @@
+import type { RoomPreviewResult } from "@kripto/protocol";
 import { getRouteApi } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
-import { KeyRound, Lock, Shield } from "lucide-react";
-import { useEffect } from "react";
-import { openJoinDialogForRoom } from "@/app/workspace-ui-store";
-import { Button, EmptyState } from "@/components/ui";
+import { Lock, RefreshCw, Shield } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Button, EmptyState, Skeleton } from "@/components/ui";
 import { ChatWorkspace } from "@/features/chat";
 import {
 	clearTerminatedRoom,
-	joinRoomById,
-	joinRoomByIdWithRelay,
+	RoomJoinGate,
 	RoomTerminatedView,
 	roomStore,
 	useRoom,
 } from "@/features/rooms";
-import { sessionStore } from "@/features/session";
+import { connectTransportOnly, sessionStore } from "@/features/session";
+import { getRelayAdapter } from "@/transport";
 
 const roomRouteApi = getRouteApi("/workspace/rooms/$roomId");
 
@@ -45,6 +45,23 @@ function RoomNotice({
 	);
 }
 
+function RoomLoadingView({ label }: { label: string }) {
+	return (
+		<div className="flex flex-1 items-center justify-center p-6 sm:p-8">
+			<div className="w-full max-w-lg rounded-2xl border border-border bg-surface-1 p-6 shadow-sm">
+				<Skeleton lines={4} avatar label={label} />
+			</div>
+		</div>
+	);
+}
+
+interface PreviewState {
+	roomId: string;
+	status: "loading" | "ready" | "error";
+	data?: RoomPreviewResult;
+	error?: string;
+}
+
 export function RoomRouteView() {
 	const { roomId } = roomRouteApi.useParams();
 	const { code } = roomRouteApi.useSearch();
@@ -57,32 +74,93 @@ export function RoomRouteView() {
 	const isJoined = useSelector(roomStore, (state) =>
 		state.joinedRoomIds.includes(roomId),
 	);
+	const isSyncingRooms = useSelector(
+		roomStore,
+		(state) => state.isSyncingRooms,
+	);
+	const hasSyncedRooms = useSelector(
+		roomStore,
+		(state) => state.hasSyncedRooms,
+	);
+	const relaySyncedRoomId = useSelector(
+		roomStore,
+		(state) => state.relaySyncedRoomId,
+	);
 	const clientId = useSelector(sessionStore, (state) => state.clientId);
 	const sessionStatus = useSelector(sessionStore, (state) => state.status);
 	const isBanned = Boolean(room?.bannedClientIds?.includes(clientId));
-	const isPrivateRoom = room?.visibility === "private";
 
-	// Auto-join private rooms via invite link (?code=...) and public rooms opened directly by URL.
+	const [codeOverride, setCodeOverride] = useState<{
+		roomId: string;
+		code: string;
+	} | null>(null);
+	const previewCode =
+		codeOverride?.roomId === roomId ? codeOverride.code : (code ?? "");
+	const [previewState, setPreviewState] = useState<PreviewState>({
+		roomId,
+		status: "loading",
+	});
+
+	const loadPreview = useCallback(
+		(targetRoomId: string, joinCode: string, isCancelled?: () => boolean) => {
+			// Keep previous preview data for the same room during live 6-digit code
+			// checks so the invite form does not unmount while typing.
+			setPreviewState((prev) => ({
+				roomId: targetRoomId,
+				status: "loading",
+				...(prev.roomId === targetRoomId && prev.data
+					? { data: prev.data }
+					: {}),
+			}));
+
+			void getRelayAdapter()
+				.previewRoom(targetRoomId, joinCode.trim() || null)
+				.then((data) => {
+					if (isCancelled?.()) {
+						return;
+					}
+					setPreviewState({ roomId: targetRoomId, status: "ready", data });
+				})
+				.catch((error: unknown) => {
+					if (isCancelled?.()) {
+						return;
+					}
+					setPreviewState({
+						roomId: targetRoomId,
+						status: "error",
+						error:
+							error instanceof Error
+								? error.message
+								: "Oda daveti kontrol edilemedi.",
+					});
+				});
+		},
+		[],
+	);
+
+	// Fetch safe room invite metadata whenever visiting a room link not yet joined in this tab.
 	useEffect(() => {
-		if (!room || isBanned) {
+		if (isJoined || sessionStatus !== "connected") {
 			return;
 		}
-		if (isPrivateRoom) {
-			if (code && !isJoined) {
-				if (sessionStatus === "connected") {
-					void joinRoomByIdWithRelay(roomId, code);
-				} else {
-					joinRoomById(roomId, code);
-				}
-			}
-			return;
-		}
-		if (!isJoined) {
-			joinRoomById(roomId);
-		}
-	}, [code, isPrivateRoom, isJoined, isBanned, room, roomId, sessionStatus]);
+		let cancelled = false;
+		loadPreview(roomId, previewCode, () => cancelled);
+		return () => {
+			cancelled = true;
+		};
+	}, [isJoined, loadPreview, previewCode, roomId, sessionStatus]);
 
 	const goToRooms = () => void navigate({ to: "/rooms" });
+
+	function handleRetryConnection() {
+		void connectTransportOnly()
+			.then(() => {
+				loadPreview(roomId, previewCode);
+			})
+			.catch(() => {
+				// sessionStore error status renders the retry prompt again.
+			});
+	}
 
 	if (!room && terminatedRoom) {
 		return (
@@ -98,12 +176,102 @@ export function RoomRouteView() {
 		);
 	}
 
-	if (!room) {
+	if (isJoined) {
+		const isSynchronizingJoinedRoom =
+			sessionStatus === "disconnected" ||
+			sessionStatus === "connecting" ||
+			sessionStatus === "handshaking" ||
+			isSyncingRooms ||
+			!hasSyncedRooms ||
+			relaySyncedRoomId !== roomId;
+
+		if (!room && isSynchronizingJoinedRoom) {
+			return <RoomLoadingView label="Oda yükleniyor..." />;
+		}
+
+		if (!room) {
+			return (
+				<RoomNotice
+					icon={<Shield className="h-6 w-6 text-muted-foreground" />}
+					title="Oda bulunamadı"
+					description="Bu oda artık mevcut değil veya oturum yenilenmiş olabilir."
+					label="Oda bulunamadı"
+					action={
+						<Button type="button" variant="primary" onClick={goToRooms}>
+							<span>Odalara Dön</span>
+						</Button>
+					}
+				/>
+			);
+		}
+
+		if (isBanned) {
+			return (
+				<RoomNotice
+					icon={<Lock className="h-6 w-6 text-destructive" />}
+					title="Bu odadan yasaklandınız"
+					description="Oda kurucusu bu odaya erişiminizi engelledi."
+					label="Yasaklı oda"
+					action={
+						<Button type="button" variant="primary" onClick={goToRooms}>
+							<span>Odalara Dön</span>
+						</Button>
+					}
+				/>
+			);
+		}
+
+		return <ChatWorkspace roomId={roomId} />;
+	}
+
+	const isCurrentRoomPreview = previewState.roomId === roomId;
+	if (
+		sessionStatus === "error" ||
+		(isCurrentRoomPreview && previewState.status === "error")
+	) {
+		return (
+			<RoomNotice
+				icon={<Shield className="h-6 w-6 text-destructive" />}
+				title="Sunucuya bağlanılamadı"
+				description={
+					(isCurrentRoomPreview && previewState.error) ||
+					"Aktarım sunucusuna şu anda erişilemiyor. Bağlantıyı tekrar deneyebilirsiniz."
+				}
+				label="Bağlantı hatası"
+				action={
+					<div className="flex flex-wrap items-center justify-center gap-2.5">
+						<Button
+							type="button"
+							variant="primary"
+							onClick={handleRetryConnection}
+						>
+							<RefreshCw className="h-4 w-4" aria-hidden="true" />
+							<span>Tekrar Dene</span>
+						</Button>
+						<Button type="button" variant="secondary" onClick={goToRooms}>
+							<span>Odalara Dön</span>
+						</Button>
+					</div>
+				}
+			/>
+		);
+	}
+
+	if (
+		sessionStatus !== "connected" ||
+		!isCurrentRoomPreview ||
+		(!previewState.data && previewState.status === "loading")
+	) {
+		return <RoomLoadingView label="Oda daveti kontrol ediliyor..." />;
+	}
+
+	const preview = previewState.data;
+	if (!preview?.exists) {
 		return (
 			<RoomNotice
 				icon={<Shield className="h-6 w-6 text-muted-foreground" />}
 				title="Oda bulunamadı"
-				description="Bu oda artık mevcut değil veya oturum yenilenmiş olabilir."
+				description="Bu oda artık mevcut değil veya süresi dolmuş olabilir."
 				label="Oda bulunamadı"
 				action={
 					<Button type="button" variant="primary" onClick={goToRooms}>
@@ -114,7 +282,7 @@ export function RoomRouteView() {
 		);
 	}
 
-	if (isBanned) {
+	if (preview.banned) {
 		return (
 			<RoomNotice
 				icon={<Lock className="h-6 w-6 text-destructive" />}
@@ -130,26 +298,13 @@ export function RoomRouteView() {
 		);
 	}
 
-	if (isPrivateRoom && !isJoined) {
-		return (
-			<RoomNotice
-				icon={<Lock className="h-6 w-6 text-warning" />}
-				title={`${room.name} odası kilitli`}
-				description="Mesajları görüntülemek ve dosya paylaşmak için 6 haneli katılım kodunu doğrulayın."
-				label="Kilitli özel oda"
-				action={
-					<Button
-						type="button"
-						variant="primary"
-						onClick={() => openJoinDialogForRoom(room.id)}
-					>
-						<KeyRound className="h-4 w-4" />
-						<span>Katılım Kodunu Gir</span>
-					</Button>
-				}
-			/>
-		);
-	}
-
-	return <ChatWorkspace roomId={roomId} />;
+	return (
+		<RoomJoinGate
+			key={roomId}
+			roomId={roomId}
+			preview={preview}
+			initialCode={code}
+			onCodeChange={(nextCode) => setCodeOverride({ roomId, code: nextCode })}
+		/>
+	);
 }

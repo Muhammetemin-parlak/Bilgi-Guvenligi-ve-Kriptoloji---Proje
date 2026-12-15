@@ -1,5 +1,5 @@
 import { AES_ENGINES, KEY_EXCHANGE_METHODS } from "@kripto/protocol";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { type SubmitEvent, useState } from "react";
 import CursorGrid from "@/components/effects/CursorGrid";
@@ -20,6 +20,7 @@ import { SetupProtocolVisual } from "./SetupProtocolVisual";
 
 export function SetupPage() {
 	const navigate = useNavigate();
+	const { redirect } = useSearch({ from: "/setup" });
 	const displayName = useSelector(sessionStore, (state) => state.displayName);
 	const avatarUrl = useSelector(sessionStore, (state) => state.avatarUrl);
 	const method = useSelector(sessionStore, (state) => state.method);
@@ -31,6 +32,10 @@ export function SetupPage() {
 		setDisplayName(nameDraft);
 		setSecurityMode("SECURE");
 		completeSetup();
+		if (redirect?.startsWith("/") && !redirect.startsWith("//")) {
+			void navigate({ href: redirect });
+			return;
+		}
 		void navigate({ to: "/rooms" });
 	}
 

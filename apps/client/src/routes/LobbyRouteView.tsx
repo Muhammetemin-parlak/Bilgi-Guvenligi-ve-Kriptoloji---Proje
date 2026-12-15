@@ -7,7 +7,7 @@ import {
 	ShieldCheck,
 	UserRound,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	setCreateRoomOpen,
 	setJoinByCodeOpen,
@@ -26,8 +26,10 @@ import {
 	PopoverTrigger,
 	SearchField,
 } from "@/components/ui";
+import { resetRoomHistoryLoaded } from "@/features/chat";
 import {
-	joinRoomById,
+	joinRoomByIdWithRelay,
+	leaveAllRooms,
 	RoomCard,
 	roomStore,
 	selectLobbyRooms,
@@ -37,6 +39,7 @@ import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { PAGE_CONTAINER } from "@/lib/layout";
 
 export function LobbyRouteView() {
+	const clientId = useSelector(sessionStore, (state) => state.clientId);
 	const displayName = useSelector(sessionStore, (state) => state.displayName);
 	const avatarUrl = useSelector(sessionStore, (state) => state.avatarUrl);
 	const method = useSelector(sessionStore, (state) => state.method);
@@ -48,11 +51,19 @@ export function LobbyRouteView() {
 	);
 	const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-	// Private rooms appear only after joining; joined rooms sort first so the lobby
-	// doubles as a "continue where you left off" surface.
+	// Enforce single-room rule: visiting the lobby leaves any connected room.
+	useEffect(() => {
+		if (roomStore.state.joinedRoomIds.length > 0) {
+			leaveAllRooms();
+			resetRoomHistoryLoaded();
+		}
+	}, []);
+
+	// Private rooms appear only after joining or if created by this client;
+	// joined rooms sort first.
 	const visibleRooms = useMemo(
-		() => selectLobbyRooms(rooms, joinedRoomIds, searchQuery),
-		[rooms, joinedRoomIds, searchQuery],
+		() => selectLobbyRooms(rooms, joinedRoomIds, searchQuery, clientId),
+		[rooms, joinedRoomIds, searchQuery, clientId],
 	);
 
 	const hasQuery = searchQuery.trim().length > 0;
@@ -243,7 +254,7 @@ export function LobbyRouteView() {
 								key={room.id}
 								room={room}
 								isJoined={joinedRoomIds.includes(room.id)}
-								onJoin={joinRoomById}
+								onJoin={joinRoomByIdWithRelay}
 							/>
 						))}
 					</section>

@@ -6,6 +6,7 @@ import {
 	setSecurityCenterOpen,
 } from "@/app/workspace-ui-store";
 import { SecurityModeBadge } from "@/components/SecurityModeBadge";
+import { resetRoomHistoryLoaded } from "@/features/chat";
 import { SidebarUserCard, sessionStore } from "@/features/session";
 import { useActiveRoomId } from "@/hooks";
 import { cn } from "@/lib/utils";
@@ -48,6 +49,7 @@ export function RoomSidebar({
 	async function handleLeaveActiveRoom() {
 		if (!activeRoomId) return;
 		leaveRoom(activeRoomId);
+		resetRoomHistoryLoaded(activeRoomId);
 		await navigate({ to: "/rooms" });
 	}
 

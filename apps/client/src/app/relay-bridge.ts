@@ -5,12 +5,14 @@ import {
 	ingestIncomingMessage,
 	ingestIncomingTransferStart,
 	purgeRoomChatData,
+	resetRoomHistoryLoaded,
 } from "@/features/chat";
 import { storeTransferObjectUrl } from "@/features/files";
 import {
 	applyRemoteRoomDestroyed,
 	applyRemoteRoomMembers,
 	applyRemoteRoomUpdated,
+	setRelaySyncedRoomId,
 } from "@/features/rooms";
 import { setSessionStatus } from "@/features/session";
 import { attachWireFrameRelay, getRelayAdapter } from "@/transport";
@@ -24,6 +26,10 @@ export function startRelayBridge(): () => void {
 	const unsubWire = attachWireFrameRelay(adapter);
 	const unsubStatus = adapter.onStatusChange((status) => {
 		setSessionStatus(status);
+		if (status === "disconnected") {
+			setRelaySyncedRoomId(null);
+			resetRoomHistoryLoaded();
+		}
 	});
 
 	// could be more scalable with typed handler map

@@ -17,6 +17,10 @@ export {
 	type RoomJoinCodeListProps,
 } from "./components/RoomJoinCodeList";
 export {
+	RoomJoinGate,
+	type RoomJoinGateProps,
+} from "./components/RoomJoinGate";
+export {
 	RoomSidebar,
 	type RoomSidebarProps,
 } from "./components/RoomSidebar";
@@ -61,6 +65,7 @@ export {
 	valueToTtl,
 } from "./lib/room-presets";
 export {
+	type ActiveRoomJoinCode,
 	addRoom,
 	applyRemoteRoomDestroyed,
 	applyRemoteRoomMembers,
@@ -79,11 +84,13 @@ export {
 	joinRoomById,
 	joinRoomByIdWithRelay,
 	kickRoomMember,
+	leaveAllRooms,
 	leaveRoom,
 	type RoomState,
 	removeRoom,
 	revokeRoomJoinCode,
 	roomStore,
+	setRelaySyncedRoomId,
 	setRoomLifetime,
 	setRoomMembers,
 	setRooms,

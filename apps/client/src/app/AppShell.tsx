@@ -1,7 +1,7 @@
 import { Outlet } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { Radar } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { loadInspectorFeature } from "@/app/inspector-loader";
 import { setRightPanel, workspaceUiStore } from "@/app/workspace-ui-store";
 import { SidePanelHeader } from "@/components/SidePanelHeader";
@@ -12,12 +12,14 @@ import {
 	CreateRoomDialog,
 	JoinRoomDialog,
 	joinRoomByIdWithRelay,
+	leaveRoom,
 	RoomSidebar,
 	roomStore,
 	syncRoomsFromRelay,
 } from "@/features/rooms";
 import {
 	connectSession,
+	connectTransportOnly,
 	ProfileDrawer,
 	SecurityCenterDrawer,
 	sessionStore,
@@ -86,39 +88,61 @@ function ContextualPanel({
 
 export function AppShell() {
 	const activeRoomId = useActiveRoomId();
-	const activeRoomIdRef = useRef(activeRoomId);
-	activeRoomIdRef.current = activeRoomId;
+	const joinedRoomIds = useSelector(roomStore, (state) => state.joinedRoomIds);
+	const isJoinedActiveRoom = Boolean(
+		activeRoomId && joinedRoomIds.includes(activeRoomId),
+	);
 
 	useEffect(() => {
 		let cancelled = false;
-		void connectSession()
-			.then(async () => {
-				if (cancelled) {
-					return;
+
+		async function syncWorkspaceConnection() {
+			// Direct room URLs that this tab has not joined yet stay in transport-only
+			// mode until the user confirms identity/KEX and submits RoomJoinGate.
+			if (activeRoomId && !isJoinedActiveRoom) {
+				await connectTransportOnly();
+				return;
+			}
+
+			await connectSession();
+			if (cancelled) {
+				return;
+			}
+
+			if (activeRoomId && isJoinedActiveRoom) {
+				if (roomStore.state.relaySyncedRoomId !== activeRoomId) {
+					const savedJoinCode =
+						roomStore.state.activeRoomJoinCode?.roomId === activeRoomId
+							? roomStore.state.activeRoomJoinCode.joinCode
+							: undefined;
+					const joinResult = await joinRoomByIdWithRelay(
+						activeRoomId,
+						savedJoinCode,
+					);
+					if (cancelled) {
+						return;
+					}
+					if (!joinResult.ok) {
+						leaveRoom(activeRoomId);
+					}
 				}
-				await syncRoomsFromRelay();
-				const targetRoomId = activeRoomIdRef.current;
-				if (cancelled || !targetRoomId) {
-					return;
+				if (!cancelled) {
+					await syncRoomsFromRelay({ preserveRoomIds: [activeRoomId] });
 				}
-				const state = roomStore.state;
-				const room = state.rooms.find((item) => item.id === targetRoomId);
-				if (
-					room &&
-					!room.bannedClientIds.includes(sessionStore.state.clientId) &&
-					(room.visibility === "public" ||
-						state.joinedRoomIds.includes(room.id))
-				) {
-					await joinRoomByIdWithRelay(room.id);
-				}
-			})
-			.catch(() => {
-				// Keep local/offline fallback state usable when relay server is unreachable.
-			});
+				return;
+			}
+
+			await syncRoomsFromRelay();
+		}
+
+		void syncWorkspaceConnection().catch(() => {
+			// Keep local/offline fallback state usable when relay server is unreachable.
+		});
+
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [activeRoomId, isJoinedActiveRoom]);
 	const isRoomsPanelOpen = useSelector(
 		workspaceUiStore,
 		(state) => state.isRoomsPanelOpen,
@@ -128,32 +152,32 @@ export function AppShell() {
 		workspaceUiStore,
 		(state) => state.isSearchPanelOpen,
 	);
+	const clientId = useSelector(sessionStore, (state) => state.clientId);
 	// Narrow selectors: AppShell must not re-render on message/member changes.
 	const hasActiveRoom = useSelector(roomStore, (state) =>
 		activeRoomId ? state.rooms.some((item) => item.id === activeRoomId) : false,
 	);
-	const isRoomPrivateAndLocked = useSelector(roomStore, (state) => {
+	const isActiveRoomBanned = useSelector(roomStore, (state) => {
 		if (!activeRoomId) {
 			return false;
 		}
 		const room = state.rooms.find((item) => item.id === activeRoomId);
-		return (
-			room?.visibility === "private" && !state.joinedRoomIds.includes(room.id)
-		);
+		return Boolean(room?.bannedClientIds.includes(clientId));
 	});
 
+	const showWorkspaceChrome =
+		hasActiveRoom && isJoinedActiveRoom && !isActiveRoomBanned;
 	const activeRightView = isSearchPanelOpen
 		? "search"
 		: rightPanel === "inspector"
 			? "inspector"
 			: null;
-	const showRightPanel =
-		hasActiveRoom && !isRoomPrivateAndLocked && activeRightView !== null;
-	// The lobby is the room browser, so the sidebar only exists inside a room.
-	const showRoomsSidebar = hasActiveRoom && isRoomsPanelOpen;
+	const showRightPanel = showWorkspaceChrome && activeRightView !== null;
+	// The lobby and invite gate are full-canvas views, so panes only exist inside a joined room.
+	const showRoomsSidebar = showWorkspaceChrome && isRoomsPanelOpen;
 	const panelLayoutKey = `${showRoomsSidebar ? "left" : "no-left"}-${showRightPanel ? "right" : "no-right"}`;
 	const membersPanel =
-		activeRoomId && !isRoomPrivateAndLocked ? (
+		showWorkspaceChrome && activeRoomId ? (
 			<OnlineMembersPanel
 				roomId={activeRoomId}
 				embedded
@@ -163,7 +187,7 @@ export function AppShell() {
 
 	return (
 		<div className="relative h-screen h-dvh w-screen overflow-hidden bg-background text-foreground">
-			{!hasActiveRoom ? (
+			{!showWorkspaceChrome ? (
 				<main className="flex h-full min-w-0 flex-col bg-surface-1">
 					<Outlet />
 				</main>

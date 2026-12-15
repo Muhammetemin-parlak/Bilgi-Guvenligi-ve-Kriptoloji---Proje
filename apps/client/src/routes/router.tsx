@@ -49,9 +49,19 @@ const landingRoute = createRoute({
 	component: LandingPage,
 });
 
+interface SetupSearch {
+	redirect?: string;
+}
+
 const setupRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/setup",
+	validateSearch: (search: Record<string, unknown>): SetupSearch => {
+		const raw = typeof search.redirect === "string" ? search.redirect : "";
+		return raw.startsWith("/") && !raw.startsWith("//")
+			? { redirect: raw }
+			: {};
+	},
 	component: SetupPage,
 });
 
@@ -59,16 +69,16 @@ const workspaceLayoutRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	id: "workspace",
 	component: AppShell,
-	beforeLoad: () => {
-		if (!isSetupComplete()) {
-			throw redirect({ to: "/setup" });
-		}
-	},
 });
 
 const roomsIndexRoute = createRoute({
 	getParentRoute: () => workspaceLayoutRoute,
 	path: "/rooms",
+	beforeLoad: () => {
+		if (!isSetupComplete()) {
+			throw redirect({ to: "/setup", search: { redirect: "/rooms" } });
+		}
+	},
 	component: LobbyRouteView,
 });
 

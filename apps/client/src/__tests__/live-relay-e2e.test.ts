@@ -83,13 +83,16 @@ function waitForEvent<T extends RelayPushEvent["type"]>(
 	predicate: (event: Extract<RelayPushEvent, { type: T }>) => boolean,
 	label: string,
 	timeoutMs = 5_000,
+	fromIndex = 0,
 ): Promise<Extract<RelayPushEvent, { type: T }>> {
 	const find = () =>
-		events.find(
-			(event): event is Extract<RelayPushEvent, { type: T }> =>
-				event.type === type &&
-				predicate(event as Extract<RelayPushEvent, { type: T }>),
-		);
+		events
+			.slice(fromIndex)
+			.find(
+				(event): event is Extract<RelayPushEvent, { type: T }> =>
+					event.type === type &&
+					predicate(event as Extract<RelayPushEvent, { type: T }>),
+			);
 
 	const immediate = find();
 	if (immediate) {
@@ -311,6 +314,13 @@ describe("Live Client <-> Server End-to-End Integration", () => {
 			assert.equal(bobOpenMsg.message.mode, "INSECURE");
 
 			// 5. Multi-chunk (> 130 KiB, 3 chunks) encrypted file upload & download with SHA-256 verification
+			// Both return to the private room first (single-room membership rule; founder rejoins without code)
+			await alice.joinRoom({ roomId: "live-private" });
+			await bob.joinRoom({
+				roomId: "live-private",
+				joinCode: privateRoom.joinCode,
+			});
+
 			const fileBytes = new Uint8Array(140_000).map(
 				(_, idx) => (idx * 37 + 11) & 0xff,
 			);
@@ -363,6 +373,97 @@ describe("Live Client <-> Server End-to-End Integration", () => {
 			);
 			assert.equal(bobComplete.errorReason, undefined);
 			assert.equal(bobComplete.sha256, expectedSha256);
+
+			// 6. Late-joining client: transport-only previewRoom, RSA handshake, encrypted chat.history + file history, and single-room transition
+			const charlie = createRelayAdapter({ webSocketUrl: wsUrl });
+			try {
+				await charlie.connect({
+					clientId: "charlie-e2e",
+					displayName: "Charlie",
+					mode: "SECURE",
+					method: "ECDH",
+					skipHandshake: true,
+				});
+				assert.equal(charlie.hasSessionKey?.(), false);
+
+				const missingPreview = await charlie.previewRoom("olmayan-oda");
+				assert.equal(missingPreview.exists, false);
+
+				const publicPreview = await charlie.previewRoom("live-public");
+				assert.equal(publicPreview.exists, true);
+				assert.equal(publicPreview.requiresCode, false);
+				assert.equal(publicPreview.room?.name, "Canlı Açık Oda");
+
+				const lockedPrivate = await charlie.previewRoom("live-private");
+				assert.equal(lockedPrivate.exists, true);
+				assert.equal(lockedPrivate.visibility, "private");
+				assert.equal(lockedPrivate.requiresCode, true);
+				assert.equal(lockedPrivate.codeValid, false);
+				assert.equal(lockedPrivate.room, undefined);
+
+				const unlockedPrivate = await charlie.previewRoom(
+					"live-private",
+					privateRoom.joinCode,
+				);
+				assert.equal(unlockedPrivate.codeValid, true);
+				assert.equal(unlockedPrivate.room?.name, "Canlı Gizli Oda");
+
+				const metrics = await charlie.ensureHandshake?.("RSA-2048");
+				assert.equal(metrics?.method, "RSA-2048");
+				assert.equal(charlie.hasSessionKey?.(), true);
+				assert.ok(charlie.getSessionKeyHex?.());
+
+				await charlie.joinRoom({
+					roomId: "live-private",
+					joinCode: privateRoom.joinCode,
+				});
+
+				const history = await charlie.loadHistory("live-private");
+				assert.deepEqual(
+					history.messages.map((msg) => msg.text),
+					[secretTextAtoB, secretTextBtoA],
+				);
+				assert.equal(history.transfers.length, 1);
+				assert.equal(history.transfers[0]?.transferId, "live-file-1");
+				assert.equal(history.transfers[0]?.status, "pending");
+
+				const charlieFileBlob = await charlie.downloadFile(
+					"live-private",
+					"live-file-1",
+				);
+				assert.ok(charlieFileBlob);
+				const charlieFileBytes = new Uint8Array(
+					await charlieFileBlob.arrayBuffer(),
+				);
+				assert.deepEqual(charlieFileBytes, fileBytes);
+
+				// Joining another room automatically removes Charlie from live-private
+				await waitForEvent(
+					aliceEvents,
+					"room.members",
+					(event) =>
+						event.roomId === "live-private" &&
+						event.members.some((m) => m.clientId === "charlie-e2e"),
+					"Alice sees Charlie join live-private",
+				);
+				const aliceEventsBeforeMove = aliceEvents.length;
+				await charlie.joinRoom({ roomId: "live-public" });
+				const aliceLeftNotice = await waitForEvent(
+					aliceEvents,
+					"room.members",
+					(event) =>
+						event.roomId === "live-private" &&
+						!event.members.some((m) => m.clientId === "charlie-e2e") &&
+						event.members.some((m) => m.clientId === "alice-e2e") &&
+						event.members.some((m) => m.clientId === "bob-e2e"),
+					"Alice room.members after Charlie leaves live-private",
+					5_000,
+					aliceEventsBeforeMove,
+				);
+				assert.equal(aliceLeftNotice.members.length, 2);
+			} finally {
+				await charlie.disconnect();
+			}
 		} finally {
 			await Promise.all([alice.disconnect(), bob.disconnect()]);
 		}
