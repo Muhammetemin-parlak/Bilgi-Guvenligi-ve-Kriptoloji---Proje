@@ -1,0 +1,72 @@
+{
+  "comparison": {
+    "plaintextUtf8": "Merhaba Dunya",
+    "keyHex": "02302f3a7aba80a0d2c164a0dccadd16",
+    "ivHex": "00112233445566778899aabbccddeeff",
+    "manualHex": "0594329e575bd4e85eaf5d28de10767b",
+    "libraryHex": "0594329e575bd4e85eaf5d28de10767b",
+    "identical": true
+  },
+  "rows": [
+    {
+      "mode": "MANUAL",
+      "sizeBytes": 1024,
+      "runs": 10,
+      "encryptMs": 0.9512899999999916,
+      "encryptStdMs": 0.1281304235708404,
+      "decryptMs": 1.7969700000000102,
+      "decryptStdMs": 0.1872365767329313,
+      "encryptMiBps": 1.0265665569910423
+    },
+    {
+      "mode": "MANUAL",
+      "sizeBytes": 65536,
+      "runs": 10,
+      "encryptMs": 48.94428000000003,
+      "encryptStdMs": 3.7358392148960955,
+      "decryptMs": 99.23229999999998,
+      "decryptStdMs": 6.71880437544924,
+      "encryptMiBps": 1.2769622926315387
+    },
+    {
+      "mode": "MANUAL",
+      "sizeBytes": 1048576,
+      "runs": 10,
+      "encryptMs": 874.2896499999999,
+      "encryptStdMs": 24.34431727251741,
+      "decryptMs": 1667.856330000001,
+      "decryptStdMs": 69.18117635486144,
+      "encryptMiBps": 1.1437857007686183
+    },
+    {
+      "mode": "LIBRARY",
+      "sizeBytes": 1024,
+      "runs": 10,
+      "encryptMs": 0.023030000000289874,
+      "encryptStdMs": 0.010778584736436255,
+      "decryptMs": 0.031440000001020964,
+      "decryptStdMs": 0.03415774517615854,
+      "encryptMiBps": 42.403929656435444
+    },
+    {
+      "mode": "LIBRARY",
+      "sizeBytes": 65536,
+      "runs": 10,
+      "encryptMs": 0.10230000000083236,
+      "encryptStdMs": 0.019176026701426405,
+      "decryptMs": 0.1137300000002142,
+      "decryptStdMs": 0.015787129076038388,
+      "encryptMiBps": 610.9481915883819
+    },
+    {
+      "mode": "LIBRARY",
+      "sizeBytes": 1048576,
+      "runs": 10,
+      "encryptMs": 1.945089999999618,
+      "encryptStdMs": 0.5213693240975495,
+      "decryptMs": 1.4583299999991142,
+      "decryptStdMs": 0.6081504310418037,
+      "encryptMiBps": 514.1150280964872
+    }
+  ]
+}
