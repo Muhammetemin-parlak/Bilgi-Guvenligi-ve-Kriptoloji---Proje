@@ -1,6 +1,10 @@
+import type { SecurityMode } from "@kripto/protocol";
+import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { memo } from "react";
+import { Avatar } from "@/components/ui";
 import { FileTransferCard, InFlightUploadCard } from "@/features/files";
-import { isSelfClientId } from "@/features/session";
+import { isSelfClientId, resolveClientDisplayName } from "@/features/session";
+import { formatFullDate, formatShortDate, formatTime } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import type { FileTransferItem } from "@/types/domain";
 import { ImageCollage } from "../media/ImageCollage";
@@ -80,5 +84,141 @@ export const TimelineTransferRow = memo(function TimelineTransferRow({
 				/>
 			)}
 		</div>
+	);
+});
+
+export interface TimelineImageBatchRowProps {
+	entryId: string;
+	from: string;
+	fromName: string;
+	mode: SecurityMode;
+	timestamp: number;
+	items: FileTransferItem[];
+	isGrouped: boolean;
+	addTopSpacing: boolean;
+	isHighlighted: boolean;
+	isInspected: boolean;
+	currentClientId: string;
+	currentDisplayName: string;
+	sessionAvatarUrl?: string;
+	onOpenMemberProfile: (sender: {
+		from: string;
+		fromName: string;
+		mode: SecurityMode;
+	}) => void;
+	onOpenGallery: (
+		files: FileTransferItem[],
+		initialIndex: number,
+		senderName: string,
+		timestamp: number,
+	) => void;
+	onInspect: (transferId: string) => void;
+}
+
+export const TimelineImageBatchRow = memo(function TimelineImageBatchRow({
+	entryId,
+	from,
+	fromName,
+	mode,
+	timestamp,
+	items,
+	isGrouped,
+	addTopSpacing,
+	isHighlighted,
+	isInspected,
+	currentClientId,
+	currentDisplayName,
+	sessionAvatarUrl,
+	onOpenMemberProfile,
+	onOpenGallery,
+	onInspect,
+}: TimelineImageBatchRowProps) {
+	const isOwn = isSelfClientId(from, currentClientId);
+	const senderName = resolveClientDisplayName(
+		from,
+		fromName,
+		currentClientId,
+		currentDisplayName,
+	);
+	const isSecure = mode === "SECURE";
+
+	return (
+		<article
+			data-entry-id={entryId}
+			className={cn(
+				"group relative flex items-start gap-4 rounded-md px-4 py-1 hover:z-10 hover:bg-surface-3/40 focus-within:z-10",
+				isHighlighted
+					? "bg-warning/15 ring-1 ring-warning/40"
+					: isInspected
+						? "bg-primary/10 ring-1 ring-primary/35"
+						: undefined,
+				addTopSpacing && "mt-3.5",
+			)}
+		>
+			{isGrouped ? (
+				<span className="w-9 shrink-0 pt-1 text-right text-[13px] leading-6 text-muted-foreground opacity-0 group-hover:opacity-100">
+					{formatTime(timestamp)}
+				</span>
+			) : (
+				<button
+					type="button"
+					onClick={() => onOpenMemberProfile({ from, fromName, mode })}
+					aria-label={`${senderName} profilini incele`}
+					title="Profili incele"
+					className="mt-0.5 shrink-0 cursor-pointer rounded-full transition-opacity hover:opacity-85"
+				>
+					<Avatar
+						name={senderName}
+						src={isOwn ? sessionAvatarUrl || undefined : undefined}
+						size="md"
+					/>
+				</button>
+			)}
+
+			<div className="min-w-0 flex-1 pr-2">
+				{!isGrouped ? (
+					<div className="mb-1.5 flex flex-wrap items-center gap-2.5 text-[13px]">
+						<button
+							type="button"
+							onClick={() => onOpenMemberProfile({ from, fromName, mode })}
+							aria-label={`${senderName} profilini incele`}
+							title="Profili incele"
+							className="cursor-pointer font-semibold text-foreground transition-colors hover:underline"
+						>
+							{senderName}
+						</button>
+						<span
+							title={formatFullDate(timestamp)}
+							className="text-muted-foreground"
+						>
+							{formatShortDate(timestamp)} · {formatTime(timestamp)}
+						</span>
+						{isSecure ? (
+							<span
+								title="AES-128-CBC ile şifrelendi"
+								className="inline-flex items-center text-success"
+							>
+								<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+							</span>
+						) : (
+							<span
+								title="Düz metin olarak iletildi"
+								className="inline-flex items-center text-warning"
+							>
+								<ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+							</span>
+						)}
+					</div>
+				) : null}
+
+				<ImageCollage
+					images={items}
+					onOpenGallery={(imgs, initialIndex) =>
+						onOpenGallery(imgs, initialIndex, senderName, timestamp)
+					}
+					onInspect={onInspect}
+				/>
+			</div>
+		</article>
 	);
 });

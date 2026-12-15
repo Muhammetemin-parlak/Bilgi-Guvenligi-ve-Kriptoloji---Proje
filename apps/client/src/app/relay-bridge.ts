@@ -15,6 +15,7 @@ import {
 	setRelaySyncedRoomId,
 } from "@/features/rooms";
 import { setSessionStatus } from "@/features/session";
+import { deriveMimeTypeFromFilename } from "@/lib/file-classification";
 import { attachWireFrameRelay, getRelayAdapter } from "@/transport";
 
 /**
@@ -64,10 +65,12 @@ export function startRelayBridge(): () => void {
 						.flat()
 						.find((item) => item.transferId === event.transferId);
 					const fileName = matchedTransfer?.fileName ?? event.transferId;
-					const mimeType =
+					const mimeType = deriveMimeTypeFromFilename(
+						fileName,
 						matchedTransfer?.mimeType ||
-						event.blob.type ||
-						"application/octet-stream";
+							event.blob.type ||
+							"application/octet-stream",
+					);
 					const file = new File([event.blob], fileName, { type: mimeType });
 					storeTransferObjectUrl(event.transferId, file, mimeType);
 				}

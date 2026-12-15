@@ -2,6 +2,7 @@ import type { AesEngine, SecurityMode } from "@kripto/protocol";
 import { Store } from "@tanstack/react-store";
 import { setRightPanel, setSearchPanelOpen } from "@/app/workspace-ui-store";
 import {
+	hasTransferBlobUrl,
 	revokeTransferBlob,
 	revokeTransferBlobs,
 	storeTransferObjectUrl,
@@ -9,7 +10,11 @@ import {
 import { roomStore } from "@/features/rooms";
 import { sessionStore } from "@/features/session";
 import { computeFileSha256, createFallbackSha256 } from "@/lib/encoding";
-import { deriveMimeTypeFromFilename } from "@/lib/file-classification";
+import {
+	AUTO_DOWNLOAD_IMAGE_MAX_BYTES,
+	deriveMimeTypeFromFilename,
+	isPreviewableImageFile,
+} from "@/lib/file-classification";
 import { getRelayAdapter, isRelayConnected } from "@/transport";
 import type {
 	ChatMessage,
@@ -137,8 +142,113 @@ function abortWsTransfer(transferId: string): void {
 const activeWsTransferControllers = new Map<string, AbortController>();
 const roomPurgeGeneration = new Map<string, number>();
 
+const MAX_CONCURRENT_AUTO_DOWNLOADS = 2;
+
+interface AutoDownloadJob {
+	roomId: string;
+	transferId: string;
+	generation: number;
+}
+
+const autoDownloadQueue: AutoDownloadJob[] = [];
+const queuedAutoDownloadIds = new Set<string>();
+let activeAutoDownloadCount = 0;
+
 export function getRoomGeneration(roomId: string): number {
 	return roomPurgeGeneration.get(roomId) ?? 0;
+}
+
+export function isAutoDownloadableImage(transfer: FileTransferItem): boolean {
+	return (
+		isPreviewableImageFile(transfer.fileName, transfer.mimeType) &&
+		transfer.direction === "download" &&
+		transfer.sizeBytes > 0 &&
+		transfer.sizeBytes <= AUTO_DOWNLOAD_IMAGE_MAX_BYTES
+	);
+}
+
+function clearAutoDownloadQueue(roomId?: string): void {
+	if (!roomId) {
+		autoDownloadQueue.length = 0;
+		queuedAutoDownloadIds.clear();
+		return;
+	}
+	for (let idx = autoDownloadQueue.length - 1; idx >= 0; idx -= 1) {
+		const entry = autoDownloadQueue[idx];
+		if (entry && entry.roomId === roomId) {
+			queuedAutoDownloadIds.delete(entry.transferId);
+			autoDownloadQueue.splice(idx, 1);
+		}
+	}
+}
+
+function pumpAutoDownloadQueue(): void {
+	while (
+		activeAutoDownloadCount < MAX_CONCURRENT_AUTO_DOWNLOADS &&
+		autoDownloadQueue.length > 0
+	) {
+		const job = autoDownloadQueue.shift();
+		if (!job) {
+			return;
+		}
+		queuedAutoDownloadIds.delete(job.transferId);
+
+		if (
+			!isRelayConnected() ||
+			getRoomGeneration(job.roomId) !== job.generation ||
+			!roomStore.state.joinedRoomIds.includes(job.roomId) ||
+			hasTransferBlobUrl(job.transferId) ||
+			activeWsTransferControllers.has(job.transferId)
+		) {
+			continue;
+		}
+
+		const transfer = (chatStore.state.transfersByRoom[job.roomId] ?? []).find(
+			(item) => item.transferId === job.transferId,
+		);
+		if (transfer?.status !== "pending" || !isAutoDownloadableImage(transfer)) {
+			continue;
+		}
+
+		activeAutoDownloadCount += 1;
+		void runFileDownload(job.roomId, job.transferId).finally(() => {
+			activeAutoDownloadCount = Math.max(0, activeAutoDownloadCount - 1);
+			pumpAutoDownloadQueue();
+		});
+	}
+}
+
+export function enqueueAutoImageDownloads(
+	roomId: string,
+	transfers: ReadonlyArray<FileTransferItem>,
+): void {
+	if (!isRelayConnected()) {
+		return;
+	}
+	const generation = getRoomGeneration(roomId);
+	let added = false;
+	for (const transfer of transfers) {
+		if (
+			transfer.roomId !== roomId ||
+			transfer.status !== "pending" ||
+			!isAutoDownloadableImage(transfer) ||
+			hasTransferBlobUrl(transfer.transferId) ||
+			activeWsTransferControllers.has(transfer.transferId) ||
+			queuedAutoDownloadIds.has(transfer.transferId)
+		) {
+			continue;
+		}
+		queuedAutoDownloadIds.add(transfer.transferId);
+		autoDownloadQueue.push({
+			roomId,
+			transferId: transfer.transferId,
+			generation,
+		});
+		added = true;
+	}
+	if (added) {
+		pumpAutoDownloadQueue();
+	}
 }
 
 export function updateMessageItem(
@@ -195,17 +305,30 @@ function mergeTransfersAscending(
 	incoming: ReadonlyArray<FileTransferItem>,
 	existing: ReadonlyArray<FileTransferItem>,
 ): FileTransferItem[] {
+	const incomingIds = new Set(incoming.map((item) => item.transferId));
 	const byId = new Map<string, FileTransferItem>();
 	for (const item of incoming) {
 		byId.set(item.transferId, item);
 	}
 	for (const item of existing) {
+		// On page refresh, sessionStorage retains completed image metadata while
+		// in-memory Blob URLs are cleared; keep the pending server entry so the
+		// preview image re-downloads automatically.
+		const lostPreviewAfterReload =
+			incomingIds.has(item.transferId) &&
+			item.status === "completed" &&
+			isPreviewableImageFile(item.fileName, item.mimeType) &&
+			!hasTransferBlobUrl(item.transferId);
+		if (lostPreviewAfterReload) {
+			continue;
+		}
 		byId.set(item.transferId, item);
 	}
 	return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
 }
 
 export function resetRoomHistoryLoaded(roomId?: string): void {
+	clearAutoDownloadQueue(roomId);
 	chatStore.setState((prev) => {
 		if (!roomId) {
 			return {
@@ -281,6 +404,10 @@ export async function loadInitialRoomHistory(
 				[roomId]: false,
 			},
 		}));
+		enqueueAutoImageDownloads(
+			roomId,
+			chatStore.state.transfersByRoom[roomId] ?? [],
+		);
 	} catch {
 		if (getRoomGeneration(roomId) !== generation) {
 			return;
@@ -360,6 +487,10 @@ export async function loadOlderHistory(
 				[roomId]: false,
 			},
 		}));
+		enqueueAutoImageDownloads(
+			roomId,
+			chatStore.state.transfersByRoom[roomId] ?? [],
+		);
 	} catch {
 		if (getRoomGeneration(roomId) !== generation) {
 			return;
@@ -748,8 +879,11 @@ export function sendMessageWithAttachments(
 	});
 }
 
-export function startFileDownload(roomId: string, transferId: string): void {
-	if (!isRelayConnected()) {
+async function runFileDownload(
+	roomId: string,
+	transferId: string,
+): Promise<void> {
+	if (!isRelayConnected() || activeWsTransferControllers.has(transferId)) {
 		return;
 	}
 	const generation = getRoomGeneration(roomId);
@@ -764,8 +898,8 @@ export function startFileDownload(roomId: string, transferId: string): void {
 		progress: 0,
 	}));
 
-	void getRelayAdapter()
-		.downloadFile(roomId, transferId, {
+	try {
+		const blob = await getRelayAdapter().downloadFile(roomId, transferId, {
 			signal: controller.signal,
 			onProgress: (progress) => {
 				if (getRoomGeneration(roomId) !== generation) {
@@ -782,53 +916,57 @@ export function startFileDownload(roomId: string, transferId: string): void {
 					{ skipPersist: progress < 100 },
 				);
 			},
-		})
-		.then((blob) => {
-			activeWsTransferControllers.delete(transferId);
-			if (getRoomGeneration(roomId) !== generation) {
-				return;
-			}
-			if (!blob) {
-				updateTransferItem(roomId, transferId, (item) => ({
-					...item,
-					status: "failed",
-					errorReason: item.errorReason || "Dosya indirilemedi.",
-				}));
-				return;
-			}
-			const matched = (chatStore.state.transfersByRoom[roomId] ?? []).find(
-				(item) => item.transferId === transferId,
-			);
-			const fileName = matched?.fileName ?? transferId;
-			const mimeType =
-				matched?.mimeType || blob.type || "application/octet-stream";
+		});
+
+		activeWsTransferControllers.delete(transferId);
+		if (getRoomGeneration(roomId) !== generation) {
+			return;
+		}
+		if (!blob) {
+			updateTransferItem(roomId, transferId, (item) => ({
+				...item,
+				status: "failed",
+				errorReason: item.errorReason || "Dosya indirilemedi.",
+			}));
+			return;
+		}
+		const matched = (chatStore.state.transfersByRoom[roomId] ?? []).find(
+			(item) => item.transferId === transferId,
+		);
+		const fileName = matched?.fileName ?? transferId;
+		const mimeType = deriveMimeTypeFromFilename(
+			fileName,
+			matched?.mimeType || blob.type || "application/octet-stream",
+		);
+		if (!hasTransferBlobUrl(transferId)) {
 			storeTransferObjectUrl(
 				transferId,
 				new File([blob], fileName, { type: mimeType }),
 				mimeType,
 			);
-			updateTransferItem(roomId, transferId, (item) => ({
-				...item,
-				progress: 100,
-				status: "completed",
-				errorReason: undefined,
-			}));
-		})
-		.catch((error: unknown) => {
-			activeWsTransferControllers.delete(transferId);
-			if (
-				controller.signal.aborted ||
-				getRoomGeneration(roomId) !== generation
-			) {
-				return;
-			}
-			updateTransferItem(roomId, transferId, (item) => ({
-				...item,
-				status: "failed",
-				errorReason:
-					error instanceof Error ? error.message : "Dosya indirilemedi.",
-			}));
-		});
+		}
+		updateTransferItem(roomId, transferId, (item) => ({
+			...item,
+			progress: 100,
+			status: "completed",
+			errorReason: undefined,
+		}));
+	} catch (error: unknown) {
+		activeWsTransferControllers.delete(transferId);
+		if (controller.signal.aborted || getRoomGeneration(roomId) !== generation) {
+			return;
+		}
+		updateTransferItem(roomId, transferId, (item) => ({
+			...item,
+			status: "failed",
+			errorReason:
+				error instanceof Error ? error.message : "Dosya indirilemedi.",
+		}));
+	}
+}
+
+export function startFileDownload(roomId: string, transferId: string): void {
+	void runFileDownload(roomId, transferId);
 }
 
 export function cancelFileTransfer(roomId: string, transferId: string): void {
@@ -923,11 +1061,13 @@ export function ingestIncomingMessage(message: ChatMessage): void {
 }
 
 export function ingestIncomingTransferStart(transfer: FileTransferItem): void {
+	let inserted = false;
 	chatStore.setState((prev) => {
 		const existing = prev.transfersByRoom[transfer.roomId] ?? [];
 		if (existing.some((item) => item.transferId === transfer.transferId)) {
 			return prev;
 		}
+		inserted = true;
 		return {
 			...prev,
 			transfersByRoom: {
@@ -936,6 +1076,15 @@ export function ingestIncomingTransferStart(transfer: FileTransferItem): void {
 			},
 		};
 	});
+
+	if (
+		inserted &&
+		transfer.status === "pending" &&
+		isAutoDownloadableImage(transfer) &&
+		roomStore.state.joinedRoomIds.includes(transfer.roomId)
+	) {
+		enqueueAutoImageDownloads(transfer.roomId, [transfer]);
+	}
 }
 
 export function updateIncomingTransferProgress(
@@ -1039,6 +1188,7 @@ export function setInspectedEntryId(inspectedEntryId: string | null): void {
 }
 
 export function purgeRoomChatData(roomId: string): void {
+	clearAutoDownloadQueue(roomId);
 	roomPurgeGeneration.set(roomId, getRoomGeneration(roomId) + 1);
 
 	const currentState = chatStore.state;

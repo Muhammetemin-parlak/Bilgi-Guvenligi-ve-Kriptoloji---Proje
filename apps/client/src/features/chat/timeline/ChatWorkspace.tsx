@@ -55,11 +55,16 @@ import {
 } from "../store/chat-store";
 import { chatUiStore } from "../store/chat-ui-store";
 import { ChatHeaderBar } from "./ChatHeaderBar";
+import { isInlineCollageImage } from "./MessageAttachmentsBlock";
 import { TimelineDayDivider } from "./TimelineDayDivider";
 import { TimelineHistoryHeader } from "./TimelineHistoryHeader";
 import { TimelineMessageRow } from "./TimelineMessageRow";
 import { TimelineSystemMessage } from "./TimelineSystemMessage";
-import { TimelineTransferRow } from "./TimelineTransferRow";
+import {
+	TimelineImageBatchRow,
+	TimelineTransferRow,
+} from "./TimelineTransferRow";
+import { groupTimelineEntries } from "./timeline-grouping";
 import { type TimelineEntry, useTimelineScroll } from "./useTimelineScroll";
 
 const EMPTY_TRANSFERS: readonly FileTransferItem[] = [];
@@ -203,6 +208,11 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 		return entries;
 	}, [messages, transfers, linkedTransferIds]);
 
+	const displayTimeline = useMemo(
+		() => groupTimelineEntries(timeline, isInlineCollageImage, GROUP_WINDOW_MS),
+		[timeline],
+	);
+
 	const {
 		timelineEndRef,
 		timelineContainerRef,
@@ -265,7 +275,7 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 	}, []);
 
 	const handleOpenMemberProfile = useCallback(
-		(msg: ChatMessage) => {
+		(msg: Pick<ChatMessage, "from" | "fromName" | "mode">) => {
 			const normalizedName = msg.fromName.trim().toLocaleLowerCase("tr-TR");
 			const isOwnMsg = isSelfClientId(msg.from, currentClientId);
 			const matched = members.find((member) => {
@@ -425,8 +435,9 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 							isPrivate={room?.visibility === "private"}
 							description={room?.description}
 						/>
-						{timeline.map((entry, index) => {
-							const previous = index > 0 ? timeline[index - 1] : undefined;
+						{displayTimeline.map((entry, index) => {
+							const previous =
+								index > 0 ? displayTimeline[index - 1] : undefined;
 							const isNewDay =
 								!previous ||
 								getLocalDayKey(entry.timestamp) !==
@@ -460,6 +471,65 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 								);
 							}
 
+							if (entry.kind === "image-batch") {
+								const batchHighlighted =
+									highlightedEntryId !== null &&
+									entry.items.some(
+										(item) => item.transferId === highlightedEntryId,
+									);
+								const batchInspected =
+									isInspectorActive &&
+									inspectedEntryId !== null &&
+									entry.items.some(
+										(item) => item.transferId === inspectedEntryId,
+									);
+								const previousAuthorId =
+									previous?.kind === "message" && !previous.item.isSystem
+										? previous.item.from
+										: previous?.kind === "image-batch"
+											? previous.from
+											: null;
+								const isGrouped =
+									!isNewDay &&
+									previous !== undefined &&
+									previousAuthorId === entry.from &&
+									entry.timestamp - previous.timestamp < GROUP_WINDOW_MS;
+								const precededBySystem =
+									previous?.kind === "message" &&
+									Boolean(previous.item.isSystem);
+								const addTopSpacing =
+									!isGrouped && !isNewDay && !precededBySystem && index > 0;
+
+								return (
+									<Fragment key={`${entry.kind}-${entry.id || index}`}>
+										{isNewDay ? (
+											<TimelineDayDivider
+												timestamp={entry.timestamp}
+												isFirst={index === 0}
+											/>
+										) : null}
+										<TimelineImageBatchRow
+											entryId={entry.id}
+											from={entry.from}
+											fromName={entry.fromName}
+											mode={entry.mode}
+											timestamp={entry.timestamp}
+											items={entry.items}
+											isGrouped={isGrouped}
+											addTopSpacing={addTopSpacing}
+											isHighlighted={batchHighlighted}
+											isInspected={batchInspected}
+											currentClientId={currentClientId}
+											currentDisplayName={sessionDisplayName}
+											sessionAvatarUrl={sessionAvatarUrl || undefined}
+											onOpenMemberProfile={handleOpenMemberProfile}
+											onOpenGallery={handleOpenGallery}
+											onInspect={handleInspectEntry}
+										/>
+									</Fragment>
+								);
+							}
+
 							const msg = entry.item;
 
 							if (msg.isSystem) {
@@ -476,12 +546,17 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 								);
 							}
 
+							const previousAuthorId =
+								previous?.kind === "message" && !previous.item.isSystem
+									? previous.item.from
+									: previous?.kind === "image-batch"
+										? previous.from
+										: null;
 							const isGrouped =
 								!isNewDay &&
-								previous?.kind === "message" &&
-								!previous.item.isSystem &&
-								previous.item.from === msg.from &&
-								msg.timestamp - previous.item.timestamp < GROUP_WINDOW_MS;
+								previous !== undefined &&
+								previousAuthorId === msg.from &&
+								msg.timestamp - previous.timestamp < GROUP_WINDOW_MS;
 							const precededBySystem =
 								previous?.kind === "message" && Boolean(previous.item.isSystem);
 							const addTopSpacing =
