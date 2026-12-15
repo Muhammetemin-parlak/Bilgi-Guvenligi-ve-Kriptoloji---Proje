@@ -1,0 +1,647 @@
+import { Store } from "@tanstack/react-store";
+import {
+	isSelfMember,
+	isRoomFounder as resolveIsRoomFounder,
+	sessionStore,
+} from "@/features/session";
+import { createSlugId, generateJoinCode } from "@/lib/formatters";
+import { getRelayAdapter, isRelayConnected, syncRelay } from "@/transport";
+import type {
+	CreateRoomInput,
+	RoomJoinCode,
+	RoomMember,
+	RoomSummary,
+	TerminatedRoomRecord,
+	UpdateRoomInput,
+} from "@/types/domain";
+import { DEFAULT_TTL_MS } from "../lib/room-presets";
+
+export interface RoomState {
+	rooms: RoomSummary[];
+	membersByRoom: Record<string, RoomMember[]>;
+	joinedRoomIds: string[];
+	terminatedRoomsById: Record<string, TerminatedRoomRecord>;
+	roomExpiresAtByRoom: Record<string, number | null>;
+}
+
+export const DEFAULT_ROOM_TTL_MS = DEFAULT_TTL_MS;
+
+const ROOM_STORAGE_KEY = "kripto:rooms:v1";
+const ROOM_PERSIST_DEBOUNCE_MS = 200;
+
+interface PersistedRoomData {
+	rooms: RoomSummary[];
+	membersByRoom: Record<string, RoomMember[]>;
+	joinedRoomIds: string[];
+	terminatedRoomsById: Record<string, TerminatedRoomRecord>;
+	roomExpiresAtByRoom: Record<string, number | null>;
+}
+
+function loadInitialRoomData(): PersistedRoomData {
+	const fallback: PersistedRoomData = {
+		rooms: [],
+		membersByRoom: {},
+		joinedRoomIds: [],
+		terminatedRoomsById: {},
+		roomExpiresAtByRoom: {},
+	};
+	if (typeof window === "undefined") {
+		return fallback;
+	}
+	try {
+		const raw = window.sessionStorage.getItem(ROOM_STORAGE_KEY);
+		if (!raw) {
+			return fallback;
+		}
+		const parsed = JSON.parse(raw) as Partial<PersistedRoomData>;
+		if (
+			!Array.isArray(parsed.rooms) ||
+			!parsed.membersByRoom ||
+			!Array.isArray(parsed.joinedRoomIds)
+		) {
+			return fallback;
+		}
+		return {
+			rooms: parsed.rooms,
+			membersByRoom: parsed.membersByRoom,
+			joinedRoomIds: parsed.joinedRoomIds,
+			terminatedRoomsById: parsed.terminatedRoomsById ?? {},
+			roomExpiresAtByRoom: parsed.roomExpiresAtByRoom ?? {},
+		};
+	} catch {
+		return fallback;
+	}
+}
+
+const initialData = loadInitialRoomData();
+
+export const roomStore = new Store<RoomState>({
+	rooms: initialData.rooms,
+	membersByRoom: initialData.membersByRoom,
+	joinedRoomIds: initialData.joinedRoomIds,
+	terminatedRoomsById: initialData.terminatedRoomsById,
+	roomExpiresAtByRoom: initialData.roomExpiresAtByRoom,
+});
+
+if (typeof window !== "undefined") {
+	let prevRooms = roomStore.state.rooms;
+	let prevMembers = roomStore.state.membersByRoom;
+	let prevJoined = roomStore.state.joinedRoomIds;
+	let prevTerminated = roomStore.state.terminatedRoomsById;
+	let prevExpires = roomStore.state.roomExpiresAtByRoom;
+	let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+	roomStore.subscribe(() => {
+		const {
+			rooms,
+			membersByRoom,
+			joinedRoomIds,
+			terminatedRoomsById,
+			roomExpiresAtByRoom,
+		} = roomStore.state;
+		if (
+			rooms === prevRooms &&
+			membersByRoom === prevMembers &&
+			joinedRoomIds === prevJoined &&
+			terminatedRoomsById === prevTerminated &&
+			roomExpiresAtByRoom === prevExpires
+		) {
+			return;
+		}
+		prevRooms = rooms;
+		prevMembers = membersByRoom;
+		prevJoined = joinedRoomIds;
+		prevTerminated = terminatedRoomsById;
+		prevExpires = roomExpiresAtByRoom;
+
+		if (persistTimer) {
+			clearTimeout(persistTimer);
+		}
+		persistTimer = setTimeout(() => {
+			persistTimer = null;
+			try {
+				window.sessionStorage.setItem(
+					ROOM_STORAGE_KEY,
+					JSON.stringify({
+						rooms: prevRooms,
+						membersByRoom: prevMembers,
+						joinedRoomIds: prevJoined,
+						terminatedRoomsById: prevTerminated,
+						roomExpiresAtByRoom: prevExpires,
+					}),
+				);
+			} catch {
+				// Ignore storage quota or private-mode errors.
+			}
+		}, ROOM_PERSIST_DEBOUNCE_MS);
+	});
+}
+
+export function setRooms(rooms: RoomSummary[]): void {
+	roomStore.setState((prev) => ({ ...prev, rooms }));
+}
+
+export function addRoom(room: RoomSummary): void {
+	roomStore.setState((prev) => ({
+		...prev,
+		rooms: [...prev.rooms.filter((item) => item.id !== room.id), room],
+	}));
+}
+
+export function removeRoom(roomId: string): void {
+	roomStore.setState((prev) => {
+		const nextMembers = { ...prev.membersByRoom };
+		delete nextMembers[roomId];
+		const nextExpires = { ...prev.roomExpiresAtByRoom };
+		delete nextExpires[roomId];
+		return {
+			...prev,
+			rooms: prev.rooms.filter((room) => room.id !== roomId),
+			membersByRoom: nextMembers,
+			joinedRoomIds: prev.joinedRoomIds.filter((id) => id !== roomId),
+			roomExpiresAtByRoom: nextExpires,
+		};
+	});
+}
+
+export function setRoomMembers(roomId: string, members: RoomMember[]): void {
+	roomStore.setState((prev) => ({
+		...prev,
+		membersByRoom: {
+			...prev.membersByRoom,
+			[roomId]: members,
+		},
+	}));
+}
+
+export function ensureRoomLifetime(roomId: string): void {
+	if (roomId in roomStore.state.roomExpiresAtByRoom) {
+		return;
+	}
+	roomStore.setState((prev) => ({
+		...prev,
+		roomExpiresAtByRoom: {
+			...prev.roomExpiresAtByRoom,
+			[roomId]: Date.now() + DEFAULT_ROOM_TTL_MS,
+		},
+	}));
+}
+
+export function setRoomLifetime(
+	roomId: string,
+	durationMs: number | null,
+): void {
+	roomStore.setState((prev) => ({
+		...prev,
+		roomExpiresAtByRoom: {
+			...prev.roomExpiresAtByRoom,
+			[roomId]: durationMs ? Date.now() + durationMs : null,
+		},
+	}));
+}
+
+export function applyRemoteRoomUpdated(room: RoomSummary): void {
+	addRoom(room);
+}
+
+export function applyRemoteRoomDestroyed(
+	roomId: string,
+	reason = "Oda kurucusu tarafından kalıcı olarak sonlandırıldı.",
+): void {
+	roomStore.setState((prev) => {
+		const target = prev.rooms.find((room) => room.id === roomId);
+		const nextMembers = { ...prev.membersByRoom };
+		delete nextMembers[roomId];
+		const nextExpires = { ...prev.roomExpiresAtByRoom };
+		delete nextExpires[roomId];
+		const record: TerminatedRoomRecord = {
+			roomId,
+			roomName: target?.name ?? roomId,
+			reason,
+			terminatedAt: Date.now(),
+		};
+		return {
+			...prev,
+			rooms: prev.rooms.filter((room) => room.id !== roomId),
+			membersByRoom: nextMembers,
+			joinedRoomIds: prev.joinedRoomIds.filter((id) => id !== roomId),
+			roomExpiresAtByRoom: nextExpires,
+			terminatedRoomsById: {
+				...prev.terminatedRoomsById,
+				[roomId]: record,
+			},
+		};
+	});
+}
+
+export function applyRemoteRoomMembers(
+	roomId: string,
+	members: RoomMember[],
+): void {
+	setRoomMembers(roomId, members);
+}
+
+export function getActiveJoinCodes(
+	room: RoomSummary,
+	now = Date.now(),
+): RoomJoinCode[] {
+	if (room.visibility !== "private") {
+		return [];
+	}
+	const explicit = (room.joinCodes ?? []).filter(
+		(grant) => grant.expiresAt === null || grant.expiresAt > now,
+	);
+	if (explicit.length > 0) {
+		return explicit;
+	}
+	if (room.joinCode) {
+		return [
+			{
+				id: "initial",
+				code: room.joinCode,
+				createdAt: room.createdAt,
+				expiresAt: null,
+			},
+		];
+	}
+	return [];
+}
+
+export async function syncRoomsFromRelay(): Promise<void> {
+	if (!isRelayConnected()) {
+		return;
+	}
+	const remoteRooms = await getRelayAdapter().listRooms();
+	setRooms(remoteRooms);
+}
+
+export function createRoom(input: CreateRoomInput): RoomSummary {
+	const id = createSlugId(input.name);
+	const session = sessionStore.state;
+	const now = Date.now();
+	const initialCode =
+		input.visibility === "private" ? generateJoinCode() : undefined;
+	const trimmedDescription = input.description?.trim();
+	const newRoom: RoomSummary = {
+		id,
+		name: input.name.trim(),
+		...(trimmedDescription ? { description: trimmedDescription } : {}),
+		banner: input.banner ?? (input.mode === "SECURE" ? "indigo" : "amber"),
+		...(input.bannerImageUrl ? { bannerImageUrl: input.bannerImageUrl } : {}),
+		visibility: input.visibility,
+		mode: input.mode,
+		ttlMs: input.ttlMs === undefined ? DEFAULT_ROOM_TTL_MS : input.ttlMs,
+		ownerId: session.clientId,
+		bannedClientIds: [],
+		memberCount: 1,
+		joinCode: initialCode,
+		...(initialCode
+			? {
+					joinCodes: [
+						{
+							id: "initial",
+							code: initialCode,
+							createdAt: now,
+							expiresAt: null,
+						},
+					],
+				}
+			: {}),
+		createdAt: now,
+	};
+
+	const initialMember: RoomMember = {
+		clientId: session.clientId,
+		name: session.displayName,
+		secure: input.mode === "SECURE",
+		method: input.mode === "SECURE" ? session.method : null,
+		online: true,
+	};
+
+	roomStore.setState((prev) => ({
+		...prev,
+		rooms: [newRoom, ...prev.rooms],
+		membersByRoom: {
+			...prev.membersByRoom,
+			[id]: [initialMember],
+		},
+		joinedRoomIds: [...prev.joinedRoomIds, id],
+	}));
+
+	syncRelay((adapter) =>
+		adapter.createRoom(input).then((remoteRoom) => {
+			addRoom(remoteRoom);
+		}),
+	);
+
+	return newRoom;
+}
+
+export function joinRoomById(
+	roomId: string,
+	joinCode?: string,
+): { ok: true } | { ok: false; error: string } {
+	const state = roomStore.state;
+	const room = state.rooms.find((item) => item.id === roomId);
+	if (!room) {
+		return { ok: false, error: "Oda bulunamadı." };
+	}
+
+	const session = sessionStore.state;
+	if ((room.bannedClientIds ?? []).includes(session.clientId)) {
+		return { ok: false, error: "Bu odadan yasaklandınız." };
+	}
+
+	const alreadyJoined = state.joinedRoomIds.includes(roomId);
+	if (room.visibility === "private" && !alreadyJoined) {
+		const trimmedCode = joinCode?.trim() ?? "";
+		const validCodes = getActiveJoinCodes(room);
+		const matchesAny =
+			trimmedCode.length > 0 &&
+			(room.joinCode === trimmedCode ||
+				validCodes.some((grant) => grant.code === trimmedCode));
+		if (!matchesAny) {
+			return {
+				ok: false,
+				error: "Katılım kodu hatalı. Lütfen kontrol edip tekrar deneyin.",
+			};
+		}
+	}
+
+	const currentMembers = state.membersByRoom[roomId] ?? [];
+	const hasSelf = currentMembers.some((member) =>
+		isSelfMember(member, session),
+	);
+	const nextMembers = hasSelf
+		? currentMembers
+		: [
+				{
+					clientId: session.clientId,
+					name: session.displayName,
+					secure: room.mode === "SECURE",
+					method: room.mode === "SECURE" ? session.method : null,
+					online: true,
+				},
+				...currentMembers,
+			];
+
+	roomStore.setState((prev) => ({
+		...prev,
+		joinedRoomIds: alreadyJoined
+			? prev.joinedRoomIds
+			: [...prev.joinedRoomIds, roomId],
+		membersByRoom: {
+			...prev.membersByRoom,
+			[roomId]: nextMembers,
+		},
+		rooms: prev.rooms.map((item) =>
+			item.id === roomId ? { ...item, memberCount: nextMembers.length } : item,
+		),
+	}));
+
+	syncRelay((adapter) => adapter.joinRoom({ roomId, joinCode }));
+
+	return { ok: true };
+}
+
+export function joinRoomByCode(
+	joinCode: string,
+): { ok: true; roomId: string } | { ok: false; error: string } {
+	const trimmed = joinCode.trim();
+	const target = roomStore.state.rooms.find(
+		(room) =>
+			room.visibility === "private" &&
+			(room.joinCode === trimmed ||
+				getActiveJoinCodes(room).some((grant) => grant.code === trimmed)),
+	);
+	if (!target) {
+		return {
+			ok: false,
+			error: "Bu koda ait bir özel oda bulunamadı.",
+		};
+	}
+
+	const result = joinRoomById(target.id, trimmed);
+	if (!result.ok) {
+		return result;
+	}
+	return { ok: true, roomId: target.id };
+}
+
+function removeRoomMembers(
+	prev: RoomState,
+	roomId: string,
+	shouldRemove: (member: RoomMember) => boolean,
+	updateRoomItem?: (room: RoomSummary) => RoomSummary,
+): Pick<RoomState, "membersByRoom" | "rooms"> {
+	const filteredMembers = (prev.membersByRoom[roomId] ?? []).filter(
+		(member) => !shouldRemove(member),
+	);
+	return {
+		membersByRoom: {
+			...prev.membersByRoom,
+			[roomId]: filteredMembers,
+		},
+		rooms: prev.rooms.map((item) => {
+			if (item.id !== roomId) return item;
+			const updated = { ...item, memberCount: filteredMembers.length };
+			return updateRoomItem ? updateRoomItem(updated) : updated;
+		}),
+	};
+}
+
+export function leaveRoom(roomId: string): void {
+	const session = sessionStore.state;
+	roomStore.setState((prev) => ({
+		...prev,
+		joinedRoomIds: prev.joinedRoomIds.filter((id) => id !== roomId),
+		...removeRoomMembers(prev, roomId, (member) =>
+			isSelfMember(member, session),
+		),
+	}));
+
+	syncRelay((adapter) => adapter.leaveRoom(roomId));
+}
+
+export function isRoomFounder(
+	room: RoomSummary,
+	clientId: string,
+	localClientId?: string,
+): boolean {
+	return resolveIsRoomFounder(room, clientId, localClientId);
+}
+
+export function kickRoomMember(roomId: string, clientId: string): void {
+	roomStore.setState((prev) => ({
+		...prev,
+		...removeRoomMembers(
+			prev,
+			roomId,
+			(member) => member.clientId === clientId,
+		),
+	}));
+
+	syncRelay((adapter) => adapter.kickMember(roomId, clientId));
+}
+
+export function banRoomMember(roomId: string, clientId: string): void {
+	roomStore.setState((prev) => ({
+		...prev,
+		...removeRoomMembers(
+			prev,
+			roomId,
+			(member) => member.clientId === clientId,
+			(item) => ({
+				...item,
+				bannedClientIds: item.bannedClientIds.includes(clientId)
+					? item.bannedClientIds
+					: [...item.bannedClientIds, clientId],
+			}),
+		),
+	}));
+
+	syncRelay((adapter) => adapter.banMember(roomId, clientId));
+}
+
+export function updateRoom(
+	roomId: string,
+	input: UpdateRoomInput,
+): RoomSummary | null {
+	let updatedRoom: RoomSummary | null = null;
+	roomStore.setState((prev) => {
+		const nextRooms = prev.rooms.map((room) => {
+			if (room.id !== roomId) {
+				return room;
+			}
+			const nextVisibility = input.visibility ?? room.visibility;
+			const nextRoom: RoomSummary = {
+				...room,
+				...(input.name !== undefined
+					? { name: input.name.trim() || room.name }
+					: {}),
+				...(input.description !== undefined
+					? { description: input.description.trim() || undefined }
+					: {}),
+				...(input.mode !== undefined ? { mode: input.mode } : {}),
+				...(input.banner !== undefined ? { banner: input.banner } : {}),
+				...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),
+				visibility: nextVisibility,
+			};
+
+			if (input.bannerImageUrl === null) {
+				delete nextRoom.bannerImageUrl;
+			} else if (input.bannerImageUrl !== undefined) {
+				nextRoom.bannerImageUrl = input.bannerImageUrl || undefined;
+			}
+
+			if (nextVisibility === "private" && !nextRoom.joinCode) {
+				const code = generateJoinCode();
+				nextRoom.joinCode = code;
+				nextRoom.joinCodes = [
+					{
+						id: "initial",
+						code,
+						createdAt: Date.now(),
+						expiresAt: null,
+					},
+				];
+			}
+
+			updatedRoom = nextRoom;
+			return nextRoom;
+		});
+
+		return {
+			...prev,
+			rooms: nextRooms,
+		};
+	});
+
+	if (updatedRoom) {
+		syncRelay((adapter) => adapter.updateRoom(roomId, input));
+	}
+
+	return updatedRoom;
+}
+
+export function createRoomJoinCode(
+	roomId: string,
+	ttlMs: number | null = 15 * 60_000,
+): RoomJoinCode | null {
+	const target = roomStore.state.rooms.find((room) => room.id === roomId);
+	if (!target) {
+		return null;
+	}
+	const now = Date.now();
+	const newGrant: RoomJoinCode = {
+		id: `code-${now}-${Math.random().toString(36).slice(2, 6)}`,
+		code: generateJoinCode(),
+		createdAt: now,
+		expiresAt: ttlMs && ttlMs > 0 ? now + ttlMs : null,
+	};
+
+	roomStore.setState((prev) => ({
+		...prev,
+		rooms: prev.rooms.map((room) => {
+			if (room.id !== roomId) {
+				return room;
+			}
+			const existingCodes = getActiveJoinCodes(room, now);
+			return {
+				...room,
+				joinCode: room.joinCode ?? newGrant.code,
+				joinCodes: [...existingCodes, newGrant],
+			};
+		}),
+	}));
+
+	syncRelay((adapter) => adapter.createJoinCode(roomId, ttlMs));
+
+	return newGrant;
+}
+
+export function revokeRoomJoinCode(roomId: string, codeId: string): void {
+	if (codeId === "initial") {
+		return;
+	}
+	roomStore.setState((prev) => ({
+		...prev,
+		rooms: prev.rooms.map((room) => {
+			if (room.id !== roomId) {
+				return room;
+			}
+			const remaining = getActiveJoinCodes(room).filter(
+				(grant) => grant.id !== codeId,
+			);
+			return {
+				...room,
+				joinCodes: remaining,
+			};
+		}),
+	}));
+
+	syncRelay((adapter) => adapter.revokeJoinCode(roomId, codeId));
+}
+
+export function destroyRoom(
+	roomId: string,
+	reason = "Oda kurucusu tarafından kalıcı olarak sonlandırıldı.",
+): void {
+	applyRemoteRoomDestroyed(roomId, reason);
+
+	syncRelay((adapter) => adapter.destroyRoom(roomId, reason));
+}
+
+export function clearTerminatedRoom(roomId: string): void {
+	roomStore.setState((prev) => {
+		if (!(roomId in prev.terminatedRoomsById)) {
+			return prev;
+		}
+		const nextTerminated = { ...prev.terminatedRoomsById };
+		delete nextTerminated[roomId];
+		return {
+			...prev,
+			terminatedRoomsById: nextTerminated,
+		};
+	});
+}
