@@ -6,22 +6,49 @@ import {
 	type RoomPreviewResult,
 } from "@kripto/protocol";
 import { useNavigate } from "@tanstack/react-router";
-import { Lock, Users } from "lucide-react";
-import { type SubmitEvent, useEffect, useRef, useState } from "react";
+import {
+	Camera,
+	ChevronDown,
+	Loader2,
+	Lock,
+	ShieldAlert,
+	ShieldCheck,
+	SlidersHorizontal,
+	Users,
+} from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import {
+	type SubmitEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { motionTokens } from "@/components/arc/lib/motion-tokens";
 import CursorGrid from "@/components/effects/CursorGrid";
 import { SecurityModeBadge } from "@/components/SecurityModeBadge";
-import { Badge, Button, Input, SegmentedControl } from "@/components/ui";
+import {
+	Avatar,
+	Badge,
+	Button,
+	Input,
+	SegmentedControl,
+} from "@/components/ui";
 import { loadInitialRoomHistory } from "@/features/chat";
 import {
-	AvatarUploadDropzone,
 	applySessionPreferences,
 	completeSetup,
 	ensureSessionHandshake,
+	processAndCompressAvatar,
 	sessionStore,
 } from "@/features/session";
-import { SetupProtocolVisual } from "@/features/setup";
-import { AES_ENGINE_OPTIONS, KEY_EXCHANGE_OPTIONS } from "@/lib/crypto-labels";
-import { PAGE_CONTAINER } from "@/lib/layout";
+import { useImageUpload } from "@/hooks";
+import {
+	AES_ENGINE_LABELS,
+	AES_ENGINE_OPTIONS,
+	KEY_EXCHANGE_OPTIONS,
+	KEY_EXCHANGE_SPECS,
+} from "@/lib/crypto-labels";
 import { cn } from "@/lib/utils";
 import { BANNER_GRADIENTS, getDefaultBanner } from "../lib/room-presets";
 import { joinRoomByIdWithRelay, syncRoomsFromRelay } from "../store/room-store";
@@ -37,8 +64,8 @@ export interface RoomJoinGateProps {
 const SIX_DIGIT_CODE_PATTERN = /^\d{6}$/;
 
 /**
- * Discord-style invite landing gate aligned with SetupPage's two-column layout:
- * join form on the left and stacked room invite + protocol visual on the right.
+ * Compact, Discord-style centered invite card for joining a room from a shared link.
+ * Identity and cryptography choices remain adjustable per tab without cluttering the invite.
  */
 export function RoomJoinGate({
 	roomId,
@@ -47,6 +74,7 @@ export function RoomJoinGate({
 	onCodeChange,
 }: RoomJoinGateProps) {
 	const navigate = useNavigate();
+	const reduceMotion = useReducedMotion() ?? false;
 	const initialState = sessionStore.state;
 
 	const [codeDraft, setCodeDraft] = useState(initialCode ?? "");
@@ -58,6 +86,7 @@ export function RoomJoinGate({
 	const [aesEngineDraft, setAesEngineDraft] = useState<AesEngine>(
 		initialState.aesEngine,
 	);
+	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 	const [isJoining, setIsJoining] = useState(false);
 	const lastCheckedCodeRef = useRef((initialCode ?? "").trim());
@@ -67,6 +96,27 @@ export function RoomJoinGate({
 		setCodeDraft(next);
 		lastCheckedCodeRef.current = next.trim();
 	}, [initialCode]);
+
+	const handleAvatarSuccess = useCallback(
+		(result: { dataUrl: string }) => setAvatarDraft(result.dataUrl),
+		[],
+	);
+	const clearAvatar = useCallback(() => setAvatarDraft(""), []);
+
+	const {
+		fileInputRef,
+		isProcessing: isAvatarProcessing,
+		error: avatarError,
+		handleInputChange: handleAvatarInputChange,
+		handleClear: handleRemoveAvatar,
+		openPicker: openAvatarPicker,
+	} = useImageUpload({
+		compress: processAndCompressAvatar,
+		onSuccess: handleAvatarSuccess,
+		onClear: clearAvatar,
+		disabled: isJoining,
+		fallbackError: "Profil fotoğrafı işlenemedi.",
+	});
 
 	function handleCodeDraftChange(nextValue: string) {
 		setSubmitError(null);
@@ -142,8 +192,10 @@ export function RoomJoinGate({
 			? "Katılım kodu hatalı veya süresi dolmuş."
 			: undefined;
 
+	const selectedSpec = KEY_EXCHANGE_SPECS[methodDraft];
+
 	return (
-		<div className="relative isolate min-h-0 flex-1 overflow-y-auto bg-background text-foreground lg:overflow-hidden">
+		<div className="relative isolate flex min-h-0 flex-1 overflow-y-auto bg-background text-foreground">
 			<div
 				aria-hidden="true"
 				className="pointer-events-none absolute inset-0 z-0"
@@ -164,231 +216,317 @@ export function RoomJoinGate({
 				/>
 			</div>
 
-			<div
-				className={`${PAGE_CONTAINER} relative z-10 grid min-h-full w-full grid-cols-1 lg:h-full lg:min-h-0 lg:grid-cols-2 lg:gap-16`}
-			>
-				<section className="flex min-h-0 flex-col py-4 sm:py-6 lg:overflow-y-auto lg:py-10">
-					<div className="mx-auto my-auto flex w-full max-w-xl flex-col lg:mx-0">
-						<header className="mb-6 sm:mb-8">
-							<h1 className="text-2xl font-semibold sm:text-3xl">
-								Odaya Katıl
-							</h1>
-						</header>
-
-						<form
-							onSubmit={handleSubmit}
-							className="flex min-h-0 min-w-0 flex-col gap-6 py-1 sm:pr-2"
-						>
-							{preview.requiresCode ? (
-								<section className="space-y-4">
-									<h2 className="text-base font-semibold">Davet Kodu</h2>
-									<Input
-										label="Katılım Kodu"
-										placeholder="Örn. 482910"
-										inputMode="numeric"
-										maxLength={6}
-										description="Oda kurucusunun paylaştığı 6 haneli kodu girin."
-										value={codeDraft}
-										onChange={(event) =>
-											handleCodeDraftChange(event.target.value)
-										}
-										error={liveCodeError}
-									/>
-								</section>
-							) : null}
-
-							<section className="space-y-4">
-								<h2 className="text-base font-semibold">Kimlik</h2>
-								<AvatarUploadDropzone
-									value={avatarDraft}
-									displayName={nameDraft || initialState.displayName}
-									onChange={setAvatarDraft}
+			<div className="relative z-10 mx-auto my-auto flex w-full max-w-md flex-col items-center gap-3 px-4 py-8">
+				<section
+					aria-label="Oda daveti"
+					className="w-full overflow-hidden rounded-2xl border border-border/80 bg-surface-1 shadow-2xl"
+				>
+					<div
+						className={cn(
+							"relative h-28 w-full bg-linear-to-br",
+							!hasBannerImage && BANNER_GRADIENTS[bannerPreset],
+						)}
+					>
+						{roomInfo?.bannerImageUrl ? (
+							<>
+								<img
+									src={roomInfo.bannerImageUrl}
+									alt=""
+									aria-hidden="true"
+									className="pointer-events-none absolute inset-0 h-full w-full object-cover"
 								/>
-								<Input
-									label="Kullanıcı Adı"
-									value={nameDraft}
-									onChange={(event) => {
-										setSubmitError(null);
-										setNameDraft(event.target.value);
-									}}
-									placeholder="Örn. Yiğit"
-									autoComplete="nickname"
+								<div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/30 via-black/25 to-black/60" />
+							</>
+						) : null}
+					</div>
+
+					<div className="relative z-10 -mt-8 flex justify-center">
+						<span className="flex size-16 items-center justify-center rounded-2xl border-4 border-surface-1 bg-surface-2 shadow-md">
+							{!roomInfo ? (
+								<Lock className="h-7 w-7 text-warning" aria-hidden="true" />
+							) : roomInfo.mode === "SECURE" ? (
+								<ShieldCheck
+									className="h-7 w-7 text-success"
+									aria-hidden="true"
 								/>
-							</section>
+							) : (
+								<ShieldAlert
+									className="h-7 w-7 text-warning"
+									aria-hidden="true"
+								/>
+							)}
+						</span>
+					</div>
 
-							<section className="space-y-5">
-								<h2 className="text-base font-semibold">Şifreleme</h2>
-								<div className="space-y-3">
-									<h3 className="text-sm font-medium">Anahtar Değişimi</h3>
-									<SegmentedControl
-										label="Anahtar Değişimi Yöntemi"
-										fullWidth
-										value={methodDraft}
-										onValueChange={(next) => {
-											const matched = KEY_EXCHANGE_METHODS.find(
-												(item) => item === next,
-											);
-											if (matched) {
-												setMethodDraft(matched);
-											}
-										}}
-										options={[...KEY_EXCHANGE_OPTIONS]}
+					<header className="px-6 pt-3 text-center">
+						<p className="text-sm text-muted-foreground">
+							{roomInfo
+								? "Bir odaya davet edildin"
+								: "Özel odaya davet edildin"}
+						</p>
+						<h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">
+							{roomInfo ? roomInfo.name : "Özel Oda Daveti"}
+						</h1>
+						<p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+							{roomInfo
+								? (roomInfo.description ??
+									"Görüşmeye katılmak için adını ve bağlantı tercihini seç.")
+								: "Oda bilgilerini görmek ve katılmak için 6 haneli katılım kodunu girin."}
+						</p>
+
+						<div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+							{roomInfo ? (
+								<>
+									<SecurityModeBadge mode={roomInfo.mode} size="md" />
+									<RoomVisibilityBadge
+										visibility={roomInfo.visibility}
+										size="md"
 									/>
-								</div>
+									<Badge
+										size="md"
+										tone="neutral"
+										icon={<Users className="h-3.5 w-3.5" aria-hidden="true" />}
+									>
+										{roomInfo.memberCount} üye
+									</Badge>
+								</>
+							) : (
+								<>
+									<RoomVisibilityBadge visibility="private" size="md" />
+									<Badge
+										size="md"
+										tone="warning"
+										icon={<Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+									>
+										6 haneli kod gerekli
+									</Badge>
+								</>
+							)}
+						</div>
+					</header>
 
-								<div className="space-y-3">
-									<h3 className="text-sm font-medium">AES-128-CBC Motoru</h3>
-									<SegmentedControl
-										label="AES-128-CBC Motoru"
-										fullWidth
-										value={aesEngineDraft}
-										onValueChange={(next) => {
-											const matched = AES_ENGINES.find((item) => item === next);
-											if (matched) {
-												setAesEngineDraft(matched);
-											}
-										}}
-										options={[...AES_ENGINE_OPTIONS]}
-									/>
-								</div>
-							</section>
+					<form onSubmit={handleSubmit} className="space-y-4 px-6 pt-5 pb-6">
+						{preview.requiresCode ? (
+							<Input
+								label="Katılım Kodu"
+								placeholder="Örn. 482910"
+								inputMode="numeric"
+								maxLength={6}
+								description="Oda kurucusunun paylaştığı 6 haneli kodu girin."
+								value={codeDraft}
+								onChange={(event) => handleCodeDraftChange(event.target.value)}
+								error={liveCodeError}
+							/>
+						) : null}
 
-							{submitError ? (
-								<p
-									role="alert"
-									className="text-sm font-medium text-destructive"
+						<div className="space-y-2">
+							<input
+								ref={fileInputRef}
+								type="file"
+								accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
+								className="hidden"
+								disabled={isJoining || isAvatarProcessing}
+								onChange={handleAvatarInputChange}
+							/>
+
+							<div className="flex items-end gap-3">
+								<button
+									type="button"
+									onClick={openAvatarPicker}
+									disabled={isJoining || isAvatarProcessing}
+									aria-label="Profil fotoğrafı seç"
+									title="Profil fotoğrafı seç"
+									className="group relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
 								>
-									{submitError}
+									<Avatar
+										name={nameDraft || initialState.displayName}
+										src={avatarDraft || undefined}
+										size="lg"
+									/>
+									<span
+										aria-hidden="true"
+										className={cn(
+											"pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-black/55 text-white transition-opacity",
+											isAvatarProcessing
+												? "opacity-100"
+												: "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100",
+										)}
+									>
+										{isAvatarProcessing ? (
+											<Loader2 className="h-4 w-4 animate-spin" />
+										) : (
+											<Camera className="h-4 w-4" />
+										)}
+									</span>
+								</button>
+
+								<div className="min-w-0 flex-1">
+									<Input
+										label="Kullanıcı Adı"
+										value={nameDraft}
+										onChange={(event) => {
+											setSubmitError(null);
+											setNameDraft(event.target.value);
+										}}
+										placeholder="Örn. Yiğit"
+										autoComplete="nickname"
+									/>
+								</div>
+							</div>
+
+							{avatarError ? (
+								<p role="alert" className="text-sm text-destructive">
+									{avatarError}
 								</p>
 							) : null}
+						</div>
 
-							<div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
-								<Button
-									type="submit"
-									variant="primary"
-									size="lg"
-									disabled={isJoining}
-									className="flex-1"
-								>
-									{isJoining ? "Bağlanılıyor..." : "Odaya Katıl"}
-								</Button>
+						<div className="overflow-hidden rounded-xl border border-border/80 bg-surface-2/50">
+							<div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+								<div className="flex min-w-0 items-center gap-2 text-[13px]">
+									<SlidersHorizontal
+										className="h-4 w-4 shrink-0 text-muted-foreground"
+										aria-hidden="true"
+									/>
+									<span className="truncate font-medium text-foreground">
+										{selectedSpec.shortLabel} ·{" "}
+										{AES_ENGINE_LABELS[aesEngineDraft]}
+									</span>
+								</div>
+
 								<Button
 									type="button"
-									variant="secondary"
-									size="lg"
-									disabled={isJoining}
-									onClick={() => void navigate({ to: "/rooms" })}
+									variant="ghost"
+									size="sm"
+									aria-expanded={isSettingsOpen}
+									onClick={() => setIsSettingsOpen((prev) => !prev)}
 								>
-									Lobiye Dön
+									<span>{isSettingsOpen ? "Kapat" : "Değiştir"}</span>
+									<ChevronDown
+										className={cn(
+											"h-4 w-4 transition-transform duration-150",
+											isSettingsOpen && "rotate-180",
+										)}
+										aria-hidden="true"
+									/>
 								</Button>
 							</div>
-						</form>
-					</div>
-				</section>
 
-				<aside
-					className="order-first flex min-h-0 flex-col justify-center pt-4 pb-2 sm:pt-6 lg:order-none lg:items-end lg:py-10"
-					aria-label="Oda daveti ve şifreleme özeti"
-				>
-					<div className="mx-auto flex w-full max-w-xl flex-col gap-4 lg:mx-0 lg:h-full lg:max-h-190 lg:max-w-md">
-						<section
-							aria-label="Oda daveti"
-							className="shrink-0 overflow-hidden rounded-2xl border border-border/70 bg-surface-1"
-						>
-							<div
-								className={cn(
-									"relative flex min-h-40 flex-col justify-end gap-3 bg-linear-to-br p-5 sm:p-6",
-									!hasBannerImage && BANNER_GRADIENTS[bannerPreset],
-								)}
-							>
-								{roomInfo?.bannerImageUrl ? (
-									<>
-										<img
-											src={roomInfo.bannerImageUrl}
-											alt=""
-											aria-hidden="true"
-											className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-										/>
-										<div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/55 via-black/45 to-black/75" />
-									</>
-								) : null}
-
-								{roomInfo ? (
-									<div className="relative z-10 space-y-2.5">
-										<div className="flex flex-wrap items-center gap-2">
-											<SecurityModeBadge mode={roomInfo.mode} size="md" />
-											<RoomVisibilityBadge
-												visibility={roomInfo.visibility}
-												size="md"
-											/>
-											<Badge
-												size="md"
-												tone="neutral"
-												icon={
-													<Users className="h-3.5 w-3.5" aria-hidden="true" />
-												}
-											>
-												{roomInfo.memberCount} üye
-											</Badge>
-										</div>
-
-										<div>
-											<h2
-												className={cn(
-													"text-xl font-semibold tracking-tight sm:text-2xl",
-													hasBannerImage ? "text-white" : "text-foreground",
-												)}
-											>
-												{roomInfo.name}
-											</h2>
-											{roomInfo.description ? (
-												<p
-													className={cn(
-														"mt-1 text-sm leading-relaxed",
-														hasBannerImage
-															? "text-white/85"
-															: "text-muted-foreground",
-													)}
-												>
-													{roomInfo.description}
+							<AnimatePresence initial={false}>
+								{isSettingsOpen ? (
+									<motion.div
+										key="join-crypto-settings"
+										initial={
+											reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }
+										}
+										animate={
+											reduceMotion
+												? { opacity: 1 }
+												: { height: "auto", opacity: 1 }
+										}
+										exit={
+											reduceMotion ? { opacity: 0 } : { height: 0, opacity: 0 }
+										}
+										transition={
+											reduceMotion
+												? { duration: motionTokens.duration.instant }
+												: {
+														height: motionTokens.spring.smooth,
+														opacity: { duration: motionTokens.duration.fast },
+													}
+										}
+										className="overflow-hidden"
+									>
+										<div className="space-y-4 border-t border-border/70 px-3.5 py-3.5">
+											<div className="space-y-2">
+												<p className="text-[13px] font-medium text-foreground">
+													Anahtar Değişimi
 												</p>
+												<SegmentedControl
+													label="Anahtar Değişimi Yöntemi"
+													fullWidth
+													value={methodDraft}
+													onValueChange={(next) => {
+														const matched = KEY_EXCHANGE_METHODS.find(
+															(item) => item === next,
+														);
+														if (matched) {
+															setMethodDraft(matched);
+														}
+													}}
+													options={[...KEY_EXCHANGE_OPTIONS]}
+												/>
+												<p className="text-[13px] leading-relaxed text-muted-foreground">
+													{selectedSpec.summary}
+												</p>
+											</div>
+
+											<div className="space-y-2">
+												<p className="text-[13px] font-medium text-foreground">
+													AES-128-CBC Motoru
+												</p>
+												<SegmentedControl
+													label="AES-128-CBC Motoru"
+													fullWidth
+													value={aesEngineDraft}
+													onValueChange={(next) => {
+														const matched = AES_ENGINES.find(
+															(item) => item === next,
+														);
+														if (matched) {
+															setAesEngineDraft(matched);
+														}
+													}}
+													options={[...AES_ENGINE_OPTIONS]}
+												/>
+											</div>
+
+											{avatarDraft ? (
+												<div className="pt-0.5">
+													<Button
+														type="button"
+														variant="ghost"
+														size="sm"
+														disabled={isJoining || isAvatarProcessing}
+														onClick={handleRemoveAvatar}
+													>
+														Profil fotoğrafını kaldır
+													</Button>
+												</div>
 											) : null}
 										</div>
-									</div>
-								) : (
-									<div className="relative z-10 space-y-2.5">
-										<div className="flex flex-wrap items-center gap-2">
-											<RoomVisibilityBadge visibility="private" size="md" />
-											<Badge
-												size="md"
-												tone="warning"
-												icon={
-													<Lock className="h-3.5 w-3.5" aria-hidden="true" />
-												}
-											>
-												Kod doğrulaması gerekli
-											</Badge>
-										</div>
-
-										<div>
-											<h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-												Özel Oda Daveti
-											</h2>
-											<p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-												Oda bilgilerini görmek ve sohbete katılmak için 6 haneli
-												katılım kodunu girin.
-											</p>
-										</div>
-									</div>
-								)}
-							</div>
-						</section>
-
-						<div className="hidden min-h-0 flex-1 lg:flex">
-							<SetupProtocolVisual method={methodDraft} compact />
+									</motion.div>
+								) : null}
+							</AnimatePresence>
 						</div>
-					</div>
-				</aside>
+
+						{submitError ? (
+							<p role="alert" className="text-sm font-medium text-destructive">
+								{submitError}
+							</p>
+						) : null}
+
+						<Button
+							type="submit"
+							variant="primary"
+							size="lg"
+							loading={isJoining}
+							className="w-full"
+						>
+							Odaya Katıl
+						</Button>
+					</form>
+				</section>
+
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={isJoining}
+					onClick={() => void navigate({ to: "/rooms" })}
+				>
+					Lobiye dön
+				</Button>
 			</div>
 		</div>
 	);
