@@ -29,6 +29,19 @@ export interface RelayTextRequest {
   payload: string;
 }
 
+/** Aktarılan dosyanın değişmeyen bilgileri (file.start verisi). */
+export interface FileTransferMeta {
+  transferId: string;
+  /** Boş/null ise gönderen hariç tüm uygun istemcilere duyurulur. */
+  to?: string | null;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  totalChunks: number;
+  sha256: string;
+  mode: SecurityMode;
+}
+
 export interface RelayEngineDeps {
   sessionStore: SessionStore;
   cipherEngine: CipherEngine;
@@ -117,6 +130,95 @@ export class RelayEngine {
       messageId: refId,
       from: sender.clientId,
     });
+  }
+
+  /** Alıcıları önceden doğrular (örn. file.start sırasında); uygun alıcı yoksa RelayError fırlatır. */
+  public findRecipients(sender: Session, to: string | null | undefined): Session[] {
+    return this.resolveRecipients(sender, to);
+  }
+
+  /** Dosya doğrulanıp kaydedilince alıcılara `file.available` push'u yollar; bildirilen kimlikleri döner. */
+  public async notifyFileReady(sender: Session, meta: FileTransferMeta): Promise<string[]> {
+    const recipients = this.resolveRecipients(sender, meta.to);
+    for (const recipient of recipients) {
+      this.sender.sendPush(recipient.socket, "file.available", {
+        transferId: meta.transferId,
+        from: sender.clientId,
+        fromName: sender.name,
+        fileName: meta.fileName,
+        sizeBytes: meta.sizeBytes,
+        sha256: meta.sha256,
+        mode: meta.mode,
+      });
+    }
+    return recipients.map((r) => r.clientId);
+  }
+
+  /**
+   * Kayıtlı dosyayı 64 KiB dilimlerle alıcıya akıtır: file.start, file.chunk (0..N-1), file.end push'ları.
+   * SECURE modda her dilim ALICININ anahtarı ve yeni bir IV ile şifrelenir (sunucudaki dosya düz durur).
+   */
+  public async streamFileToClient(
+    target: Session,
+    meta: FileTransferMeta,
+    chunks: AsyncIterable<Uint8Array>
+  ): Promise<void> {
+    if (!isOpen(target)) {
+      throw new RelayError("TARGET_NOT_FOUND", `Hedef istemci bağlı değil: ${target.clientId}`);
+    }
+    if (target.mode !== meta.mode) {
+      throw new RelayError("MODE_MISMATCH", "İstemci modu dosyanın modu ile uyuşmuyor.");
+    }
+    const key = this.requireSenderKey(target);
+
+    this.sender.sendPush(target.socket, "file.start", {
+      transferId: meta.transferId,
+      to: target.clientId,
+      fileName: meta.fileName,
+      mimeType: meta.mimeType,
+      sizeBytes: meta.sizeBytes,
+      totalChunks: meta.totalChunks,
+      sha256: meta.sha256,
+      mode: meta.mode,
+    });
+
+    let index = 0;
+    let cipherPreview: string | undefined;
+    for await (const plain of chunks) {
+      if (!isOpen(target)) {
+        throw new RelayError("TARGET_NOT_FOUND", `Hedef istemci akış sırasında ayrıldı: ${target.clientId}`);
+      }
+      let iv: string | null = null;
+      let payload: string;
+      if (key === null) {
+        payload = encodeBase64(plain);
+      } else {
+        const ivBytes = this.cipherEngine.generateIv();
+        const cipher = this.cipherEngine.encrypt(plain, key, ivBytes);
+        iv = encodeBase64(ivBytes);
+        payload = encodeBase64(cipher);
+        cipherPreview ??= toHex(cipher.subarray(0, 16));
+      }
+      this.sender.sendPush(target.socket, "file.chunk", {
+        transferId: meta.transferId,
+        chunkIndex: index,
+        iv,
+        payload,
+      });
+      index += 1;
+    }
+
+    if (index !== meta.totalChunks) {
+      throw new Error(`Dosya ${index} dilim üretti, beklenen ${meta.totalChunks}.`);
+    }
+    this.sender.sendPush(target.socket, "file.end", { transferId: meta.transferId });
+    this.logger.logRelayTraffic(
+      "server",
+      target.clientId,
+      meta.mode,
+      `[dosya] ${meta.fileName} (${meta.sizeBytes} bayt, ${index} dilim)`,
+      cipherPreview
+    );
   }
 
   private requireSenderKey(sender: Session): Uint8Array | null {
