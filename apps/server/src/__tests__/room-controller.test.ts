@@ -88,7 +88,6 @@ async function setup() {
     roomStore,
     sessionStore,
     sender,
-    logger,
     cipherEngine: cipher,
   });
   const messageController = new MessageController({ relayEngine });
@@ -134,7 +133,7 @@ async function setup() {
 }
 
 describe("RoomStore & RoomController", () => {
-  it("herkese açık ve özel oda oluşturma, listeleme, kodla katılma ve profil güncelleme çalışır", async () => {
+  it("creates and lists public and private rooms, joins by code, and updates profiles", async () => {
     const env = await setup();
 
     const pubRes = await env.send("a", ROOM_ROUTES.create, {
@@ -186,7 +185,7 @@ describe("RoomStore & RoomController", () => {
     );
   });
 
-  it("oda kodları oluşturma, iptal etme, kick, ban ve yetki kontrollerini uygular", async () => {
+  it("creates and revokes room codes and enforces kick, ban, and permission checks", async () => {
     const env = await setup();
 
     const privRes = await env.send("a", ROOM_ROUTES.create, {
@@ -235,7 +234,7 @@ describe("RoomStore & RoomController", () => {
     assert.equal(bannedJoin.error?.code, "BANNED");
   });
 
-  it("oda modu politikası: SECURE oda düz metni reddeder, INSECURE oda SECURE oturumdan düz metne izin verir", async () => {
+  it("room mode policy rejects plaintext in SECURE rooms and allows it in INSECURE rooms for SECURE sessions", async () => {
     const env = await setup();
     env.makeSecure("a");
     env.makeSecure("b");
@@ -255,7 +254,7 @@ describe("RoomStore & RoomController", () => {
       mode: "SECURE",
       aesEngine: "MANUAL",
       iv: encodeBase64(iv0),
-      payload: encodeBase64(env.cipher.encrypt(new TextEncoder().encode("İlk mesaj"), KEYS.a!, iv0)),
+      payload: encodeBase64(await env.cipher.encrypt(new TextEncoder().encode("İlk mesaj"), KEYS.a!, iv0)),
     });
     assert.equal(solo.ok, true);
     assert.deepEqual(solo.data.deliveredTo, []);
@@ -281,7 +280,7 @@ describe("RoomStore & RoomController", () => {
       mode: "SECURE",
       aesEngine: "LIBRARY",
       iv: encodeBase64(iv1),
-      payload: encodeBase64(env.cipher.encrypt(new TextEncoder().encode("Oda sırrı"), KEYS.a!, iv1)),
+      payload: encodeBase64(await env.cipher.encrypt(new TextEncoder().encode("Oda sırrı"), KEYS.a!, iv1)),
     });
     assert.equal(secMsg.ok, true);
     assert.deepEqual(secMsg.data.deliveredTo, ["b"]);
@@ -291,7 +290,7 @@ describe("RoomStore & RoomController", () => {
     assert.ok(pushB);
     assert.equal(pushB.data.roomId, "secure-room");
     const decrypted = new TextDecoder().decode(
-      env.cipher.decrypt(decodeBase64(pushB.data.payload)!, KEYS.b!, decodeBase64(pushB.data.iv)!),
+      await env.cipher.decrypt(decodeBase64(pushB.data.payload)!, KEYS.b!, decodeBase64(pushB.data.iv)!),
     );
     assert.equal(decrypted, "Oda sırrı");
 
@@ -306,7 +305,7 @@ describe("RoomStore & RoomController", () => {
     assert.equal(hist1.data.messages[0].id, "m-sec");
     assert.equal(hist1.data.messages[0].text, undefined);
     const hist1Text = new TextDecoder().decode(
-      env.cipher.decrypt(
+      await env.cipher.decrypt(
         decodeBase64(hist1.data.messages[0].payload)!,
         KEYS.b!,
         decodeBase64(hist1.data.messages[0].iv)!,
@@ -323,7 +322,7 @@ describe("RoomStore & RoomController", () => {
     assert.equal(hist2.data.hasMore, false);
     assert.equal(hist2.data.messages[0].id, "m-solo");
     const hist2Text = new TextDecoder().decode(
-      env.cipher.decrypt(
+      await env.cipher.decrypt(
         decodeBase64(hist2.data.messages[0].payload)!,
         KEYS.b!,
         decodeBase64(hist2.data.messages[0].iv)!,
@@ -352,7 +351,7 @@ describe("RoomStore & RoomController", () => {
     assert.equal(env.pushesTo("c", "chat.message").length, 0);
   });
 
-  it("oda içi şifreli dosya yükleme, file.cancel ve oda üyesine indirme çalışır", async () => {
+  it("uploads encrypted files in a room, handles file.cancel, and allows room members to download", async () => {
     const env = await setup();
     env.makeSecure("a");
     env.makeSecure("b");
@@ -408,7 +407,7 @@ describe("RoomStore & RoomController", () => {
         roomId: "dosya-odasi",
         chunkIndex: idx,
         iv: encodeBase64(iv),
-        payload: encodeBase64(env.cipher.encrypt(slice, KEYS.a!, iv)),
+        payload: encodeBase64(await env.cipher.encrypt(slice, KEYS.a!, iv)),
       });
       assert.equal(chunkRes.ok, true);
     }
@@ -435,11 +434,13 @@ describe("RoomStore & RoomController", () => {
     });
     assert.deepEqual(bDownload.data, { complete: true });
 
-    const bChunks = env
-      .pushesTo("b", "file.chunk")
-      .map((p) =>
-        env.cipher.decrypt(decodeBase64(p.data.payload)!, KEYS.b!, decodeBase64(p.data.iv)!),
-      );
+    const bChunks = await Promise.all(
+      env
+        .pushesTo("b", "file.chunk")
+        .map((p) =>
+          env.cipher.decrypt(decodeBase64(p.data.payload)!, KEYS.b!, decodeBase64(p.data.iv)!),
+        ),
+    );
     assert.equal(sha256(Buffer.concat(bChunks)), sha256(file));
 
     // Sonradan odaya katılan C ilk geçmiş sorgusunda önceki dosya aktarımını görür ve indirebilir
@@ -451,7 +452,7 @@ describe("RoomStore & RoomController", () => {
     assert.equal(histC.data.transfers[0].fileName, "sunum.pdf");
   });
 
-  it("tek oda kuralı, kurucunun özel odaya kodsuz dönüşü ve room.preview gizliliği çalışır", async () => {
+  it("enforces the single-room rule, allows the owner to rejoin a private room without a code, and protects room.preview privacy", async () => {
     const env = await setup();
 
     // A oda 1'i oluşturur, sonra oda 2'ye katılır -> oda 1'den otomatik çıkarılır
@@ -530,5 +531,146 @@ describe("RoomStore & RoomController", () => {
     const bannedPreview = await env.send("b", ROOM_ROUTES.preview, { roomId: "oda-1" });
     assert.equal(bannedPreview.data.banned, true);
     assert.equal(bannedPreview.data.room, undefined);
+  });
+
+  it("windows chat.history transfers by page and falls back to beforeTimestamp when beforeId does not match", async () => {
+    const env = await setup();
+
+    await env.send("a", ROOM_ROUTES.create, {
+      id: "hist-window",
+      name: "Tarihçe Penceresi",
+      visibility: "public",
+      mode: "INSECURE",
+    });
+
+    env.roomStore.appendMessage("hist-window", {
+      id: "msg-1",
+      roomId: "hist-window",
+      from: "a",
+      fromName: "User-a",
+      mode: "INSECURE",
+      text: "ilk mesaj",
+      timestamp: 1000,
+      status: "sent",
+    });
+    env.roomStore.appendTransfer("hist-window", {
+      transferId: "t-hist-1",
+      roomId: "hist-window",
+      from: "a",
+      fromName: "User-a",
+      fileName: "owl.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 1024,
+      totalChunks: 1,
+      sha256: "a".repeat(64),
+      mode: "INSECURE",
+      timestamp: 1005,
+    });
+    for (let i = 2; i <= 6; i += 1) {
+      env.roomStore.appendMessage("hist-window", {
+        id: `msg-${i}`,
+        roomId: "hist-window",
+        from: "a",
+        fromName: "User-a",
+        mode: "INSECURE",
+        text: `mesaj-${i}`,
+        timestamp: 1000 + i * 5,
+        status: "sent",
+      });
+    }
+
+    const page1 = await env.send("a", ROOM_ROUTES.history, {
+      roomId: "hist-window",
+      limit: 3,
+    });
+    assert.equal(page1.ok, true);
+    assert.equal(page1.data.hasMore, true);
+    assert.deepEqual(
+      page1.data.messages.map((m: { id: string }) => m.id),
+      ["msg-4", "msg-5", "msg-6"],
+    );
+    assert.equal(page1.data.transfers.length, 0);
+
+    const page1Msg4Ts = page1.data.messages[0].timestamp as number;
+    const page2 = await env.send("a", ROOM_ROUTES.history, {
+      roomId: "hist-window",
+      limit: 10,
+      beforeId: "msg-4",
+      beforeTimestamp: page1Msg4Ts,
+    });
+    assert.equal(page2.ok, true);
+    assert.equal(page2.data.hasMore, false);
+    assert.deepEqual(
+      page2.data.messages.map((m: { id: string }) => m.id),
+      ["msg-1", "msg-2", "msg-3"],
+    );
+    assert.deepEqual(
+      page2.data.transfers.map((t: { transferId: string }) => t.transferId),
+      ["t-hist-1"],
+    );
+
+    const fallbackPage = await env.send("a", ROOM_ROUTES.history, {
+      roomId: "hist-window",
+      limit: 10,
+      beforeId: "file-not-a-message",
+      beforeTimestamp: page1Msg4Ts,
+    });
+    assert.equal(fallbackPage.ok, true);
+    assert.equal(fallbackPage.data.hasMore, false);
+    assert.deepEqual(
+      fallbackPage.data.messages.map((m: { id: string }) => m.id),
+      ["msg-1", "msg-2", "msg-3"],
+    );
+    assert.deepEqual(
+      fallbackPage.data.transfers.map((t: { transferId: string }) => t.transferId),
+      ["t-hist-1"],
+    );
+  });
+
+  it("kick pushes room.members without kicked user and ban delivers room.updated before room.members", async () => {
+    const env = await setup();
+
+    await env.send("a", ROOM_ROUTES.create, {
+      id: "mod-oda",
+      name: "Moderasyon Odası",
+      visibility: "public",
+      mode: "SECURE",
+    });
+    await env.send("b", ROOM_ROUTES.join, { roomId: "mod-oda" });
+    await env.send("c", ROOM_ROUTES.join, { roomId: "mod-oda" });
+
+    const beforeKickCountB = env.pushesTo("b").length;
+    const kickRes = await env.send("a", ROOM_ROUTES.kick, {
+      roomId: "mod-oda",
+      clientId: "b",
+    });
+    assert.equal(kickRes.ok, true);
+
+    const kickPushesB = env.pushesTo("b").slice(beforeKickCountB);
+    const kickMembersPush = kickPushesB.find((p) => p.type === "room.members");
+    assert.ok(kickMembersPush);
+    assert.equal(
+      kickMembersPush.data.members.some((m: { clientId: string }) => m.clientId === "b"),
+      false,
+    );
+
+    const beforeBanCountC = env.pushesTo("c").length;
+    const banRes = await env.send("a", ROOM_ROUTES.ban, {
+      roomId: "mod-oda",
+      clientId: "c",
+    });
+    assert.equal(banRes.ok, true);
+
+    const banPushesC = env.pushesTo("c").slice(beforeBanCountC);
+    const updatedIdx = banPushesC.findIndex((p) => p.type === "room.updated");
+    const membersIdx = banPushesC.findIndex((p) => p.type === "room.members");
+    assert.notEqual(updatedIdx, -1);
+    assert.notEqual(membersIdx, -1);
+    assert.ok(updatedIdx < membersIdx);
+    assert.ok(banPushesC[updatedIdx]?.data.room.bannedClientIds.includes("c"));
+    assert.equal(
+      banPushesC[membersIdx]?.data.members.some((m: { clientId: string }) => m.clientId === "c"),
+      false,
+    );
   });
 });

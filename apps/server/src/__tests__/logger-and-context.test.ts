@@ -30,7 +30,7 @@ function captureConsole(fn: () => void): { logs: string[]; errors: string[] } {
 }
 
 describe("@kripto/server - ServerLogger & RequestContext", () => {
-  it("ServerLogger bağlantı, el sıkışma, relay trafiği, dosya ve hata loglarını doğru formatlar", () => {
+  it("ServerLogger formats connection, handshake, relay, file, and error logs correctly", () => {
     const logger = new ServerLogger();
     const longPlain = "A".repeat(100);
 
@@ -63,7 +63,7 @@ describe("@kripto/server - ServerLogger & RequestContext", () => {
     assert.match(errors[1] ?? "", /\[ERROR\] \[parser\] duz metin hata/);
   });
 
-  it("RequestContext replyOk, replyError ve push çağrılarını ilgili soketlere iletir", () => {
+  it("RequestContext sends replyOk, replyError, and push calls to the corresponding sockets", () => {
     const senderSocket = { readyState: 1 } as unknown as WebSocket;
     const targetSocket = { readyState: 1 } as unknown as WebSocket;
     const session = new Session("ali", "Ali", senderSocket);
@@ -99,7 +99,7 @@ describe("@kripto/server - ServerLogger & RequestContext", () => {
     });
 
     ctx.replyOk({ delivered: true });
-    ctx.replyError("INVALID_PAYLOAD", "Eksik alan", true);
+    ctx.replyError("INVALID_PAYLOAD", "Eksik alan");
     ctx.push(targetSocket, "chat.message", { text: "Selam" });
 
     assert.equal(sentRes.length, 2);
@@ -114,7 +114,6 @@ describe("@kripto/server - ServerLogger & RequestContext", () => {
     assert.deepEqual(sentRes[1]?.error, {
       code: "INVALID_PAYLOAD",
       message: "Eksik alan",
-      retryable: true,
     });
 
     assert.equal(sentPush.length, 1);

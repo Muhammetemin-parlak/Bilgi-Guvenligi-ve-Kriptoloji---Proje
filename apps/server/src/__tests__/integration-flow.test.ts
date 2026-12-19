@@ -137,8 +137,8 @@ const EXPECTED_BYTES: Record<KeyExchangeMethod, number> = {
 for (const method of METHODS) {
   for (const serverEngine of ENGINES) {
     const clientEngine = other(serverEngine);
-    describe(`Uçtan uca: ${method}, sunucu ${serverEngine} / istemciler ${clientEngine}`, () => {
-      it("el sıkışma + iki yönlü şifreli mesajlaşma + şifreli dosya aktarımı", async () => {
+    describe(`End-to-end: ${method}, server ${serverEngine} / clients ${clientEngine}`, () => {
+      it("handshake, two-way encrypted messaging, and encrypted file transfer", async () => {
         const server = await createServer(serverEngine);
         const ali = server.connect("ali", "Ali");
         const ayse = server.connect("ayse", "Ayse");
@@ -155,13 +155,13 @@ for (const method of METHODS) {
         const sendRes = await ali.request("message.send", {
           messageId: "m-1", to: "ayse", mode: "SECURE",
           iv: encodeBase64(iv),
-          payload: encodeBase64(clientCipher.encrypt(text("Merhaba Ayse, gizli mesaj"), aliHs.key, iv)),
+          payload: encodeBase64(await clientCipher.encrypt(text("Merhaba Ayse, gizli mesaj"), aliHs.key, iv)),
         });
         assert.deepEqual(sendRes.data, { messageId: "m-1", deliveredTo: ["ayse"] });
         const chat = ayse.pushesOfType("chat.message")[0] as Push;
         assert.equal(chat.data.from, "ali");
         assert.equal(
-          fromText(clientCipher.decrypt(decodeBase64(chat.data.payload)!, ayseHs.key, decodeBase64(chat.data.iv)!)),
+          fromText(await clientCipher.decrypt(decodeBase64(chat.data.payload)!, ayseHs.key, decodeBase64(chat.data.iv)!)),
           "Merhaba Ayse, gizli mesaj"
         );
 
@@ -170,11 +170,11 @@ for (const method of METHODS) {
         await ayse.request("message.send", {
           messageId: "m-2", to: "ali", mode: "SECURE",
           iv: encodeBase64(iv2),
-          payload: encodeBase64(clientCipher.encrypt(text("Aldim, tesekkurler"), ayseHs.key, iv2)),
+          payload: encodeBase64(await clientCipher.encrypt(text("Aldim, tesekkurler"), ayseHs.key, iv2)),
         });
         const reply = ali.pushesOfType("chat.message")[0] as Push;
         assert.equal(
-          fromText(clientCipher.decrypt(decodeBase64(reply.data.payload)!, aliHs.key, decodeBase64(reply.data.iv)!)),
+          fromText(await clientCipher.decrypt(decodeBase64(reply.data.payload)!, aliHs.key, decodeBase64(reply.data.iv)!)),
           "Aldim, tesekkurler"
         );
         const ack = await ayse.request("message.ack", { messageId: "m-1", to: "ali" });
@@ -193,7 +193,7 @@ for (const method of METHODS) {
           const chunkIv = clientCipher.generateIv();
           const res = await ali.request("file.chunk", {
             transferId: "f-1", chunkIndex: index, iv: encodeBase64(chunkIv),
-            payload: encodeBase64(clientCipher.encrypt(chunk, aliHs.key, chunkIv)),
+            payload: encodeBase64(await clientCipher.encrypt(chunk, aliHs.key, chunkIv)),
           });
           assert.equal(res.ok, true, JSON.stringify(res.error));
         }
@@ -201,8 +201,10 @@ for (const method of METHODS) {
         assert.equal((ayse.pushesOfType("file.available")[0] as Push).data.sha256, sha256(file));
 
         assert.deepEqual((await ayse.request("file.download", { transferId: "f-1" })).data, { complete: true });
-        const parts = ayse.pushesOfType("file.chunk").map((p) =>
-          clientCipher.decrypt(decodeBase64(p.data.payload)!, ayseHs.key, decodeBase64(p.data.iv)!)
+        const parts = await Promise.all(
+          ayse.pushesOfType("file.chunk").map((p) =>
+            clientCipher.decrypt(decodeBase64(p.data.payload)!, ayseHs.key, decodeBase64(p.data.iv)!)
+          )
         );
         assert.equal(sha256(Buffer.concat(parts)), sha256(file));
         assert.equal(ayse.pushesOfType("file.start").length, 1);
@@ -212,8 +214,8 @@ for (const method of METHODS) {
   }
 }
 
-describe("Uçtan uca: karma senaryolar", () => {
-  it("INSECURE modda el sıkışmasız mesaj ve dosya çalışır, düz metin ağda görünür", async () => {
+describe("End-to-end: mixed scenarios", () => {
+  it("INSECURE mode supports messaging and file transfer without a handshake, with plaintext visible on the network", async () => {
     const server = await createServer("MANUAL");
     const ali = server.connect("ali", "Ali");
     const ayse = server.connect("ayse", "Ayse");
@@ -222,7 +224,7 @@ describe("Uçtan uca: karma senaryolar", () => {
     assert.equal((ayse.pushesOfType("chat.message")[0] as Push).data.payload, "Selam");
   });
 
-  it("SECURE gönderen, INSECURE alıcıya düz metin sızdıramaz", async () => {
+  it("a SECURE sender cannot leak plaintext to an INSECURE recipient", async () => {
     const server = await createServer("LIBRARY");
     const ali = server.connect("ali", "Ali");
     const ayse = server.connect("ayse", "Ayse");
@@ -231,13 +233,13 @@ describe("Uçtan uca: karma senaryolar", () => {
     const iv = cipher.generateIv();
     const res = await ali.request("message.send", {
       messageId: "m-1", to: "ayse", mode: "SECURE",
-      iv: encodeBase64(iv), payload: encodeBase64(cipher.encrypt(text("gizli"), hs.key, iv)),
+      iv: encodeBase64(iv), payload: encodeBase64(await cipher.encrypt(text("gizli"), hs.key, iv)),
     });
     assert.equal(res.error?.code, "MODE_MISMATCH");
     assert.equal(ayse.pushesOfType("chat.message").length, 0);
   });
 
-  it("anahtar yenileme (rekey): yeni yöntemle el sıkışınca eski anahtarla gönderilen mesaj çözülemez", async () => {
+  it("rekeying with a new method makes messages encrypted with the old key undecryptable", async () => {
     const server = await createServer("MANUAL");
     const ali = server.connect("ali", "Ali");
     const ayse = server.connect("ayse", "Ayse");
@@ -250,14 +252,14 @@ describe("Uçtan uca: karma senaryolar", () => {
     const iv = cipher.generateIv();
     const stale = await ali.request("message.send", {
       messageId: "m-1", to: "ayse", mode: "SECURE",
-      iv: encodeBase64(iv), payload: encodeBase64(cipher.encrypt(text("eski anahtar"), oldKey, iv)),
+      iv: encodeBase64(iv), payload: encodeBase64(await cipher.encrypt(text("eski anahtar"), oldKey, iv)),
     });
     // Eski anahtarla şifreli veri yeni anahtarla çözülemez: ya dolgu hatası (DECRYPT_FAILED) ya da çöp metin çıkar.
     // Hiçbir durumda asıl metin alıcıya düzgün ulaşmamalı.
     if (stale.ok) {
       const push = ayse.pushesOfType("chat.message")[0] as Push;
       const ayseKey = server.sessionStore.get("ayse")?.aesKey as Uint8Array;
-      const received = cipher.decrypt(decodeBase64(push.data.payload)!, ayseKey, decodeBase64(push.data.iv)!);
+      const received = await cipher.decrypt(decodeBase64(push.data.payload)!, ayseKey, decodeBase64(push.data.iv)!);
       assert.notEqual(fromText(received), "eski anahtar");
     } else {
       assert.equal(stale.error?.code, "DECRYPT_FAILED");

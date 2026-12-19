@@ -121,7 +121,7 @@ describe("@kripto/server - SocketGateway", () => {
     await gateway.close();
   });
 
-  it("clientId parametresi olmadan bağlanan istemciyi BAD_FRAME ile reddeder ve kapatır", async () => {
+  it("rejects and closes clients that connect without a clientId parameter with BAD_FRAME", async () => {
     const anonymous = new TestWsClient(`ws://127.0.0.1:${port}/`);
     const closePromise = once(anonymous.ws, "close");
 
@@ -136,7 +136,7 @@ describe("@kripto/server - SocketGateway", () => {
     assert.equal(closeCode, 1008);
   });
 
-  it("istemciler bağlandığında ve ayrıldığında güncel clients.list listesini yayınlar", async () => {
+  it("publishes the current clients.list when clients connect and disconnect", async () => {
     const ali = new TestWsClient(`ws://127.0.0.1:${port}/?clientId=ali&name=Ali`);
     await ali.waitOpen();
 
@@ -183,7 +183,7 @@ describe("@kripto/server - SocketGateway", () => {
     await ali.close();
   });
 
-  it("aynı clientId ile yeniden bağlanmada eski soketin kapanması yeni oturumu silmez", async () => {
+  it("closing the old socket after reconnecting with the same clientId does not remove the new session", async () => {
     router.register("session.set-mode", setModeSchema, (ctx, payload) => {
       ctx.replyOk({ mode: payload.mode });
     });
@@ -211,7 +211,7 @@ describe("@kripto/server - SocketGateway", () => {
     await aliNew.close();
   });
 
-  it("istemci başına sıralı mesaj kuyruğu ardışık paketlerin sırasını bozmaz", async () => {
+  it("per-client ordered message queues preserve packet order", async () => {
     router.register("session.set-mode", setModeSchema, async (ctx, payload) => {
       if (payload.mode === "SECURE") {
         await new Promise((resolve) => setTimeout(resolve, 25));

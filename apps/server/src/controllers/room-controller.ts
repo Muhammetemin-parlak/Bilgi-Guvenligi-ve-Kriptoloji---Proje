@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import type { CipherEngine } from "@kripto/crypto";
 import {
   chatHistoryPayloadSchema,
@@ -17,6 +16,7 @@ import {
 } from "@kripto/protocol";
 import type {
   ChatHistoryPayload,
+  ChatHistoryWireMessage,
   RoomBanPayload,
   RoomCodeCreatePayload,
   RoomCodeRevokePayload,
@@ -30,8 +30,7 @@ import type {
   SessionProfilePayload,
 } from "@kripto/protocol";
 import { encodeBase64 } from "../core/base64.ts";
-import { RelayError } from "../core/relay-engine.ts";
-import type { ServerLogger } from "../core/server-logger.ts";
+import { RelayError } from "../core/errors.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { SessionStore } from "../store/session-store.ts";
@@ -54,15 +53,13 @@ export const ROOM_ROUTES = {
   history: "chat.history",
 } as const;
 
-const WS_OPEN = 1;
-const IV_BYTES = 16;
+const utf8Encoder = new TextEncoder();
 
 export interface RoomControllerDeps {
   roomStore: RoomStore;
   sessionStore: SessionStore;
   sender: PacketSender;
-  logger: ServerLogger;
-  cipherEngine?: CipherEngine;
+  cipherEngine: CipherEngine;
   onBroadcastClientList?: () => void;
 }
 
@@ -74,15 +71,13 @@ export class RoomController {
   private readonly roomStore: RoomStore;
   private readonly sessionStore: SessionStore;
   private readonly sender: PacketSender;
-  private readonly logger: ServerLogger;
-  private readonly cipherEngine?: CipherEngine;
+  private readonly cipherEngine: CipherEngine;
   private readonly onBroadcastClientList?: () => void;
 
   constructor(deps: RoomControllerDeps) {
     this.roomStore = deps.roomStore;
     this.sessionStore = deps.sessionStore;
     this.sender = deps.sender;
-    this.logger = deps.logger;
     this.cipherEngine = deps.cipherEngine;
     this.onBroadcastClientList = deps.onBroadcastClientList;
   }
@@ -176,166 +171,177 @@ export class RoomController {
   }
 
   public handleUpdate(ctx: RequestContext, data: RoomUpdatePayload): void {
-    this.guard(ctx, () => {
-      const room = this.roomStore.updateRoom(data.roomId, ctx.clientId, data);
+    const previousVisibility = this.roomStore.getRoom(data.roomId)?.visibility;
+    const room = this.roomStore.updateRoom(data.roomId, ctx.clientId, data);
+
+    if (previousVisibility === "public" && room.visibility === "private") {
+      // Notify all open sessions with viewer-scoped summaries so non-members drop
+      // the newly private room without leaking join codes.
+      for (const session of this.sessionStore.getAll()) {
+        if (!session.isOpen()) {
+          continue;
+        }
+        const summary = this.roomStore.toRoomSummary(room, session.clientId);
+        this.sender.sendPush(session.socket, "room.updated", { room: summary });
+      }
+    } else {
       this.broadcastRoomUpdated(room);
-      ctx.replyOk({
-        room: this.roomStore.toRoomSummary(room, ctx.clientId),
-      });
+    }
+
+    ctx.replyOk({
+      room: this.roomStore.toRoomSummary(room, ctx.clientId),
     });
   }
 
   public handleJoin(ctx: RequestContext, data: RoomJoinPayload): void {
-    this.guard(ctx, () => {
-      const previousRoomIds = this.roomStore.getClientRoomIds(ctx.clientId);
-      const room = this.roomStore.joinRoom(ctx.clientId, data);
-      const members = this.roomStore.getRoomMembers(room.id, this.sessionStore);
-      const summary = this.roomStore.toRoomSummary(room, ctx.clientId);
+    const previousRoomIds = this.roomStore.getClientRoomIds(ctx.clientId);
+    const room = this.roomStore.joinRoom(ctx.clientId, data);
+    const members = this.roomStore.getRoomMembers(room.id, this.sessionStore);
+    const summary = this.roomStore.toRoomSummary(room, ctx.clientId);
 
-      this.notifyLeftRooms(previousRoomIds, room.id);
-      this.broadcastRoomMembers(room.id);
-      this.broadcastRoomUpdated(room);
+    this.notifyLeftRooms(previousRoomIds, room.id);
+    this.broadcastRoomMembers(room.id);
+    this.broadcastRoomUpdated(room);
 
-      ctx.replyOk({
-        roomId: room.id,
-        room: summary,
-        members,
-      });
+    ctx.replyOk({
+      roomId: room.id,
+      room: summary,
+      members,
     });
   }
 
   public handleLeave(ctx: RequestContext, data: RoomLeavePayload): void {
-    this.guard(ctx, () => {
-      const room = this.roomStore.leaveRoom(data.roomId, ctx.clientId);
-      this.broadcastRoomMembers(room.id);
-      this.broadcastRoomUpdated(room);
-      ctx.replyOk({ ok: true });
-    });
+    const room = this.roomStore.leaveRoom(data.roomId, ctx.clientId);
+    this.broadcastRoomMembers(room.id);
+    this.broadcastRoomUpdated(room);
+    ctx.replyOk({ ok: true });
   }
 
   public handleDestroy(ctx: RequestContext, data: RoomDestroyPayload): void {
-    this.guard(ctx, () => {
-      const { room, memberIds } = this.roomStore.destroyRoom(
-        data.roomId,
-        ctx.clientId,
-      );
-      const reason = data.reason ?? undefined;
-      const payload = {
-        roomId: data.roomId,
-        ...(reason ? { reason } : {}),
-      };
+    const { room, memberIds } = this.roomStore.destroyRoom(
+      data.roomId,
+      ctx.clientId,
+    );
+    const reason = data.reason ?? undefined;
+    const payload = {
+      roomId: data.roomId,
+      ...(reason ? { reason } : {}),
+    };
 
-      if (room.visibility === "public") {
-        this.broadcastToAllOpen("room.destroyed", payload);
-      } else {
-        this.broadcastToClients(memberIds, "room.destroyed", payload);
-      }
+    if (room.visibility === "public") {
+      this.broadcastToAllOpen("room.destroyed", payload);
+    } else {
+      this.broadcastToClients(memberIds, "room.destroyed", payload);
+    }
 
-      ctx.replyOk({ ok: true });
-    });
+    ctx.replyOk({ ok: true });
   }
 
   public handleCodeCreate(
     ctx: RequestContext,
     data: RoomCodeCreatePayload,
   ): void {
-    this.guard(ctx, () => {
-      const { room, joinCode } = this.roomStore.createJoinCode(
-        data.roomId,
-        ctx.clientId,
-        data.ttlMs,
-      );
-      this.broadcastRoomUpdated(room);
-      ctx.replyOk({ joinCode });
-    });
+    const { room, joinCode } = this.roomStore.createJoinCode(
+      data.roomId,
+      ctx.clientId,
+      data.ttlMs,
+    );
+    this.broadcastRoomUpdated(room);
+    ctx.replyOk({ joinCode });
   }
 
   public handleCodeRevoke(
     ctx: RequestContext,
     data: RoomCodeRevokePayload,
   ): void {
-    this.guard(ctx, () => {
-      const room = this.roomStore.revokeJoinCode(
-        data.roomId,
-        ctx.clientId,
-        data.codeId,
-      );
-      this.broadcastRoomUpdated(room);
-      ctx.replyOk({ ok: true });
-    });
+    const room = this.roomStore.revokeJoinCode(
+      data.roomId,
+      ctx.clientId,
+      data.codeId,
+    );
+    this.broadcastRoomUpdated(room);
+    ctx.replyOk({ ok: true });
   }
 
   public handleKick(ctx: RequestContext, data: RoomKickPayload): void {
-    this.guard(ctx, () => {
-      const room = this.roomStore.kickMember(
-        data.roomId,
-        ctx.clientId,
-        data.clientId,
-      );
-      this.broadcastRoomMembers(room.id, [data.clientId]);
-      this.broadcastRoomUpdated(room);
-      ctx.replyOk({ ok: true });
-    });
+    const room = this.roomStore.kickMember(
+      data.roomId,
+      ctx.clientId,
+      data.clientId,
+    );
+    this.broadcastRoomMembers(room.id, [data.clientId]);
+    this.broadcastRoomUpdated(room);
+    ctx.replyOk({ ok: true });
   }
 
   public handleBan(ctx: RequestContext, data: RoomBanPayload): void {
-    this.guard(ctx, () => {
-      const room = this.roomStore.banMember(
-        data.roomId,
-        ctx.clientId,
-        data.clientId,
-      );
-      this.broadcastRoomMembers(room.id, [data.clientId]);
-      this.broadcastRoomUpdated(room, [data.clientId]);
-      ctx.replyOk({ ok: true });
-    });
+    const room = this.roomStore.banMember(
+      data.roomId,
+      ctx.clientId,
+      data.clientId,
+    );
+    // Deliver the updated banned list before the member removal snapshot so
+    // clients treat the eviction as a ban rather than a kick.
+    this.broadcastRoomUpdated(room, [data.clientId]);
+    this.broadcastRoomMembers(room.id, [data.clientId]);
+    ctx.replyOk({ ok: true });
   }
 
-  public handleHistory(ctx: RequestContext, data: ChatHistoryPayload): void {
-    this.guard(ctx, () => {
-      const room = this.roomStore.getRoom(data.roomId);
-      if (!room) {
-        throw new RelayError("ROOM_NOT_FOUND", `Oda bulunamadı: ${data.roomId}`);
-      }
-      if (room.bannedClientIds.has(ctx.clientId)) {
-        throw new RelayError("BANNED", "Bu odadan yasaklandınız.");
-      }
-      if (!room.memberIds.has(ctx.clientId)) {
-        throw new RelayError(
-          "FORBIDDEN",
-          "Oda geçmişini görüntülemek için odaya katılmalısınız.",
-        );
-      }
-      const result = this.roomStore.getHistory(data.roomId, data);
-      const messages = result.messages.map((msg) => {
-        if (msg.mode === "SECURE" && this.cipherEngine) {
-          if (!ctx.session.aesKey || ctx.session.aesKey.length !== IV_BYTES) {
-            throw new RelayError(
-              "HANDSHAKE_REQUIRED",
-              "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
-            );
-          }
-          const iv = randomBytes(IV_BYTES);
-          const plainBytes = new TextEncoder().encode(msg.text);
-          const cipherBytes = this.cipherEngine.encrypt(
+  public async handleHistory(
+    ctx: RequestContext,
+    data: ChatHistoryPayload,
+  ): Promise<void> {
+    const room = this.roomStore.getRoom(data.roomId);
+    if (!room) {
+      throw new RelayError("ROOM_NOT_FOUND", `Oda bulunamadı: ${data.roomId}`);
+    }
+    if (room.bannedClientIds.has(ctx.clientId)) {
+      throw new RelayError("BANNED", "Bu odadan yasaklandınız.");
+    }
+    if (!room.memberIds.has(ctx.clientId)) {
+      throw new RelayError(
+        "FORBIDDEN",
+        "Oda geçmişini görüntülemek için odaya katılmalısınız.",
+      );
+    }
+
+    const result = this.roomStore.getHistory(data.roomId, data);
+    const messages: ChatHistoryWireMessage[] = [];
+
+    for (const msg of result.messages) {
+      if (msg.mode === "SECURE") {
+        if (!ctx.session.hasValidKey() || ctx.session.aesKey === null) {
+          throw new RelayError(
+            "HANDSHAKE_REQUIRED",
+            "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
+          );
+        }
+        const iv = this.cipherEngine.generateIv();
+        const plainBytes = utf8Encoder.encode(msg.text);
+        let cipherBytes: Uint8Array;
+        try {
+          cipherBytes = await this.cipherEngine.encrypt(
             plainBytes,
             ctx.session.aesKey,
             iv,
           );
-          return {
-            id: msg.id,
-            roomId: msg.roomId,
-            from: msg.from,
-            fromName: msg.fromName,
-            mode: msg.mode,
-            ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
-            iv: encodeBase64(iv),
-            payload: encodeBase64(cipherBytes),
-            timestamp: msg.timestamp,
-            status: msg.status,
-          };
+        } finally {
+          plainBytes.fill(0);
         }
-        return {
+        messages.push({
+          id: msg.id,
+          roomId: msg.roomId,
+          from: msg.from,
+          fromName: msg.fromName,
+          mode: msg.mode,
+          ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+          iv: encodeBase64(iv),
+          payload: encodeBase64(cipherBytes),
+          timestamp: msg.timestamp,
+          status: msg.status,
+        });
+      } else {
+        messages.push({
           id: msg.id,
           roomId: msg.roomId,
           from: msg.from,
@@ -346,25 +352,21 @@ export class RoomController {
           payload: msg.text,
           timestamp: msg.timestamp,
           status: msg.status,
-        };
-      });
+        });
+      }
+    }
 
-      const isInitialPage =
-        (data.beforeId === undefined || data.beforeId === null) &&
-        (data.beforeTimestamp === undefined || data.beforeTimestamp === null);
-      const transfers = isInitialPage
-        ? this.roomStore.getTransfers(data.roomId)
-        : undefined;
-
-      ctx.replyOk({
-        messages,
-        hasMore: result.hasMore,
-        ...(transfers !== undefined ? { transfers } : {}),
-      });
+    ctx.replyOk({
+      messages,
+      hasMore: result.hasMore,
+      transfers: result.transfers,
     });
   }
 
-  private notifyLeftRooms(previousRoomIds: string[], currentRoomId: string): void {
+  private notifyLeftRooms(
+    previousRoomIds: string[],
+    currentRoomId: string,
+  ): void {
     for (const prevId of previousRoomIds) {
       if (prevId === currentRoomId) {
         continue;
@@ -411,17 +413,24 @@ export class RoomController {
     }
   }
 
-  private broadcastRoomUpdated(room: ServerRoom, extraRecipients: string[] = []): void {
+  private broadcastRoomUpdated(
+    room: ServerRoom,
+    extraRecipients: string[] = [],
+  ): void {
     if (room.visibility === "public") {
       const publicSummary = this.roomStore.toRoomSummary(room);
       this.broadcastToAllOpen("room.updated", { room: publicSummary });
       return;
     }
 
-    const recipients = new Set<string>([...room.memberIds, ...extraRecipients]);
+    const recipients = new Set<string>([
+      ...room.memberIds,
+      room.ownerId,
+      ...extraRecipients,
+    ]);
     for (const clientId of recipients) {
       const session = this.sessionStore.get(clientId);
-      if (!session || session.socket.readyState !== WS_OPEN) {
+      if (!session || !session.isOpen()) {
         continue;
       }
       const summary = this.roomStore.toRoomSummary(room, clientId);
@@ -429,7 +438,10 @@ export class RoomController {
     }
   }
 
-  private broadcastRoomMembers(roomId: string, extraRecipients: string[] = []): void {
+  private broadcastRoomMembers(
+    roomId: string,
+    extraRecipients: string[] = [],
+  ): void {
     const room = this.roomStore.getRoom(roomId);
     if (!room) {
       return;
@@ -444,7 +456,7 @@ export class RoomController {
 
   private broadcastToAllOpen(type: string, data: unknown): void {
     for (const session of this.sessionStore.getAll()) {
-      if (session.socket.readyState === WS_OPEN) {
+      if (session.isOpen()) {
         this.sender.sendPush(session.socket, type, data);
       }
     }
@@ -457,22 +469,9 @@ export class RoomController {
   ): void {
     for (const clientId of clientIds) {
       const session = this.sessionStore.get(clientId);
-      if (session && session.socket.readyState === WS_OPEN) {
+      if (session && session.isOpen()) {
         this.sender.sendPush(session.socket, type, data);
       }
-    }
-  }
-
-  private guard(ctx: RequestContext, action: () => void): void {
-    try {
-      action();
-    } catch (error) {
-      if (error instanceof RelayError) {
-        ctx.replyError(error.code, error.message);
-        return;
-      }
-      this.logger.logError("room-controller", error);
-      throw error;
     }
   }
 }

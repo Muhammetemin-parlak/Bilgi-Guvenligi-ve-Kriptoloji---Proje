@@ -117,12 +117,12 @@ describe("ServerApp full controller integration", () => {
     await rm(storageDir, { recursive: true, force: true });
   });
 
-  it("varsayılan port 3001 olarak yapılandırılmıştır", () => {
+  it("defaults to port 3001", () => {
     const defaultApp = new ServerApp({ storageDir });
     assert.equal(defaultApp.port, 3001);
   });
 
-  it("ServerApp gerçek WebSocket üzerinden el sıkışma, oda, şifreli mesaj, dosya ve ayrılma akışını çalıştırır", async () => {
+  it("ServerApp handles handshake, rooms, encrypted messages, files, and disconnects over a real WebSocket", async () => {
     const ali = new WsTestClient(`ws://127.0.0.1:${port}/?clientId=ali-app&name=Ali`);
     const ayse = new WsTestClient(`ws://127.0.0.1:${port}/?clientId=ayse-app&name=Ayse`);
     await Promise.all([ali.opened(), ayse.opened()]);
@@ -156,7 +156,7 @@ describe("ServerApp full controller integration", () => {
         mode: "SECURE",
         aesEngine: "MANUAL",
         iv: encodeBase64(msgIv),
-        payload: encodeBase64(cipher.encrypt(new TextEncoder().encode("Selam ServerApp"), aliKey, msgIv)),
+        payload: encodeBase64(await cipher.encrypt(new TextEncoder().encode("Selam ServerApp"), aliKey, msgIv)),
       });
       assert.deepEqual(msgRes.data, { messageId: "m-app-1", deliveredTo: ["ayse-app"] });
 
@@ -165,7 +165,7 @@ describe("ServerApp full controller integration", () => {
         "chat.message push",
       );
       const plain = new TextDecoder().decode(
-        cipher.decrypt(decodeBase64(msgPush.data.payload)!, ayseKey, decodeBase64(msgPush.data.iv)!),
+        await cipher.decrypt(decodeBase64(msgPush.data.payload)!, ayseKey, decodeBase64(msgPush.data.iv)!),
       );
       assert.equal(plain, "Selam ServerApp");
 
@@ -198,7 +198,7 @@ describe("ServerApp full controller integration", () => {
               roomId: "entegrasyon-odasi",
               chunkIndex: idx,
               iv: encodeBase64(iv),
-              payload: encodeBase64(cipher.encrypt(slice, aliKey, iv)),
+              payload: encodeBase64(await cipher.encrypt(slice, aliKey, iv)),
             })
           ).ok,
           true,
@@ -214,9 +214,11 @@ describe("ServerApp full controller integration", () => {
       );
       await ayse.waitPush((f) => f.type === "file.end" && f.data?.transferId === "t-app-1", "file.end");
 
-      const downloadedChunks = ayse.frames
-        .filter((f) => f.kind === "push" && f.type === "file.chunk" && f.data?.transferId === "t-app-1")
-        .map((f) => cipher.decrypt(decodeBase64(f.data.payload)!, ayseKey, decodeBase64(f.data.iv)!));
+      const downloadedChunks = await Promise.all(
+        ayse.frames
+          .filter((f) => f.kind === "push" && f.type === "file.chunk" && f.data?.transferId === "t-app-1")
+          .map((f) => cipher.decrypt(decodeBase64(f.data.payload)!, ayseKey, decodeBase64(f.data.iv)!))
+      );
       assert.equal(sha256(Buffer.concat(downloadedChunks)), expectedSha);
 
       // Ayşe ayrılınca oda üyelerinden düşer

@@ -1,99 +1,41 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type {
-  AesEngine,
   KeyExchangeMethod,
-  RoomBannerPreset,
   RoomCreatePayload,
   RoomJoinCode,
   RoomMember,
   RoomPreviewResult,
-  RoomPreviewSummary,
   RoomSummary,
   RoomUpdatePayload,
-  RoomVisibility,
-  SecurityMode,
 } from "@kripto/protocol";
-import { RelayError } from "../core/relay-engine.ts";
+import { RelayError } from "../core/errors.ts";
+import {
+  appendRoomMessage,
+  appendRoomTransfer,
+  queryRoomHistory,
+} from "./room-history.ts";
+import {
+  buildPreviewSummary,
+  buildRoomSummary,
+  createSlugId,
+  generateSixDigitJoinCode,
+  getActiveJoinCodes,
+  type ExpiredRoomInfo,
+  type ServerRoom,
+  type StoredRoomMessage,
+  type StoredRoomTransfer,
+} from "./room-models.ts";
 import type { Session } from "./session.ts";
 import type { SessionStore } from "./session-store.ts";
 
+export type {
+  ExpiredRoomInfo,
+  ServerRoom,
+  StoredRoomMessage,
+  StoredRoomTransfer,
+};
+
 const DEFAULT_ROOM_TTL_MS = 30 * 60_000;
-const MAX_ROOM_HISTORY = 500;
-const MAX_ROOM_TRANSFERS = 100;
-const WS_OPEN = 1;
-
-export interface StoredRoomMessage {
-  id: string;
-  roomId: string;
-  from: string;
-  fromName: string;
-  mode: SecurityMode;
-  aesEngine?: AesEngine;
-  text: string;
-  timestamp: number;
-  status: "sent";
-}
-
-export interface StoredRoomTransfer {
-  transferId: string;
-  roomId: string;
-  from: string;
-  fromName: string;
-  fileName: string;
-  mimeType: string;
-  description?: string;
-  sizeBytes: number;
-  totalChunks: number;
-  sha256: string;
-  mode: SecurityMode;
-  aesEngine?: AesEngine;
-  timestamp: number;
-}
-
-export interface ServerRoom {
-  id: string;
-  name: string;
-  description?: string;
-  banner?: RoomBannerPreset;
-  bannerImageUrl?: string;
-  visibility: RoomVisibility;
-  mode: SecurityMode;
-  ttlMs: number | null;
-  ownerId: string;
-  bannedClientIds: Set<string>;
-  memberIds: Set<string>;
-  joinCodes: RoomJoinCode[];
-  createdAt: number;
-  expiresAt: number | null;
-  messages: StoredRoomMessage[];
-  transfers: StoredRoomTransfer[];
-}
-
-export interface ExpiredRoomInfo {
-  roomId: string;
-  visibility: RoomVisibility;
-  memberIds: string[];
-}
-
-function generateSixDigitJoinCode(): string {
-  return String(randomInt(100_000, 1_000_000));
-}
-
-function createSlugId(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replaceAll("ğ", "g")
-    .replaceAll("ü", "u")
-    .replaceAll("ş", "s")
-    .replaceAll("ı", "i")
-    .replaceAll("ö", "o")
-    .replaceAll("ç", "c")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
-  const prefix = base || "oda";
-  return `${prefix}-${randomUUID().slice(0, 6)}`;
-}
 
 /**
  * In-memory room, membership, join-code, and recent room history registry.
@@ -153,7 +95,7 @@ export class RoomStore {
         room.memberIds.has(clientId) ||
         room.ownerId === clientId
       ) {
-        visible.push(this.toRoomSummary(room, clientId));
+        visible.push(buildRoomSummary(room, clientId, now));
       }
     }
     return visible;
@@ -163,7 +105,7 @@ export class RoomStore {
     const now = Date.now();
     const requestedId = input.id?.trim();
     const id =
-      requestedId && !this.rooms.has(requestedId)
+      requestedId && !this.getRoom(requestedId)
         ? requestedId
         : createSlugId(input.name);
 
@@ -254,6 +196,8 @@ export class RoomStore {
           createdAt: Date.now(),
           expiresAt: null,
         });
+      } else if (room.visibility === "public") {
+        room.joinCodes = [];
       }
     }
 
@@ -279,7 +223,10 @@ export class RoomStore {
         );
       }
     } else {
-      throw new RelayError("INVALID_PAYLOAD", "roomId veya joinCode gereklidir.");
+      throw new RelayError(
+        "INVALID_PAYLOAD",
+        "roomId veya joinCode gereklidir.",
+      );
     }
 
     if (room.bannedClientIds.has(clientId)) {
@@ -287,8 +234,12 @@ export class RoomStore {
     }
 
     const isOwner = room.ownerId === clientId;
-    if (room.visibility === "private" && !room.memberIds.has(clientId) && !isOwner) {
-      const activeCodes = this.getActiveCodes(room, now);
+    if (
+      room.visibility === "private" &&
+      !room.memberIds.has(clientId) &&
+      !isOwner
+    ) {
+      const activeCodes = getActiveJoinCodes(room, now);
       const valid =
         trimmedCode.length > 0 &&
         activeCodes.some((grant) => grant.code === trimmedCode);
@@ -349,12 +300,12 @@ export class RoomStore {
         banned: false,
         alreadyMember,
         isOwner,
-        room: this.toPreviewSummary(room),
+        room: buildPreviewSummary(room),
       };
     }
 
     const trimmedCode = joinCode?.trim() ?? "";
-    const activeCodes = this.getActiveCodes(room, Date.now());
+    const activeCodes = getActiveJoinCodes(room, Date.now());
     const codeMatches =
       trimmedCode.length > 0 &&
       activeCodes.some((grant) => grant.code === trimmedCode);
@@ -369,11 +320,14 @@ export class RoomStore {
       banned: false,
       alreadyMember,
       isOwner,
-      ...(authorized ? { room: this.toPreviewSummary(room) } : {}),
+      ...(authorized ? { room: buildPreviewSummary(room) } : {}),
     };
   }
 
-  public removeMemberFromOtherRooms(clientId: string, keepRoomId: string): ServerRoom[] {
+  public removeMemberFromOtherRooms(
+    clientId: string,
+    keepRoomId: string,
+  ): ServerRoom[] {
     const leftRooms: ServerRoom[] = [];
     for (const room of this.rooms.values()) {
       if (room.id !== keepRoomId && room.memberIds.delete(clientId)) {
@@ -409,7 +363,7 @@ export class RoomStore {
     this.requireOwner(room, requesterId);
 
     const now = Date.now();
-    room.joinCodes = this.getActiveCodes(room, now);
+    room.joinCodes = getActiveJoinCodes(room, now);
 
     const effectiveTtl = ttlMs === undefined ? 15 * 60_000 : ttlMs;
     const grant: RoomJoinCode = {
@@ -476,49 +430,13 @@ export class RoomStore {
   }
 
   public toRoomSummary(room: ServerRoom, viewerClientId?: string): RoomSummary {
-    const now = Date.now();
-    const canViewCodes =
-      room.visibility === "private" &&
-      (viewerClientId === undefined ||
-        room.ownerId === viewerClientId ||
-        room.memberIds.has(viewerClientId));
-    const activeCodes = canViewCodes ? this.getActiveCodes(room, now) : [];
-
-    return {
-      id: room.id,
-      name: room.name,
-      ...(room.description ? { description: room.description } : {}),
-      ...(room.banner ? { banner: room.banner } : {}),
-      ...(room.bannerImageUrl ? { bannerImageUrl: room.bannerImageUrl } : {}),
-      visibility: room.visibility,
-      mode: room.mode,
-      ttlMs: room.ttlMs,
-      ownerId: room.ownerId,
-      bannedClientIds: [...room.bannedClientIds],
-      memberCount: room.memberIds.size,
-      ...(canViewCodes && activeCodes[0] ? { joinCode: activeCodes[0].code } : {}),
-      ...(canViewCodes && activeCodes.length > 0
-        ? { joinCodes: activeCodes }
-        : {}),
-      createdAt: room.createdAt,
-    };
+    return buildRoomSummary(room, viewerClientId);
   }
 
-  private toPreviewSummary(room: ServerRoom): RoomPreviewSummary {
-    return {
-      id: room.id,
-      name: room.name,
-      ...(room.description ? { description: room.description } : {}),
-      ...(room.banner ? { banner: room.banner } : {}),
-      ...(room.bannerImageUrl ? { bannerImageUrl: room.bannerImageUrl } : {}),
-      visibility: room.visibility,
-      mode: room.mode,
-      memberCount: room.memberIds.size,
-      createdAt: room.createdAt,
-    };
-  }
-
-  public getRoomMembers(roomId: string, sessionStore: SessionStore): RoomMember[] {
+  public getRoomMembers(
+    roomId: string,
+    sessionStore: SessionStore,
+  ): RoomMember[] {
     const room = this.getRoom(roomId);
     if (!room) {
       return [];
@@ -526,7 +444,7 @@ export class RoomStore {
     const members: RoomMember[] = [];
     for (const clientId of room.memberIds) {
       const session = sessionStore.get(clientId);
-      const online = session !== undefined && session.socket.readyState === WS_OPEN;
+      const online = session !== undefined && session.isOpen();
       const secure =
         session !== undefined && session.mode === "SECURE" && session.isReady();
       const method: KeyExchangeMethod | null = session?.kxMethod ?? null;
@@ -547,10 +465,7 @@ export class RoomStore {
     if (!room) {
       return;
     }
-    room.messages.push(message);
-    if (room.messages.length > MAX_ROOM_HISTORY) {
-      room.messages.splice(0, room.messages.length - MAX_ROOM_HISTORY);
-    }
+    appendRoomMessage(room, message);
   }
 
   public appendTransfer(roomId: string, transfer: StoredRoomTransfer): void {
@@ -558,17 +473,7 @@ export class RoomStore {
     if (!room) {
       return;
     }
-    const existingIndex = room.transfers.findIndex(
-      (item) => item.transferId === transfer.transferId,
-    );
-    if (existingIndex >= 0) {
-      room.transfers[existingIndex] = transfer;
-      return;
-    }
-    room.transfers.push(transfer);
-    if (room.transfers.length > MAX_ROOM_TRANSFERS) {
-      room.transfers.splice(0, room.transfers.length - MAX_ROOM_TRANSFERS);
-    }
+    appendRoomTransfer(room, transfer);
   }
 
   public getTransfers(roomId: string): StoredRoomTransfer[] {
@@ -583,33 +488,13 @@ export class RoomStore {
       beforeTimestamp?: number | null;
       beforeId?: string | null;
     } = {},
-  ): { messages: StoredRoomMessage[]; hasMore: boolean } {
+  ): {
+    messages: StoredRoomMessage[];
+    transfers: StoredRoomTransfer[];
+    hasMore: boolean;
+  } {
     const room = this.requireRoom(roomId);
-    const limit = Math.min(200, Math.max(1, options.limit ?? 30));
-
-    let endIndex = room.messages.length;
-    if (options.beforeId) {
-      const idx = room.messages.findIndex((msg) => msg.id === options.beforeId);
-      if (idx >= 0) {
-        endIndex = idx;
-      }
-    } else if (
-      options.beforeTimestamp !== undefined &&
-      options.beforeTimestamp !== null
-    ) {
-      const idx = room.messages.findIndex(
-        (msg) => msg.timestamp >= (options.beforeTimestamp as number),
-      );
-      if (idx >= 0) {
-        endIndex = idx;
-      }
-    }
-
-    const startIndex = Math.max(0, endIndex - limit);
-    return {
-      messages: room.messages.slice(startIndex, endIndex),
-      hasMore: startIndex > 0,
-    };
+    return queryRoomHistory(room, options);
   }
 
   public cleanupExpiredRooms(now = Date.now()): ExpiredRoomInfo[] {
@@ -644,12 +529,6 @@ export class RoomStore {
     }
   }
 
-  private getActiveCodes(room: ServerRoom, now: number): RoomJoinCode[] {
-    return room.joinCodes.filter(
-      (grant) => grant.expiresAt === null || grant.expiresAt > now,
-    );
-  }
-
   private findRoomByJoinCode(
     joinCode: string,
     now: number,
@@ -661,7 +540,7 @@ export class RoomStore {
       if (room.visibility !== "private") {
         continue;
       }
-      const activeCodes = this.getActiveCodes(room, now);
+      const activeCodes = getActiveJoinCodes(room, now);
       if (activeCodes.some((grant) => grant.code === joinCode)) {
         return room;
       }

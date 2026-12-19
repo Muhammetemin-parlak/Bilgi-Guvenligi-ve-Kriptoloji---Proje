@@ -1,19 +1,19 @@
+import type {
+  ClientSummary,
+  KeyExchangeMethod,
+  SecurityMode,
+} from "@kripto/protocol";
 import type { WebSocket } from "ws";
-import type { KeyExchangeMethod, SecurityMode } from "@kripto/protocol";
 import { Session } from "./session.ts";
 
-export interface ClientSummary {
-  clientId: string;
-  name: string;
-  secure: boolean;
-  method: KeyExchangeMethod | null;
-}
+export type { ClientSummary };
 
 export class SessionStore {
   private readonly sessions = new Map<string, Session>();
 
   /**
-   * Yeni istemci oturumu ekler; aynı clientId zaten varsa eski anahtarı temizleyip günceller.
+   * Inserts a new client session; if the `clientId` already exists, clears its
+   * old key material before replacing the active session.
    */
   public upsert(clientId: string, name: string, socket: WebSocket): Session {
     const existing = this.sessions.get(clientId);
@@ -47,7 +47,7 @@ export class SessionStore {
     clientId: string,
     mode: SecurityMode,
     method: KeyExchangeMethod | null,
-    aesKey: Uint8Array | null
+    aesKey: Uint8Array | null,
   ): void {
     const session = this.sessions.get(clientId);
     if (!session) {
@@ -60,8 +60,8 @@ export class SessionStore {
   }
 
   /**
-   * Yeniden bağlanma (reconnect) yarış durumunu önler:
-   * Sadece kapanan soket hâlâ aktif oturumdaki soketle aynıysa oturumu siler.
+   * Prevents reconnect race conditions: removes the session only if the closing
+   * socket still matches the active session's socket.
    */
   public removeIfMatch(clientId: string, closingSocket: WebSocket): boolean {
     const existing = this.sessions.get(clientId);
@@ -73,13 +73,12 @@ export class SessionStore {
     return true;
   }
 
-  /**
-   * `clients.list` push bildirimi için özet liste üretir.
-   */
+  /** Builds the `clients.list` push summary payload using the shared protocol schema type. */
   public getClientSummaries(): ClientSummary[] {
     return this.getAll().map((s) => ({
       clientId: s.clientId,
       name: s.name,
+      ...(s.avatarUrl ? { avatarUrl: s.avatarUrl } : {}),
       secure: s.mode === "SECURE" && s.isReady(),
       method: s.kxMethod,
     }));

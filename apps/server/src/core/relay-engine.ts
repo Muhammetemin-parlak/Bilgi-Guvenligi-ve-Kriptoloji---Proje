@@ -1,43 +1,35 @@
-import { AesDecryptError } from "@kripto/crypto";
+import { AES_IV_LENGTH_BYTES, AesDecryptError } from "@kripto/crypto";
 import type { CipherEngine } from "@kripto/crypto";
-import type { AesEngine, ErrorCode, SecurityMode } from "@kripto/protocol";
+import type { AesEngine, SecurityMode } from "@kripto/protocol";
 import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { Session } from "../store/session.ts";
 import type { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
 import { decodeBase64, encodeBase64, toHex } from "./base64.ts";
+import { RelayError } from "./errors.ts";
 import type { ServerLogger } from "./server-logger.ts";
 
-/** Protokoldeki hata koduyla birlikte fırlatılan hata; controller bunu `replyError`'a çevirir. */
-export class RelayError extends Error {
-  public readonly code: ErrorCode;
-
-  constructor(code: ErrorCode, message: string) {
-    super(message);
-    this.name = "RelayError";
-    this.code = code;
-  }
-}
+export { RelayError } from "./errors.ts";
 
 export interface RelayTextRequest {
   messageId: string;
-  /** Varsa mesaj yalnızca bu odadaki üyelere iletilir. */
+  /** If provided, routes the message only to members of this room. */
   roomId?: string | null;
-  /** Boş/null ise gönderen hariç tüm uygun istemcilere iletilir. */
+  /** If empty/null in direct mode, broadcasts to all eligible clients except sender. */
   to?: string | null;
   mode: SecurityMode;
   aesEngine?: AesEngine;
-  /** SECURE: Base64 16 bayt; INSECURE: null. */
+  /** SECURE: Base64 16 bytes; INSECURE: null. */
   iv: string | null;
-  /** SECURE: Base64 şifreli metin; INSECURE: düz metin. */
+  /** SECURE: Base64 ciphertext; INSECURE: plaintext. */
   payload: string;
 }
 
-/** Aktarılan dosyanın değişmeyen bilgileri (file.start verisi). */
+/** Immutable metadata describing a file transfer (`file.start` data). */
 export interface FileTransferMeta {
   transferId: string;
   roomId?: string | null;
-  /** Boş/null ise gönderen hariç tüm uygun istemcilere duyurulur. */
+  /** If empty/null in direct mode, notifies all eligible clients except sender. */
   to?: string | null;
   senderId?: string;
   senderName?: string;
@@ -60,19 +52,14 @@ export interface RelayEngineDeps {
   roomStore?: RoomStore;
 }
 
-const WS_OPEN = 1;
-const IV_BYTES = 16;
-
-function isOpen(session: Session): boolean {
-  return session.socket.readyState === WS_OPEN;
-}
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
 
 /**
- * Mesaj aktarım motoru (sınıf diyagramındaki `RelayEngine`).
+ * Hop-by-hop message & file relay engine.
  *
- * SECURE modda "atlamalı (hop-by-hop)" şifreleme yapar: mesajı GÖNDERENİN anahtarıyla çözer
- * (sunucu düz metni görüp loglar), sonra HER ALICI için ALICININ anahtarı + yeni rastgele IV ile
- * yeniden şifreleyip iletir. Böylece iki istemci hiçbir zaman birbirinin anahtarını bilmez.
+ * In SECURE mode, incoming traffic is decrypted with the sender's session key
+ * and re-encrypted per recipient with the recipient's own key and a fresh IV.
  */
 export class RelayEngine {
   private readonly sessionStore: SessionStore;
@@ -89,8 +76,11 @@ export class RelayEngine {
     this.roomStore = deps.roomStore;
   }
 
-  /** Metin mesajını alıcılara iletir; teslim edilen istemci kimliklerini döner. */
-  public async relayText(sender: Session, request: RelayTextRequest): Promise<string[]> {
+  /** Relays a text message to target recipients and returns delivered client IDs. */
+  public async relayText(
+    sender: Session,
+    request: RelayTextRequest,
+  ): Promise<string[]> {
     if (request.roomId) {
       return this.relayRoomText(sender, request.roomId, request);
     }
@@ -104,44 +94,35 @@ export class RelayEngine {
 
     const senderKey = this.requireSenderKey(sender);
     const recipients = this.resolveRecipients(sender, request.to);
-    const plain = this.readPlaintext(request, senderKey);
-    const plainText = request.mode === "INSECURE" ? request.payload : new TextDecoder().decode(plain);
+    const plain = await this.readPlaintext(request, senderKey);
 
-    const delivered: string[] = [];
-    for (const recipient of recipients) {
-      let outIv: string | null = null;
-      let outPayload = request.payload;
-      let cipherPreview: string | undefined;
-
-      if (request.mode === "SECURE") {
-        const iv = this.cipherEngine.generateIv(); // her alıcı ve her mesaj için yeni IV
-        const cipher = this.cipherEngine.encrypt(plain, recipient.aesKey as Uint8Array, iv);
-        outIv = encodeBase64(iv);
-        outPayload = encodeBase64(cipher);
-        cipherPreview = toHex(cipher.subarray(0, 16));
-      }
-
-      this.sender.sendPush(recipient.socket, "chat.message", {
-        messageId: request.messageId,
-        from: sender.clientId,
-        fromName: sender.name,
-        mode: request.mode,
-        iv: outIv,
-        payload: outPayload,
+    try {
+      const plainText =
+        request.mode === "INSECURE" ? request.payload : utf8Decoder.decode(plain);
+      return await this.deliverTextToRecipients({
+        sender,
+        recipients,
+        request,
+        plain,
+        plainText,
       });
-      this.logger.logRelayTraffic(sender.clientId, recipient.clientId, request.mode, plainText, cipherPreview);
-      delivered.push(recipient.clientId);
+    } finally {
+      plain.fill(0);
     }
-
-    plain.fill(0);
-    return delivered;
   }
 
-  /** Alıcının "mesajı aldım/okudum" bildirimini asıl göndericiye iletir (`message.ack` push). */
-  public async relayAck(sender: Session, targetClientId: string, refId: string): Promise<void> {
+  /** Forwards a read/delivery acknowledgement (`message.ack` push) to the original sender. */
+  public async relayAck(
+    sender: Session,
+    targetClientId: string,
+    refId: string,
+  ): Promise<void> {
     const target = this.sessionStore.get(targetClientId);
-    if (!target || target.clientId === sender.clientId || !isOpen(target)) {
-      throw new RelayError("TARGET_NOT_FOUND", `Hedef istemci bulunamadı: ${targetClientId}`);
+    if (!target || target.clientId === sender.clientId || !target.isOpen()) {
+      throw new RelayError(
+        "TARGET_NOT_FOUND",
+        `Hedef istemci bulunamadı: ${targetClientId}`,
+      );
     }
     this.sender.sendPush(target.socket, "message.ack", {
       messageId: refId,
@@ -149,12 +130,15 @@ export class RelayEngine {
     });
   }
 
-  /** Alıcıları önceden doğrular (örn. file.start sırasında); uygun alıcı yoksa RelayError fırlatır. */
-  public findRecipients(sender: Session, to: string | null | undefined): Session[] {
+  /** Pre-validates recipients (e.g., during `file.start`); throws `RelayError` if none eligible. */
+  public findRecipients(
+    sender: Session,
+    to: string | null | undefined,
+  ): Session[] {
     return this.resolveRecipients(sender, to);
   }
 
-  /** Oda içinde dosya yükleme başlatma izni ve mod politikasını doğrular. */
+  /** Validates room membership, ban state, and room mode policy for file transfers. */
   public assertRoomTransferAllowed(
     sender: Session,
     roomId: string,
@@ -164,7 +148,7 @@ export class RelayEngine {
     this.assertRoomModePolicy(sender, room, mode);
   }
 
-  /** İndirme isteyen kullanıcının oda dosyasına erişim yetkisi olup olmadığını döner. */
+  /** Returns whether the client is permitted to download a room-scoped file transfer. */
   public canAccessRoomTransfer(clientId: string, roomId: string): boolean {
     const room = this.roomStore?.getRoom(roomId);
     if (!room) {
@@ -173,13 +157,16 @@ export class RelayEngine {
     return !room.bannedClientIds.has(clientId) && room.memberIds.has(clientId);
   }
 
-  /** Dosya doğrulanıp kaydedilince alıcılara `file.available` push'u yollar; bildirilen kimlikleri döner. */
-  public async notifyFileReady(sender: Session, meta: FileTransferMeta): Promise<string[]> {
+  /** Broadcasts `file.available` to eligible recipients once a file is verified and stored. */
+  public async notifyFileReady(
+    sender: Session,
+    meta: FileTransferMeta,
+  ): Promise<string[]> {
     if (meta.roomId) {
       const room = this.requireRoomMembership(sender.clientId, meta.roomId);
       const recipients = this.resolveRoomRecipients(sender.clientId, room, false);
       const timestamp = meta.timestamp ?? Date.now();
-      this.roomStore?.appendTransfer(meta.roomId, {
+      const transferRecord = {
         transferId: meta.transferId,
         roomId: meta.roomId,
         from: sender.clientId,
@@ -195,25 +182,10 @@ export class RelayEngine {
           ? { aesEngine: meta.aesEngine }
           : {}),
         timestamp,
-      });
+      };
+      this.roomStore?.appendTransfer(meta.roomId, transferRecord);
       for (const recipient of recipients) {
-        this.sender.sendPush(recipient.socket, "file.available", {
-          transferId: meta.transferId,
-          roomId: meta.roomId,
-          from: sender.clientId,
-          fromName: sender.name,
-          fileName: meta.fileName,
-          mimeType: meta.mimeType,
-          ...(meta.description ? { description: meta.description } : {}),
-          sizeBytes: meta.sizeBytes,
-          totalChunks: meta.totalChunks,
-          sha256: meta.sha256,
-          mode: meta.mode,
-          ...(meta.mode === "SECURE" && meta.aesEngine
-            ? { aesEngine: meta.aesEngine }
-            : {}),
-          timestamp,
-        });
+        this.sender.sendPush(recipient.socket, "file.available", transferRecord);
       }
       return recipients.map((r) => r.clientId);
     }
@@ -234,61 +206,60 @@ export class RelayEngine {
   }
 
   /**
-   * Kayıtlı dosyayı 64 KiB dilimlerle alıcıya akıtır: file.start, file.chunk (0..N-1), file.end push'ları.
-   * SECURE modda her dilim ALICININ anahtarı ve yeni bir IV ile şifrelenir (sunucudaki dosya düz durur).
+   * Streams a stored file to the recipient as `file.start`, `file.chunk` (0..N-1), and `file.end` pushes.
+   * In SECURE mode each chunk is encrypted with the recipient's key and a fresh IV.
    */
   public async streamFileToClient(
     target: Session,
     meta: FileTransferMeta,
     chunks: AsyncIterable<Uint8Array>,
   ): Promise<void> {
-    if (!isOpen(target)) {
-      throw new RelayError("TARGET_NOT_FOUND", `Hedef istemci bağlı değil: ${target.clientId}`);
+    if (!target.isOpen()) {
+      throw new RelayError(
+        "TARGET_NOT_FOUND",
+        `Hedef istemci bağlı değil: ${target.clientId}`,
+      );
     }
 
     const isRoomTransfer = Boolean(meta.roomId);
     if (!isRoomTransfer && target.mode !== meta.mode) {
-      throw new RelayError("MODE_MISMATCH", "İstemci modu dosyanın modu ile uyuşmuyor.");
+      throw new RelayError(
+        "MODE_MISMATCH",
+        "İstemci modu dosyanın modu ile uyuşmuyor.",
+      );
     }
-    const key =
-      meta.mode === "INSECURE" ? null : this.requireAesKey(target);
+    const key = meta.mode === "INSECURE" ? null : this.requireAesKey(target);
 
-    if (isRoomTransfer) {
-      this.sender.sendPush(target.socket, "file.start", {
-        transferId: meta.transferId,
-        roomId: meta.roomId,
-        to: target.clientId,
-        ...(meta.senderId ? { from: meta.senderId } : {}),
-        ...(meta.senderName ? { fromName: meta.senderName } : {}),
-        fileName: meta.fileName,
-        mimeType: meta.mimeType,
-        ...(meta.description ? { description: meta.description } : {}),
-        sizeBytes: meta.sizeBytes,
-        totalChunks: meta.totalChunks,
-        sha256: meta.sha256,
-        mode: meta.mode,
-        ...(meta.mode === "SECURE" && meta.aesEngine
-          ? { aesEngine: meta.aesEngine }
-          : {}),
-      });
-    } else {
-      this.sender.sendPush(target.socket, "file.start", {
-        transferId: meta.transferId,
-        to: target.clientId,
-        fileName: meta.fileName,
-        mimeType: meta.mimeType,
-        sizeBytes: meta.sizeBytes,
-        totalChunks: meta.totalChunks,
-        sha256: meta.sha256,
-        mode: meta.mode,
-      });
-    }
+    this.sender.sendPush(target.socket, "file.start", {
+      transferId: meta.transferId,
+      to: target.clientId,
+      fileName: meta.fileName,
+      mimeType: meta.mimeType,
+      sizeBytes: meta.sizeBytes,
+      totalChunks: meta.totalChunks,
+      sha256: meta.sha256,
+      mode: meta.mode,
+      ...(isRoomTransfer
+        ? {
+            roomId: meta.roomId,
+            ...(meta.senderId ? { from: meta.senderId } : {}),
+            ...(meta.senderName ? { fromName: meta.senderName } : {}),
+            ...(meta.description ? { description: meta.description } : {}),
+            ...(meta.mode === "SECURE" && meta.aesEngine
+              ? { aesEngine: meta.aesEngine }
+              : {}),
+          }
+        : {}),
+    });
 
     let index = 0;
     let cipherPreview: string | undefined;
     for await (const plain of chunks) {
-      if (!isOpen(target)) {
-        throw new RelayError("TARGET_NOT_FOUND", `Hedef istemci akış sırasında ayrıldı: ${target.clientId}`);
+      if (!target.isOpen()) {
+        throw new RelayError(
+          "TARGET_NOT_FOUND",
+          `Hedef istemci akış sırasında ayrıldı: ${target.clientId}`,
+        );
       }
       let iv: string | null = null;
       let payload: string;
@@ -296,34 +267,25 @@ export class RelayEngine {
         payload = encodeBase64(plain);
       } else {
         const ivBytes = this.cipherEngine.generateIv();
-        const cipher = this.cipherEngine.encrypt(plain, key, ivBytes);
+        const cipher = await this.cipherEngine.encrypt(plain, key, ivBytes);
         iv = encodeBase64(ivBytes);
         payload = encodeBase64(cipher);
-        cipherPreview ??= toHex(cipher.subarray(0, 16));
+        cipherPreview ??= toHex(cipher.subarray(0, AES_IV_LENGTH_BYTES));
       }
-      this.sender.sendPush(
-        target.socket,
-        "file.chunk",
-        isRoomTransfer
-          ? {
-              transferId: meta.transferId,
-              roomId: meta.roomId,
-              chunkIndex: index,
-              iv,
-              payload,
-            }
-          : {
-              transferId: meta.transferId,
-              chunkIndex: index,
-              iv,
-              payload,
-            },
-      );
+      this.sender.sendPush(target.socket, "file.chunk", {
+        transferId: meta.transferId,
+        ...(isRoomTransfer ? { roomId: meta.roomId } : {}),
+        chunkIndex: index,
+        iv,
+        payload,
+      });
       index += 1;
     }
 
     if (index !== meta.totalChunks) {
-      throw new Error(`Dosya ${index} dilim üretti, beklenen ${meta.totalChunks}.`);
+      throw new Error(
+        `Dosya ${index} dilim üretti, beklenen ${meta.totalChunks}.`,
+      );
     }
     this.sender.sendPush(
       target.socket,
@@ -360,47 +322,15 @@ export class RelayEngine {
       room,
       request.mode === "SECURE",
     );
-    const plain = this.readPlaintext(request, senderKey);
-    const plainText =
-      request.mode === "INSECURE"
-        ? request.payload
-        : new TextDecoder().decode(plain);
-    const timestamp = Date.now();
+    const plain = await this.readPlaintext(request, senderKey);
 
-    this.roomStore?.appendMessage(roomId, {
-      id: request.messageId,
-      roomId,
-      from: sender.clientId,
-      fromName: sender.name,
-      mode: request.mode,
-      ...(request.mode === "SECURE" && request.aesEngine
-        ? { aesEngine: request.aesEngine }
-        : {}),
-      text: plainText,
-      timestamp,
-      status: "sent",
-    });
+    try {
+      const plainText =
+        request.mode === "INSECURE" ? request.payload : utf8Decoder.decode(plain);
+      const timestamp = Date.now();
 
-    const delivered: string[] = [];
-    for (const recipient of recipients) {
-      let outIv: string | null = null;
-      let outPayload = request.payload;
-      let cipherPreview: string | undefined;
-
-      if (request.mode === "SECURE") {
-        const iv = this.cipherEngine.generateIv();
-        const cipher = this.cipherEngine.encrypt(
-          plain,
-          recipient.aesKey as Uint8Array,
-          iv,
-        );
-        outIv = encodeBase64(iv);
-        outPayload = encodeBase64(cipher);
-        cipherPreview = toHex(cipher.subarray(0, 16));
-      }
-
-      this.sender.sendPush(recipient.socket, "chat.message", {
-        messageId: request.messageId,
+      this.roomStore?.appendMessage(roomId, {
+        id: request.messageId,
         roomId,
         from: sender.clientId,
         fromName: sender.name,
@@ -408,9 +338,67 @@ export class RelayEngine {
         ...(request.mode === "SECURE" && request.aesEngine
           ? { aesEngine: request.aesEngine }
           : {}),
+        text: plainText,
+        timestamp,
+        status: "sent",
+      });
+
+      return await this.deliverTextToRecipients({
+        sender,
+        recipients,
+        request,
+        plain,
+        plainText,
+        roomId,
+        timestamp,
+      });
+    } finally {
+      plain.fill(0);
+    }
+  }
+
+  private async deliverTextToRecipients(params: {
+    sender: Session;
+    recipients: Session[];
+    request: RelayTextRequest;
+    plain: Uint8Array;
+    plainText: string;
+    roomId?: string;
+    timestamp?: number;
+  }): Promise<string[]> {
+    const { sender, recipients, request, plain, plainText, roomId, timestamp } =
+      params;
+    const delivered: string[] = [];
+
+    for (const recipient of recipients) {
+      let outIv: string | null = null;
+      let outPayload = request.payload;
+      let cipherPreview: string | undefined;
+
+      if (request.mode === "SECURE") {
+        const iv = this.cipherEngine.generateIv();
+        const cipher = await this.cipherEngine.encrypt(
+          plain,
+          recipient.aesKey as Uint8Array,
+          iv,
+        );
+        outIv = encodeBase64(iv);
+        outPayload = encodeBase64(cipher);
+        cipherPreview = toHex(cipher.subarray(0, AES_IV_LENGTH_BYTES));
+      }
+
+      this.sender.sendPush(recipient.socket, "chat.message", {
+        messageId: request.messageId,
+        ...(roomId ? { roomId } : {}),
+        from: sender.clientId,
+        fromName: sender.name,
+        mode: request.mode,
+        ...(roomId && request.mode === "SECURE" && request.aesEngine
+          ? { aesEngine: request.aesEngine }
+          : {}),
         iv: outIv,
         payload: outPayload,
-        timestamp,
+        ...(timestamp !== undefined ? { timestamp } : {}),
       });
       this.logger.logRelayTraffic(
         sender.clientId,
@@ -422,7 +410,6 @@ export class RelayEngine {
       delivered.push(recipient.clientId);
     }
 
-    plain.fill(0);
     return delivered;
   }
 
@@ -467,13 +454,10 @@ export class RelayEngine {
         continue;
       }
       const session = this.sessionStore.get(memberId);
-      if (!session || !isOpen(session)) {
+      if (!session || !session.isOpen()) {
         continue;
       }
-      if (
-        requireSecureKey &&
-        (session.aesKey === null || session.aesKey.byteLength !== 16)
-      ) {
+      if (requireSecureKey && !session.hasValidKey()) {
         continue;
       }
       recipients.push(session);
@@ -489,7 +473,7 @@ export class RelayEngine {
   }
 
   private requireAesKey(session: Session): Uint8Array {
-    if (session.aesKey === null || session.aesKey.byteLength !== 16) {
+    if (!session.hasValidKey() || session.aesKey === null) {
       throw new RelayError(
         "HANDSHAKE_REQUIRED",
         "SECURE modda önce anahtar değişimi tamamlanmalıdır.",
@@ -498,50 +482,84 @@ export class RelayEngine {
     return session.aesKey;
   }
 
-  /** Düz metni (bayt) döner: INSECURE'de payload'ın UTF-8'i, SECURE'de gönderenin anahtarıyla çözülmüşü. */
-  private readPlaintext(request: RelayTextRequest, senderKey: Uint8Array | null): Uint8Array {
+  /** Returns plaintext bytes: UTF-8 payload in INSECURE mode, decrypted bytes in SECURE mode. */
+  private async readPlaintext(
+    request: RelayTextRequest,
+    senderKey: Uint8Array | null,
+  ): Promise<Uint8Array> {
     if (senderKey === null) {
       if (request.iv !== null) {
-        throw new RelayError("INVALID_PAYLOAD", "INSECURE modda iv null olmalıdır.");
+        throw new RelayError(
+          "INVALID_PAYLOAD",
+          "INSECURE modda iv null olmalıdır.",
+        );
       }
-      return new TextEncoder().encode(request.payload);
+      return utf8Encoder.encode(request.payload);
     }
 
     const iv = request.iv === null ? null : decodeBase64(request.iv);
     const cipher = decodeBase64(request.payload);
-    if (iv === null || iv.length !== IV_BYTES || cipher === null || cipher.length === 0) {
-      throw new RelayError("INVALID_PAYLOAD", "iv (16 bayt) ve payload geçerli Base64 olmalıdır.");
+    if (
+      iv === null ||
+      iv.length !== AES_IV_LENGTH_BYTES ||
+      cipher === null ||
+      cipher.length === 0
+    ) {
+      throw new RelayError(
+        "INVALID_PAYLOAD",
+        "iv (16 bayt) ve payload geçerli Base64 olmalıdır.",
+      );
     }
     try {
-      return this.cipherEngine.decrypt(cipher, senderKey, iv);
+      return await this.cipherEngine.decrypt(cipher, senderKey, iv);
     } catch (error) {
       if (error instanceof AesDecryptError) {
-        throw new RelayError("DECRYPT_FAILED", "Mesaj gönderenin anahtarıyla çözülemedi.");
+        throw new RelayError(
+          "DECRYPT_FAILED",
+          "Mesaj gönderenin anahtarıyla çözülemedi.",
+        );
       }
       throw error;
     }
   }
 
-  /** Alıcıları belirler; yalnızca aynı modda ve hazır (anahtarı kurulmuş) açık bağlantılar uygundur. */
-  private resolveRecipients(sender: Session, to: string | null | undefined): Session[] {
+  /** Resolves eligible open recipients matching the sender's mode and readiness. */
+  private resolveRecipients(
+    sender: Session,
+    to: string | null | undefined,
+  ): Session[] {
     if (to !== undefined && to !== null && to !== "") {
       const target = this.sessionStore.get(to);
-      if (!target || target.clientId === sender.clientId || !isOpen(target)) {
-        throw new RelayError("TARGET_NOT_FOUND", `Hedef istemci bulunamadı: ${to}`);
+      if (!target || target.clientId === sender.clientId || !target.isOpen()) {
+        throw new RelayError(
+          "TARGET_NOT_FOUND",
+          `Hedef istemci bulunamadı: ${to}`,
+        );
       }
       if (target.mode !== sender.mode || !target.isReady()) {
-        throw new RelayError("MODE_MISMATCH", "Hedef istemci aynı güvenlik modunda ve hazır değil.");
+        throw new RelayError(
+          "MODE_MISMATCH",
+          "Hedef istemci aynı güvenlik modunda ve hazır değil.",
+        );
       }
       return [target];
     }
 
-    const others = this.sessionStore.getOtherClients(sender.clientId).filter(isOpen);
+    const others = this.sessionStore
+      .getOtherClients(sender.clientId)
+      .filter((s) => s.isOpen());
     if (others.length === 0) {
-      throw new RelayError("TARGET_NOT_FOUND", "Mesajın iletileceği başka bir istemci bağlı değil.");
+      throw new RelayError(
+        "TARGET_NOT_FOUND",
+        "Mesajın iletileceği başka bir istemci bağlı değil.",
+      );
     }
     const eligible = others.filter((s) => s.mode === sender.mode && s.isReady());
     if (eligible.length === 0) {
-      throw new RelayError("MODE_MISMATCH", "Diğer istemciler aynı güvenlik modunda değil.");
+      throw new RelayError(
+        "MODE_MISMATCH",
+        "Diğer istemciler aynı güvenlik modunda değil.",
+      );
     }
     return eligible;
   }
