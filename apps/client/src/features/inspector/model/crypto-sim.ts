@@ -1,4 +1,3 @@
-import type { KeyExchangeMethod } from "@kripto/protocol";
 import {
 	bytesToBase64,
 	bytesToHex,
@@ -45,26 +44,6 @@ export function computePkcs7Padding(plaintextBytes: number): {
 		ciphertextBytes,
 		blockCount: ciphertextBytes / 16,
 	};
-}
-
-export function deriveMockSessionKeyHex(
-	clientId: string,
-	method: KeyExchangeMethod,
-): string {
-	const keyBytes = deriveDeterministicBytes(
-		`hkdf-sha256:${clientId}:secure-chat-v1:${method}`,
-		16,
-	);
-	return bytesToHex(keyBytes);
-}
-
-export function formatHexGroups(hex: string, groupSize = 4): string {
-	const upper = hex.toUpperCase();
-	const groups: string[] = [];
-	for (let i = 0; i < upper.length; i += groupSize) {
-		groups.push(upper.slice(i, i + groupSize));
-	}
-	return groups.join(" ");
 }
 
 export function simulateCiphertextTamper(

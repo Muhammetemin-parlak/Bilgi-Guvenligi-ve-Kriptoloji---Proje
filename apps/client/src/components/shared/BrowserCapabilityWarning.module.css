@@ -1,0 +1,133 @@
+.root {
+	--warning-border: color-mix(in oklab, var(--warning) 26%, var(--border));
+	--warning-surface: color-mix(
+		in oklab,
+		var(--warning) 8%,
+		var(--surface-muted)
+	);
+	display: flex;
+	width: 100%;
+	min-width: 0;
+	flex-direction: column;
+	padding: var(--space-5);
+	border: 1px solid var(--warning-border);
+	border-radius: var(--radius-panel);
+	background: var(--surface);
+	color: var(--foreground);
+	font-family: var(--font-body);
+}
+
+@media (min-width: 640px) {
+	.root {
+		padding: var(--space-6);
+	}
+}
+
+.header {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--space-3);
+}
+
+.icon {
+	display: grid;
+	width: var(--space-10);
+	height: var(--space-10);
+	flex: none;
+	place-items: center;
+	border: 1px solid color-mix(in oklab, var(--warning) 28%, var(--border));
+	border-radius: var(--radius-control);
+	background: color-mix(in oklab, var(--warning) 12%, var(--surface-muted));
+	color: color-mix(in oklab, var(--warning) 76%, var(--foreground));
+}
+
+.icon > svg {
+	display: block;
+}
+
+.heading {
+	min-width: 0;
+}
+
+.title {
+	margin: 0;
+	font-family: var(--font-body);
+	font-size: var(--text-xl);
+	font-weight: 500;
+	line-height: 1.3;
+	letter-spacing: var(--tracking-body);
+	text-wrap: balance;
+}
+
+@media (min-width: 640px) {
+	.title {
+		font-size: var(--text-2xl);
+	}
+}
+
+.description {
+	margin: var(--space-2) 0 0;
+	color: var(--text-secondary);
+	font-size: var(--text-sm);
+	line-height: var(--leading-body);
+}
+
+.instructions {
+	display: grid;
+	gap: var(--space-3);
+	margin-top: var(--space-5);
+	padding: var(--space-4);
+	border: 1px solid var(--warning-border);
+	border-radius: var(--radius-control);
+	background: var(--warning-surface);
+}
+
+.originRow {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.code {
+	min-width: 0;
+	flex: 1;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius-control) - 4px);
+	background: var(--surface);
+	color: var(--foreground);
+	font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+	font-size: var(--text-xs);
+	line-height: var(--leading-body);
+	overflow-wrap: anywhere;
+}
+
+.help {
+	margin: 0;
+	color: var(--text-secondary);
+	font-size: var(--text-xs);
+	line-height: var(--leading-body);
+}
+
+.help strong {
+	color: var(--foreground);
+	font-weight: 600;
+}
+
+.inlineCode {
+	padding: 1px var(--space-2);
+	border: 1px solid var(--border-subtle);
+	border-radius: 6px;
+	background: var(--surface);
+	color: var(--foreground);
+	font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+	font-size: inherit;
+	overflow-wrap: anywhere;
+}
+
+.actions {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: var(--space-5);
+}

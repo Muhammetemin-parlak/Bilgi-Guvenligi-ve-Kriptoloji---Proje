@@ -1,12 +1,25 @@
 import type {
 	AesEngine,
 	KeyExchangeMethod,
+	RoomBannerPreset,
+	RoomJoinCode,
+	RoomMember,
+	RoomPreviewResult,
+	RoomPreviewSummary,
+	RoomSummary,
+	RoomVisibility,
 	SecurityMode,
 } from "@kripto/protocol";
 
-export type RoomVisibility = "public" | "private";
-
-export type RoomBannerPreset = "indigo" | "emerald" | "amber" | "rose" | "sky";
+export type {
+	RoomBannerPreset,
+	RoomJoinCode,
+	RoomMember,
+	RoomPreviewResult,
+	RoomPreviewSummary,
+	RoomSummary,
+	RoomVisibility,
+};
 
 export type SessionStatus =
 	| "disconnected"
@@ -15,18 +28,17 @@ export type SessionStatus =
 	| "connected"
 	| "error";
 
-export interface RoomJoinCode {
-	id: string;
-	code: string;
-	createdAt: number;
-	expiresAt: number | null;
-}
-
 export interface TerminatedRoomRecord {
 	roomId: string;
 	roomName: string;
 	reason: string;
 	terminatedAt: number;
+}
+
+export interface KickedRoomRecord {
+	roomId: string;
+	roomName: string;
+	kickedAt: number;
 }
 
 export interface UpdateRoomInput {
@@ -37,32 +49,6 @@ export interface UpdateRoomInput {
 	banner?: RoomBannerPreset;
 	bannerImageUrl?: string | null;
 	ttlMs?: number | null;
-}
-
-export interface RoomSummary {
-	id: string;
-	name: string;
-	description?: string;
-	banner?: RoomBannerPreset;
-	bannerImageUrl?: string;
-	visibility: RoomVisibility;
-	mode: SecurityMode;
-	ttlMs?: number | null;
-	ownerId: string;
-	bannedClientIds: string[];
-	memberCount: number;
-	joinCode?: string;
-	joinCodes?: RoomJoinCode[];
-	createdAt: number;
-}
-
-export interface RoomMember {
-	clientId: string;
-	name: string;
-	avatarUrl?: string;
-	secure: boolean;
-	method: KeyExchangeMethod | null;
-	online: boolean;
 }
 
 export type SystemMessageTone = "info" | "success" | "warning" | "danger";
@@ -114,6 +100,7 @@ export interface HandshakeMetrics {
 }
 
 export interface CreateRoomInput {
+	id?: string;
 	name: string;
 	description?: string;
 	visibility: RoomVisibility;
@@ -129,6 +116,7 @@ export interface JoinRoomInput {
 }
 
 export interface SendMessageInput {
+	messageId?: string;
 	roomId: string;
 	text: string;
 	mode: SecurityMode;
@@ -136,8 +124,10 @@ export interface SendMessageInput {
 }
 
 export interface SendFileInput {
+	transferId?: string;
 	roomId: string;
 	file: File;
+	description?: string;
 	mode: SecurityMode;
 	aesEngine: AesEngine;
 }

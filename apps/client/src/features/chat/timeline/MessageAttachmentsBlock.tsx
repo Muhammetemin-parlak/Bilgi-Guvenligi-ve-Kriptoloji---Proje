@@ -6,18 +6,25 @@ import {
 	InFlightUploadCard,
 } from "@/features/files";
 import { isSelfClientId } from "@/features/session";
-import { isImageFile } from "@/lib/file-classification";
+import { isPreviewableImageFile } from "@/lib/file-classification";
 import { cn } from "@/lib/utils";
 import type { FileTransferItem } from "@/types/domain";
 import { ImageCollage } from "../media/ImageCollage";
+import { isAutoDownloadableImage } from "../store/chat-store";
 
 export function isInlineCollageImage(transfer: FileTransferItem): boolean {
-	if (!isImageFile(transfer.fileName, transfer.mimeType)) {
+	if (!isPreviewableImageFile(transfer.fileName, transfer.mimeType)) {
 		return false;
 	}
-	return (
+	if (
 		transfer.status === "completed" &&
-		Boolean(getTransferPreviewUrl(transfer.transferId))
+		getTransferPreviewUrl(transfer.transferId)
+	) {
+		return true;
+	}
+	return (
+		isAutoDownloadableImage(transfer) &&
+		(transfer.status === "pending" || transfer.status === "transferring")
 	);
 }
 

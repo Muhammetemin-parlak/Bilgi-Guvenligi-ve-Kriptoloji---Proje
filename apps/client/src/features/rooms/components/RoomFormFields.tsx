@@ -17,10 +17,37 @@ export interface RoomFormValues {
 	isPrivate: boolean;
 }
 
+export interface RoomNameInputProps {
+	value: string;
+	error?: string;
+	disabled?: boolean;
+	onBlur: () => void;
+	onChange: (value: string) => void;
+}
+
+export function RoomNameInput({
+	value,
+	error,
+	disabled = false,
+	onBlur,
+	onChange,
+}: RoomNameInputProps) {
+	return (
+		<Input
+			label="Oda Adı"
+			placeholder="Örn. Kripto Analiz Odası"
+			value={value}
+			disabled={disabled}
+			onBlur={onBlur}
+			onChange={(event) => onChange(event.target.value)}
+			error={error}
+		/>
+	);
+}
+
 export interface RoomFormFieldsProps {
 	values: RoomFormValues;
-	nameError?: string;
-	onNameBlur?: () => void;
+	disabled?: boolean;
 	onChange: <K extends keyof RoomFormValues>(
 		field: K,
 		value: RoomFormValues[K],
@@ -29,28 +56,19 @@ export interface RoomFormFieldsProps {
 
 export function RoomFormFields({
 	values,
-	nameError,
-	onNameBlur,
+	disabled = false,
 	onChange,
 }: RoomFormFieldsProps) {
 	const hasCustomBannerImage = Boolean(values.bannerImageUrl);
 
 	return (
 		<>
-			<Input
-				label="Oda Adı"
-				placeholder="Örn. Kripto Analiz Odası"
-				value={values.name}
-				onBlur={onNameBlur}
-				onChange={(event) => onChange("name", event.target.value)}
-				error={nameError}
-			/>
-
 			<Textarea
 				label="Oda Açıklaması"
 				placeholder="İsteğe bağlı kısa bir açıklama"
 				rows={2}
 				maxLength={160}
+				disabled={disabled}
 				value={values.description}
 				onChange={(event) => onChange("description", event.target.value)}
 			/>
@@ -80,6 +98,7 @@ export function RoomFormFields({
 
 			<RoomBannerUpload
 				value={values.bannerImageUrl}
+				disabled={disabled}
 				onChange={(url) => onChange("bannerImageUrl", url)}
 			/>
 

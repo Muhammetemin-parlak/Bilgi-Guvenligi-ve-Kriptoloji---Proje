@@ -1,21 +1,17 @@
-import type {
-	Envelope,
-	ErrorCode,
-	PushEnvelope,
-	ReqEnvelope,
-	ResEnvelope,
+import {
+	type Envelope,
+	type ErrorCode,
+	envelopeSchema,
+	MAX_FRAME_BYTES,
+	PROTOCOL_VERSION,
+	type PushEnvelope,
+	type ReqEnvelope,
+	type ResEnvelope,
 } from "@kripto/protocol";
-import { utf8ByteLength } from "../lib/encoding.ts";
-import { createAbortError, isRecord } from "./parsers.ts";
+import { utf8ByteLength, utf8Decoder } from "../lib/encoding.ts";
+import { createAbortError } from "./parsers.ts";
 
-/**
- * Browser-safe subset of the Envelope v1 constants.
- *
- * The protocol package re-exports Buffer-based helpers, so this module inlines
- * the numeric constants instead of importing runtime values from it.
- */
-export const PROTOCOL_VERSION = 1;
-export const MAX_FRAME_BYTES = 1_048_576;
+export { MAX_FRAME_BYTES, PROTOCOL_VERSION };
 export const MAX_IN_FLIGHT = 64;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -23,6 +19,7 @@ export type RpcSocketStatus = "idle" | "connecting" | "open" | "closed";
 
 export interface WireFrameEvent {
 	id: string;
+	seq?: number;
 	direction: "outbound" | "inbound";
 	rawJson: string;
 	byteLength: number;
@@ -97,39 +94,9 @@ function readCloseCode(event: unknown): number | undefined {
 	return undefined;
 }
 
-function isEnvelope(value: unknown): value is Envelope {
-	if (!isRecord(value) || value.v !== PROTOCOL_VERSION) {
-		return false;
-	}
-	if (value.kind === "req") {
-		return (
-			typeof value.id === "string" &&
-			typeof value.type === "string" &&
-			typeof value.ts === "number" &&
-			"data" in value
-		);
-	}
-	if (value.kind === "res") {
-		if (typeof value.re !== "string" || typeof value.ok !== "boolean") {
-			return false;
-		}
-		if (value.ok) {
-			return "data" in value;
-		}
-		return (
-			isRecord(value.error) &&
-			typeof value.error.code === "string" &&
-			typeof value.error.message === "string"
-		);
-	}
-	if (value.kind === "push") {
-		return (
-			typeof value.type === "string" &&
-			typeof value.ts === "number" &&
-			"data" in value
-		);
-	}
-	return false;
+function parseEnvelope(value: unknown): Envelope | null {
+	const result = envelopeSchema.safeParse(value);
+	return result.success ? result.data : null;
 }
 
 function getEnvelopeId(envelope: Envelope): string {
@@ -151,6 +118,7 @@ export class RpcSocket {
 	private socket: WebSocketLike | null = null;
 	private statusValue: RpcSocketStatus = "idle";
 	private nextRequestId = 1;
+	private wireFrameSeq = 0;
 	private readonly pending = new Map<string, PendingRequest>();
 	private readonly pushHandlers = new Map<string, Set<PushHandler>>();
 	private readonly wireFrameHandlers = new Set<WireFrameHandler>();
@@ -391,6 +359,7 @@ export class RpcSocket {
 
 			this.emitWireFrame({
 				id,
+				seq: ++this.wireFrameSeq,
 				direction: "outbound",
 				rawJson,
 				byteLength,
@@ -448,12 +417,12 @@ export class RpcSocket {
 		}
 
 		if (data instanceof ArrayBuffer) {
-			this.processIncomingText(new TextDecoder().decode(data));
+			this.processIncomingText(utf8Decoder.decode(data));
 			return;
 		}
 
 		if (data instanceof Uint8Array) {
-			this.processIncomingText(new TextDecoder().decode(data));
+			this.processIncomingText(utf8Decoder.decode(data));
 			return;
 		}
 
@@ -487,26 +456,28 @@ export class RpcSocket {
 			return;
 		}
 
-		if (!isEnvelope(parsed)) {
+		const envelope = parseEnvelope(parsed);
+		if (!envelope) {
 			return;
 		}
 
 		this.emitWireFrame({
-			id: getEnvelopeId(parsed),
+			id: getEnvelopeId(envelope),
+			seq: ++this.wireFrameSeq,
 			direction: "inbound",
 			rawJson,
 			byteLength,
 			timestamp: Date.now(),
-			envelope: parsed,
+			envelope,
 		});
 
-		if (parsed.kind === "res") {
-			this.handleResponse(parsed);
+		if (envelope.kind === "res") {
+			this.handleResponse(envelope);
 			return;
 		}
 
-		if (parsed.kind === "push") {
-			this.dispatchPush(parsed);
+		if (envelope.kind === "push") {
+			this.dispatchPush(envelope);
 		}
 	}
 

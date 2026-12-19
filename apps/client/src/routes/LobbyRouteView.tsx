@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import {
 	ChevronDown,
@@ -7,7 +8,8 @@ import {
 	ShieldCheck,
 	UserRound,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { leaveAllRoomsCascade } from "@/app/room-lifecycle";
 import {
 	setCreateRoomOpen,
 	setJoinByCodeOpen,
@@ -16,7 +18,9 @@ import {
 	setSecurityCenterOpen,
 	workspaceUiStore,
 } from "@/app/workspace-ui-store";
-import CursorGrid from "@/components/effects/CursorGrid";
+import { ActionMenuItem } from "@/components/ActionMenu";
+import { BackdropCursorGrid } from "@/components/shared/BackdropCursorGrid";
+import { KuytuWordmark } from "@/components/shared/KuytuWordmark";
 import {
 	Avatar,
 	Button,
@@ -27,7 +31,8 @@ import {
 	SearchField,
 } from "@/components/ui";
 import {
-	joinRoomById,
+	clearAllKickedRooms,
+	joinRoomByIdWithRelay,
 	RoomCard,
 	roomStore,
 	selectLobbyRooms,
@@ -37,6 +42,8 @@ import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { PAGE_CONTAINER } from "@/lib/layout";
 
 export function LobbyRouteView() {
+	const navigate = useNavigate();
+	const clientId = useSelector(sessionStore, (state) => state.clientId);
 	const displayName = useSelector(sessionStore, (state) => state.displayName);
 	const avatarUrl = useSelector(sessionStore, (state) => state.avatarUrl);
 	const method = useSelector(sessionStore, (state) => state.method);
@@ -48,11 +55,19 @@ export function LobbyRouteView() {
 	);
 	const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-	// Private rooms appear only after joining; joined rooms sort first so the lobby
-	// doubles as a "continue where you left off" surface.
+	// Enforce single-room rule: visiting the lobby leaves any connected room.
+	useEffect(() => {
+		if (roomStore.state.joinedRoomIds.length > 0) {
+			leaveAllRoomsCascade();
+		}
+		clearAllKickedRooms();
+	}, []);
+
+	// Private rooms appear only after joining or if created by this client;
+	// joined rooms sort first.
 	const visibleRooms = useMemo(
-		() => selectLobbyRooms(rooms, joinedRoomIds, searchQuery),
-		[rooms, joinedRoomIds, searchQuery],
+		() => selectLobbyRooms(rooms, joinedRoomIds, searchQuery, clientId),
+		[rooms, joinedRoomIds, searchQuery, clientId],
 	);
 
 	const hasQuery = searchQuery.trim().length > 0;
@@ -69,36 +84,21 @@ export function LobbyRouteView() {
 
 	return (
 		<div className="relative isolate flex min-h-0 flex-1 flex-col overflow-y-auto bg-background">
-			<div
-				aria-hidden="true"
-				className="pointer-events-none absolute inset-x-0 top-0 z-0 h-[min(38vh,360px)] min-h-[220px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_45%,transparent_100%)]"
-			>
-				<CursorGrid
-					className="h-full w-full"
-					cellSize={64}
-					color="#9584ff"
-					gridColor="#777783"
-					maxOpacity={0.22}
-					fillOpacity={0.015}
-					gridOpacity={0.04}
-					spotlight={0.1}
-					ambient={0}
-					edgeFade={0}
-					clickPulse={false}
-					intro
-				/>
-			</div>
+			<BackdropCursorGrid className="inset-x-0 inset-y-auto top-0 h-[min(38vh,360px)] min-h-[220px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_45%,transparent_100%)]" />
 
 			<div className={`${PAGE_CONTAINER} relative z-10 pb-10`}>
-				<header className="flex items-center justify-between gap-4 pt-6 sm:pt-8">
-					<div>
-						<h1 className="text-3xl font-semibold tracking-tight text-foreground">
-							Lobi
-						</h1>
-						<p className="mt-1 text-sm text-muted-foreground">
-							Aktif odalara katılın veya yeni bir oda oluşturun.
-						</p>
-					</div>
+				<nav
+					aria-label="Üst gezinme"
+					className="flex h-16 items-center justify-between gap-4"
+				>
+					<button
+						type="button"
+						onClick={() => void navigate({ to: "/" })}
+						aria-label="Kuytu ana sayfasına dön"
+						className="inline-flex cursor-pointer items-center py-2 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					>
+						<KuytuWordmark decorative className="block h-7 w-auto" />
+					</button>
 
 					<Popover open={profileMenuOpen} onOpenChange={setProfileMenuOpen}>
 						<PopoverTrigger asChild>
@@ -131,32 +131,45 @@ export function LobbyRouteView() {
 							className="w-52"
 							style={{ padding: "0.375rem" }}
 						>
-							<div className="space-y-0.5">
-								<button
-									type="button"
+							<div
+								role="menu"
+								aria-label="Profil ve güvenlik seçenekleri"
+								className="space-y-0.5"
+							>
+								<ActionMenuItem
 									onClick={openProfile}
-									className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-4"
-								>
-									<UserRound
-										className="h-4 w-4 shrink-0 text-muted-foreground"
-										aria-hidden="true"
-									/>
-									<span>Profili düzenle</span>
-								</button>
-								<button
-									type="button"
+									icon={
+										<UserRound
+											className="h-4 w-4 shrink-0 text-muted-foreground"
+											aria-hidden="true"
+										/>
+									}
+									label="Profili düzenle"
+									className="cursor-pointer"
+								/>
+								<ActionMenuItem
 									onClick={openSecurityCenter}
-									className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-surface-4"
-								>
-									<ShieldCheck
-										className="h-4 w-4 shrink-0 text-muted-foreground"
-										aria-hidden="true"
-									/>
-									<span>Güvenlik Merkezi</span>
-								</button>
+									icon={
+										<ShieldCheck
+											className="h-4 w-4 shrink-0 text-muted-foreground"
+											aria-hidden="true"
+										/>
+									}
+									label="Güvenlik Merkezi"
+									className="cursor-pointer"
+								/>
 							</div>
 						</PopoverContent>
 					</Popover>
+				</nav>
+
+				<header className="mt-4">
+					<h1 className="text-3xl font-semibold tracking-tight text-foreground">
+						Lobi
+					</h1>
+					<p className="mt-1 text-sm text-muted-foreground">
+						Aktif odalara katılın veya yeni bir oda oluşturun.
+					</p>
 				</header>
 
 				<div className="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -243,7 +256,7 @@ export function LobbyRouteView() {
 								key={room.id}
 								room={room}
 								isJoined={joinedRoomIds.includes(room.id)}
-								onJoin={joinRoomById}
+								onJoin={joinRoomByIdWithRelay}
 							/>
 						))}
 					</section>

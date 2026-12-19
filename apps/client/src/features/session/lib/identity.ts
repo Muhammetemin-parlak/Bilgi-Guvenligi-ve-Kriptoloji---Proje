@@ -60,6 +60,16 @@ export function isMemberRoomFounder(
 	return false;
 }
 
+export const MAX_DISPLAY_NAME_LENGTH = 80;
+
+/** Validates optional display name input against the relay profile length cap. */
+export function validateDisplayName(value: string): string | undefined {
+	if (value.trim().length > MAX_DISPLAY_NAME_LENGTH) {
+		return `Kullanıcı adı en fazla ${MAX_DISPLAY_NAME_LENGTH} karakter olabilir.`;
+	}
+	return undefined;
+}
+
 /**
  * Compatibility helper checking room founder ownership.
  * When `localClientId` is supplied, validates `candidateClientId` against that session.

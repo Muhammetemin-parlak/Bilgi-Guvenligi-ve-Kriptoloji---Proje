@@ -25,7 +25,6 @@ import { formatFileSize, formatTime } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import type { InspectorPacket } from "../model/packet-model";
 import { CbcBlocksView } from "./CbcBlocksView";
-import { TamperSimulatorCard } from "./TamperSimulatorCard";
 
 export interface InspectorFrameTabProps {
 	packet: InspectorPacket | null;
@@ -273,10 +272,6 @@ export function InspectorFrameTab({
 					</dl>
 				</section>
 			)}
-
-			{packet.kind === "message" && isSecure ? (
-				<TamperSimulatorCard packet={packet} />
-			) : null}
 
 			{isSecure && packet.cbcBlocks.length > 0 ? (
 				<CbcBlocksView blocks={packet.cbcBlocks} />

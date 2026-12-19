@@ -143,8 +143,8 @@ async function handshake(client: TestClient, clientId: string, method: KeyExchan
 }
 
 for (const method of ["ECDH", "KYBER-768"] as KeyExchangeMethod[]) {
-  describe(`Gerçek WebSocket: ${method}`, () => {
-    it("el sıkışma, şifreli mesaj ve şifreli dosya iki gerçek istemci arasında çalışır", async () => {
+  describe(`Real WebSocket: ${method}`, () => {
+    it("handshake, encrypted messaging, and encrypted file transfer work between two real clients", async () => {
       const id1 = `ali-${method}`;
       const id2 = `ayse-${method}`;
       const ali = await connect(id1, "Ali");
@@ -162,12 +162,12 @@ for (const method of ["ECDH", "KYBER-768"] as KeyExchangeMethod[]) {
         const iv = cipher.generateIv();
         const sent = await ali.request("message.send", {
           messageId: "m-1", to: id2, mode: "SECURE",
-          iv: encodeBase64(iv), payload: encodeBase64(cipher.encrypt(text("Gercek soket uzerinden merhaba"), aliKey, iv)),
+          iv: encodeBase64(iv), payload: encodeBase64(await cipher.encrypt(text("Gercek soket uzerinden merhaba"), aliKey, iv)),
         });
         assert.deepEqual(sent.data, { messageId: "m-1", deliveredTo: [id2] });
         const chat = await ayse.push("chat.message");
         assert.equal(
-          fromText(cipher.decrypt(decodeBase64(chat.data.payload)!, ayseKey, decodeBase64(chat.data.iv)!)),
+          fromText(await cipher.decrypt(decodeBase64(chat.data.payload)!, ayseKey, decodeBase64(chat.data.iv)!)),
           "Gercek soket uzerinden merhaba"
         );
 
@@ -184,7 +184,7 @@ for (const method of ["ECDH", "KYBER-768"] as KeyExchangeMethod[]) {
           const chunkIv = cipher.generateIv();
           const res = await ali.request("file.chunk", {
             transferId: `f-${method}`, chunkIndex: index, iv: encodeBase64(chunkIv),
-            payload: encodeBase64(cipher.encrypt(file.subarray(offset, offset + FILE_CHUNK_SIZE_BYTES), aliKey, chunkIv)),
+            payload: encodeBase64(await cipher.encrypt(file.subarray(offset, offset + FILE_CHUNK_SIZE_BYTES), aliKey, chunkIv)),
           });
           assert.equal(res.ok, true, JSON.stringify(res.error));
         }
@@ -193,8 +193,10 @@ for (const method of ["ECDH", "KYBER-768"] as KeyExchangeMethod[]) {
 
         assert.deepEqual((await ayse.request("file.download", { transferId: `f-${method}` })).data, { complete: true });
         await ayse.push("file.end");
-        const parts = ayse.pushes("file.chunk").map((p) =>
-          cipher.decrypt(decodeBase64(p.data.payload)!, ayseKey, decodeBase64(p.data.iv)!)
+        const parts = await Promise.all(
+          ayse.pushes("file.chunk").map((p) =>
+            cipher.decrypt(decodeBase64(p.data.payload)!, ayseKey, decodeBase64(p.data.iv)!)
+          )
         );
         assert.equal(sha256(Buffer.concat(parts)), sha256(file));
       } finally {
@@ -205,8 +207,8 @@ for (const method of ["ECDH", "KYBER-768"] as KeyExchangeMethod[]) {
   });
 }
 
-describe("Gerçek WebSocket: hata yolu", () => {
-  it("bilinmeyen komut UNKNOWN_TYPE, geçersiz veri INVALID_PAYLOAD döner", async () => {
+describe("Real WebSocket: error path", () => {
+  it("returns UNKNOWN_TYPE for unknown commands and INVALID_PAYLOAD for invalid data", async () => {
     const client = await connect("hata-1", "Hata");
     try {
       assert.equal((await client.request("yok.komut", {})).error?.code, "UNKNOWN_TYPE");

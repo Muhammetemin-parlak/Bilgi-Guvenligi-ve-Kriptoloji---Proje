@@ -450,11 +450,53 @@ export function deriveMimeTypeFromFilename(
 		: fallbackMime;
 }
 
+export const AUTO_DOWNLOAD_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
+
+const PREVIEWABLE_IMAGE_EXTENSIONS = new Set([
+	"png",
+	"jpg",
+	"jpeg",
+	"jfif",
+	"gif",
+	"webp",
+	"bmp",
+	"ico",
+	"avif",
+	"svg",
+]);
+
+const PREVIEWABLE_IMAGE_MIME_TYPES = new Set([
+	"image/png",
+	"image/jpeg",
+	"image/gif",
+	"image/webp",
+	"image/bmp",
+	"image/x-icon",
+	"image/vnd.microsoft.icon",
+	"image/avif",
+	"image/svg+xml",
+]);
+
 export function isImageFile(fileName: string, mimeType = ""): boolean {
 	return (
 		mimeType.toLowerCase().startsWith("image/") ||
 		IMAGE_EXTENSIONS.has(getFileExtension(fileName))
 	);
+}
+
+/**
+ * Checks whether an image file can be rendered natively via `<img>` in the browser,
+ * excluding non-web formats like PSD/RAW/HEIC that stay on manual download cards.
+ */
+export function isPreviewableImageFile(
+	fileName: string,
+	mimeType = "",
+): boolean {
+	const mime = mimeType.trim().toLowerCase();
+	if (PREVIEWABLE_IMAGE_MIME_TYPES.has(mime)) {
+		return true;
+	}
+	return PREVIEWABLE_IMAGE_EXTENSIONS.has(getFileExtension(fileName));
 }
 
 export function classifyFile(fileName: string, mimeType = ""): FileCategory {

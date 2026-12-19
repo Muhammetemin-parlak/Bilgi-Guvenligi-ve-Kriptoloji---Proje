@@ -10,7 +10,10 @@ import {
 } from "@/app/workspace-ui-store";
 import { Button, Dialog, DialogContent, Input } from "@/components/ui";
 import { useRoom } from "../hooks/useRoom";
-import { joinRoomByCode, joinRoomById } from "../store/room-store";
+import {
+	joinRoomByCodeWithRelay,
+	joinRoomByIdWithRelay,
+} from "../store/room-store";
 
 const joinCodeSchema = z
 	.string()
@@ -40,7 +43,10 @@ export function JoinRoomDialog() {
 			setSubmitError(null);
 
 			if (targetRoom) {
-				const result = joinRoomById(targetRoom.id, value.joinCode);
+				const result = await joinRoomByIdWithRelay(
+					targetRoom.id,
+					value.joinCode,
+				);
 				if (!result.ok) {
 					setSubmitError(result.error);
 					return;
@@ -53,7 +59,7 @@ export function JoinRoomDialog() {
 				return;
 			}
 
-			const result = joinRoomByCode(value.joinCode);
+			const result = await joinRoomByCodeWithRelay(value.joinCode);
 			if (!result.ok) {
 				setSubmitError(result.error);
 				return;
@@ -97,48 +103,62 @@ export function JoinRoomDialog() {
 					}}
 					className="space-y-5"
 				>
-					<form.Field
-						name="joinCode"
-						validators={{
-							onSubmit: ({ value }) => {
-								const result = joinCodeSchema.safeParse(value);
-								return result.success
-									? undefined
-									: result.error.issues[0]?.message;
-							},
-						}}
-					>
-						{(field) => {
-							const fieldError =
-								field.state.meta.errors.length > 0
-									? String(field.state.meta.errors[0])
-									: undefined;
-
-							return (
-								<Input
-									label="Katılım Kodu"
-									placeholder="Örn. 482910"
-									inputMode="numeric"
-									maxLength={6}
-									description="Oda kurucusunun paylaştığı 6 haneli kodu girin."
-									value={field.state.value}
-									onBlur={field.handleBlur}
-									onChange={(event) => {
-										setSubmitError(null);
-										field.handleChange(event.target.value);
+					<form.Subscribe selector={(state) => state.isSubmitting}>
+						{(isSubmitting) => (
+							<>
+								<form.Field
+									name="joinCode"
+									validators={{
+										onSubmit: ({ value }) => {
+											const result = joinCodeSchema.safeParse(value);
+											return result.success
+												? undefined
+												: result.error.issues[0]?.message;
+										},
 									}}
-									error={submitError ?? fieldError}
-								/>
-							);
-						}}
-					</form.Field>
+								>
+									{(field) => {
+										const fieldError =
+											field.state.meta.errors.length > 0
+												? String(field.state.meta.errors[0])
+												: undefined;
 
-					<div className="flex items-center justify-end gap-2.5 pt-2">
-						<Button type="button" variant="secondary" onClick={closeDialog}>
-							İptal
-						</Button>
-						<Button type="submit">Odaya Katıl</Button>
-					</div>
+										return (
+											<Input
+												label="Katılım Kodu"
+												placeholder="Örn. 482910"
+												inputMode="numeric"
+												maxLength={6}
+												description="Oda kurucusunun paylaştığı 6 haneli kodu girin."
+												disabled={isSubmitting}
+												value={field.state.value}
+												onBlur={field.handleBlur}
+												onChange={(event) => {
+													setSubmitError(null);
+													field.handleChange(event.target.value);
+												}}
+												error={submitError ?? fieldError}
+											/>
+										);
+									}}
+								</form.Field>
+
+								<div className="flex items-center justify-end gap-2.5 pt-2">
+									<Button
+										type="button"
+										variant="secondary"
+										disabled={isSubmitting}
+										onClick={closeDialog}
+									>
+										İptal
+									</Button>
+									<Button type="submit" loading={isSubmitting}>
+										Odaya Katıl
+									</Button>
+								</div>
+							</>
+						)}
+					</form.Subscribe>
 				</form>
 			</DialogContent>
 		</Dialog>

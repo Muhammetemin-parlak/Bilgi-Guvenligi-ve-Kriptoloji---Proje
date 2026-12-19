@@ -1,23 +1,38 @@
-import { Outlet } from "@tanstack/react-router";
+import { Outlet, useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { Radar } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { loadInspectorFeature } from "@/app/inspector-loader";
 import { setRightPanel, workspaceUiStore } from "@/app/workspace-ui-store";
 import { SidePanelHeader } from "@/components/SidePanelHeader";
+import { BrowserCapabilityWarning } from "@/components/shared/BrowserCapabilityWarning";
 import { ResizablePanel, ResizablePanels, Skeleton } from "@/components/ui";
 import { SearchResultsPanel } from "@/features/chat";
 import { OnlineMembersPanel } from "@/features/members";
 import {
 	CreateRoomDialog,
 	JoinRoomDialog,
+	joinRoomByIdWithRelay,
+	leaveRoom,
 	RoomSidebar,
 	roomStore,
+	syncRoomsFromRelay,
 } from "@/features/rooms";
-import { ProfileDrawer, SecurityCenterDrawer } from "@/features/session";
+import {
+	connectSession,
+	connectTransportOnly,
+	ProfileDrawer,
+	SecurityCenterDrawer,
+	sessionStore,
+} from "@/features/session";
 import { useActiveRoomId } from "@/hooks";
+import { checkBrowserCryptoCapabilities } from "@/lib/browser-capabilities";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
-import { appendRoomNotice, destroyRoomCascade } from "./room-lifecycle";
+import {
+	appendRoomNotice,
+	destroyRoomCascade,
+	leaveRoomCascade,
+} from "./room-lifecycle";
 
 // Lazy-load the InspectorPanel so its bundle is only fetched when opened.
 const InspectorPanel = lazy(() =>
@@ -78,7 +93,63 @@ function ContextualPanel({
 }
 
 export function AppShell() {
+	const navigate = useNavigate();
 	const activeRoomId = useActiveRoomId();
+	const capabilityReport = checkBrowserCryptoCapabilities();
+	const isJoinedActiveRoom = useSelector(roomStore, (state) =>
+		Boolean(activeRoomId && state.joinedRoomIds.includes(activeRoomId)),
+	);
+
+	useEffect(() => {
+		let cancelled = false;
+
+		async function syncWorkspaceConnection() {
+			// Direct room URLs that this tab has not joined yet stay in transport-only
+			// mode until the user confirms identity/KEX and submits RoomJoinGate.
+			if (activeRoomId && !isJoinedActiveRoom) {
+				await connectTransportOnly();
+				return;
+			}
+
+			await connectSession();
+			if (cancelled) {
+				return;
+			}
+
+			if (activeRoomId && isJoinedActiveRoom) {
+				if (roomStore.state.relaySyncedRoomId !== activeRoomId) {
+					const savedJoinCode =
+						roomStore.state.activeRoomJoinCode?.roomId === activeRoomId
+							? roomStore.state.activeRoomJoinCode.joinCode
+							: undefined;
+					const joinResult = await joinRoomByIdWithRelay(
+						activeRoomId,
+						savedJoinCode,
+					);
+					if (cancelled) {
+						return;
+					}
+					if (!joinResult.ok) {
+						leaveRoom(activeRoomId);
+					}
+				}
+				if (!cancelled) {
+					await syncRoomsFromRelay({ preserveRoomIds: [activeRoomId] });
+				}
+				return;
+			}
+
+			await syncRoomsFromRelay();
+		}
+
+		void syncWorkspaceConnection().catch(() => {
+			// Keep local/offline fallback state usable when relay server is unreachable.
+		});
+
+		return () => {
+			cancelled = true;
+		};
+	}, [activeRoomId, isJoinedActiveRoom]);
 	const isRoomsPanelOpen = useSelector(
 		workspaceUiStore,
 		(state) => state.isRoomsPanelOpen,
@@ -88,32 +159,47 @@ export function AppShell() {
 		workspaceUiStore,
 		(state) => state.isSearchPanelOpen,
 	);
+	const clientId = useSelector(sessionStore, (state) => state.clientId);
 	// Narrow selectors: AppShell must not re-render on message/member changes.
 	const hasActiveRoom = useSelector(roomStore, (state) =>
 		activeRoomId ? state.rooms.some((item) => item.id === activeRoomId) : false,
 	);
-	const isRoomPrivateAndLocked = useSelector(roomStore, (state) => {
+	const isActiveRoomBanned = useSelector(roomStore, (state) => {
 		if (!activeRoomId) {
 			return false;
 		}
 		const room = state.rooms.find((item) => item.id === activeRoomId);
-		return (
-			room?.visibility === "private" && !state.joinedRoomIds.includes(room.id)
-		);
+		return Boolean(room?.bannedClientIds.includes(clientId));
 	});
 
+	if (!capabilityReport.supported) {
+		return (
+			<div className="relative h-screen h-dvh w-screen overflow-hidden bg-background text-foreground">
+				<main className="flex h-full min-h-0 w-full items-center justify-center overflow-y-auto bg-surface-1 px-4 py-6 sm:px-6">
+					<div className="my-auto w-full max-w-xl">
+						<BrowserCapabilityWarning
+							report={capabilityReport}
+							onBackHome={() => void navigate({ to: "/" })}
+						/>
+					</div>
+				</main>
+			</div>
+		);
+	}
+
+	const showWorkspaceChrome =
+		hasActiveRoom && isJoinedActiveRoom && !isActiveRoomBanned;
 	const activeRightView = isSearchPanelOpen
 		? "search"
 		: rightPanel === "inspector"
 			? "inspector"
 			: null;
-	const showRightPanel =
-		hasActiveRoom && !isRoomPrivateAndLocked && activeRightView !== null;
-	// The lobby is the room browser, so the sidebar only exists inside a room.
-	const showRoomsSidebar = hasActiveRoom && isRoomsPanelOpen;
+	const showRightPanel = showWorkspaceChrome && activeRightView !== null;
+	// The lobby and invite gate are full-canvas views, so panes only exist inside a joined room.
+	const showRoomsSidebar = showWorkspaceChrome && isRoomsPanelOpen;
 	const panelLayoutKey = `${showRoomsSidebar ? "left" : "no-left"}-${showRightPanel ? "right" : "no-right"}`;
 	const membersPanel =
-		activeRoomId && !isRoomPrivateAndLocked ? (
+		showWorkspaceChrome && activeRoomId ? (
 			<OnlineMembersPanel
 				roomId={activeRoomId}
 				embedded
@@ -123,7 +209,7 @@ export function AppShell() {
 
 	return (
 		<div className="relative h-screen h-dvh w-screen overflow-hidden bg-background text-foreground">
-			{!hasActiveRoom ? (
+			{!showWorkspaceChrome ? (
 				<main className="flex h-full min-w-0 flex-col bg-surface-1">
 					<Outlet />
 				</main>
@@ -144,6 +230,7 @@ export function AppShell() {
 						>
 							<RoomSidebar
 								membersPanel={membersPanel}
+								onLeaveRoom={leaveRoomCascade}
 								onDestroyRoom={destroyRoomCascade}
 								onRoomSystemNotice={appendRoomNotice}
 							/>
@@ -188,6 +275,9 @@ export function AppShell() {
 						`Anahtar değişimi yöntemi ${KEY_EXCHANGE_SPECS[method].label} olarak güncellendi.`,
 						"info",
 					)
+				}
+				onKeyRefreshed={(roomId) =>
+					appendRoomNotice(roomId, "Oturum anahtarı yenilendi.", "info")
 				}
 			/>
 		</div>

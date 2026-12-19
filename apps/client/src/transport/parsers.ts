@@ -1,24 +1,33 @@
-import type {
-	AesEngine,
-	KeyExchangeMethod,
-	SecurityMode,
+import {
+	AES_ENGINES,
+	type AesEngine,
+	clientSummarySchema,
+	KEY_EXCHANGE_METHODS,
+	type KeyExchangeMethod,
+	ROOM_VISIBILITIES,
+	type RoomJoinCode,
+	type RoomMember,
+	type RoomPreviewResult,
+	type RoomSummary,
+	type RoomVisibility,
+	roomJoinCodeSchema,
+	roomMemberSchema,
+	roomPreviewResultSchema,
+	roomPreviewSummarySchema,
+	roomSummarySchema,
+	SECURITY_MODES,
+	type SecurityMode,
 } from "@kripto/protocol";
-import type {
-	ChatMessage,
-	FileTransferItem,
-	RoomJoinCode,
-	RoomMember,
-	RoomSummary,
-} from "../types/domain.ts";
+import type { ChatMessage, FileTransferItem } from "../types/domain.ts";
 import type { RelayClientPresence } from "./relay-adapter.ts";
 
 /**
- * Envelope payload parsers and primitive guards shared by the WebSocket
+ * Envelope payload parsers and Zod-backed guards shared by the WebSocket
  * transport modules.
  *
- * Everything here is intentionally synchronous and side-effect free so the
- * adapter and the file-transfer service can validate untrusted JSON payloads
- * without dragging in the socket implementation.
+ * Everything here is synchronous and side-effect free so the adapter and
+ * file-transfer service can validate untrusted JSON payloads without
+ * dragging in the socket implementation.
  */
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,19 +54,23 @@ export function asSecurityMode(
 	value: unknown,
 	fallback: SecurityMode,
 ): SecurityMode {
-	return value === "SECURE" || value === "INSECURE" ? value : fallback;
+	return typeof value === "string" &&
+		(SECURITY_MODES as readonly string[]).includes(value)
+		? (value as SecurityMode)
+		: fallback;
 }
 
 export function asAesEngine(value: unknown, fallback: AesEngine): AesEngine {
-	return value === "MANUAL" || value === "LIBRARY" ? value : fallback;
+	return typeof value === "string" &&
+		(AES_ENGINES as readonly string[]).includes(value)
+		? (value as AesEngine)
+		: fallback;
 }
 
 export function asKeyExchangeMethod(value: unknown): KeyExchangeMethod | null {
-	return value === "RSA-2048" ||
-		value === "DH-2048" ||
-		value === "ECDH" ||
-		value === "KYBER-768"
-		? value
+	return typeof value === "string" &&
+		(KEY_EXCHANGE_METHODS as readonly string[]).includes(value)
+		? (value as KeyExchangeMethod)
 		: null;
 }
 
@@ -86,44 +99,43 @@ export function compact<T>(values: Array<T | null>): T[] {
 }
 
 export function isRoomSummary(value: unknown): value is RoomSummary {
-	const record = asRecord(value);
-	return (
-		record !== null &&
-		typeof record.id === "string" &&
-		typeof record.name === "string"
-	);
+	return roomSummarySchema.safeParse(value).success;
 }
 
-/** Accepts either a bare room or a `{ room }` wrapper. */
+/** Accepts either a bare room or a `{ room }` wrapper validated against `roomSummarySchema`. */
 export function parseRoomSummary(value: unknown): RoomSummary | null {
-	if (isRoomSummary(value)) {
-		return value;
+	const direct = roomSummarySchema.safeParse(value);
+	if (direct.success) {
+		return direct.data;
 	}
 	const record = asRecord(value);
-	const nested = record?.room;
-	return isRoomSummary(nested) ? nested : null;
+	const nested = roomSummarySchema.safeParse(record?.room);
+	return nested.success ? nested.data : null;
 }
 
 export function isRoomJoinCode(value: unknown): value is RoomJoinCode {
-	const record = asRecord(value);
-	return (
-		record !== null &&
-		typeof record.id === "string" &&
-		typeof record.code === "string"
-	);
+	return roomJoinCodeSchema.safeParse(value).success;
 }
 
-/** Accepts either a bare join code or a `{ joinCode }` wrapper. */
+/** Accepts either a bare join code or a `{ joinCode }` wrapper validated against `roomJoinCodeSchema`. */
 export function parseRoomJoinCode(value: unknown): RoomJoinCode | null {
-	if (isRoomJoinCode(value)) {
-		return value;
+	const direct = roomJoinCodeSchema.safeParse(value);
+	if (direct.success) {
+		return direct.data;
 	}
 	const record = asRecord(value);
-	const nested = record?.joinCode;
-	return isRoomJoinCode(nested) ? nested : null;
+	const nested = roomJoinCodeSchema.safeParse(record?.joinCode);
+	return nested.success ? nested.data : null;
 }
 
 export function parseRoomMember(value: unknown): RoomMember | null {
+	const strict = roomMemberSchema.safeParse(value);
+	if (strict.success) {
+		return {
+			...strict.data,
+			...(strict.data.avatarUrl ? { avatarUrl: strict.data.avatarUrl } : {}),
+		};
+	}
 	const record = asRecord(value);
 	if (!record) {
 		return null;
@@ -132,9 +144,14 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 	if (!clientId) {
 		return null;
 	}
+	const avatarUrl =
+		typeof record.avatarUrl === "string" && record.avatarUrl.length > 0
+			? record.avatarUrl
+			: undefined;
 	return {
 		clientId,
 		name: asString(record.name, clientId),
+		...(avatarUrl ? { avatarUrl } : {}),
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
 		online: asBoolean(record.online, true),
@@ -144,6 +161,15 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 export function parseClientPresence(
 	value: unknown,
 ): RelayClientPresence | null {
+	const strict = clientSummarySchema.safeParse(value);
+	if (strict.success) {
+		return {
+			clientId: strict.data.clientId,
+			name: strict.data.name,
+			secure: strict.data.secure,
+			method: strict.data.method,
+		};
+	}
 	const record = asRecord(value);
 	if (!record) {
 		return null;
@@ -160,26 +186,99 @@ export function parseClientPresence(
 	};
 }
 
-export interface ParsedHistory {
-	messages: ChatMessage[];
+export interface RawHistoryMessage {
+	id: string;
+	roomId: string;
+	from: string;
+	fromName: string;
+	mode: SecurityMode;
+	aesEngine: AesEngine;
+	iv: string | null;
+	payload: string;
+	text?: string;
+	timestamp: number;
+	status: ChatMessage["status"];
+}
+
+export interface ParsedRawHistory {
+	messages: RawHistoryMessage[];
 	hasMore: boolean;
-} /** Normalizes `chat.history` responses that may be a bare array or wrapper. */
-export function parseHistory(value: unknown): ParsedHistory {
-	if (Array.isArray(value)) {
-		return { messages: value as ChatMessage[], hasMore: false };
-	}
+	transfers: FileTransferItem[];
+}
+
+export function parseRawHistory(
+	value: unknown,
+	defaults: ChatMessageDefaults,
+): ParsedRawHistory {
 	const record = asRecord(value);
-	if (!record) {
-		return { messages: [], hasMore: false };
-	}
-	const rawMessages = Array.isArray(record.messages)
-		? record.messages
-		: Array.isArray(record.history)
-			? record.history
-			: [];
+	const rawMessages = Array.isArray(value)
+		? value
+		: Array.isArray(record?.messages)
+			? record.messages
+			: Array.isArray(record?.history)
+				? record.history
+				: [];
+	const messages: RawHistoryMessage[] = rawMessages.map((entry) => {
+		const item = asRecord(entry) ?? {};
+		const mode = asSecurityMode(item.mode, defaults.mode);
+		return {
+			id: asString(item.id, asString(item.messageId, createId("hist"))),
+			roomId: asString(item.roomId, defaults.roomId),
+			from: asString(item.from, "unknown"),
+			fromName: asString(item.fromName, asString(item.from, "Bilinmeyen")),
+			mode,
+			aesEngine: asAesEngine(item.aesEngine, defaults.aesEngine),
+			iv: typeof item.iv === "string" ? item.iv : null,
+			payload: asString(item.payload),
+			...(typeof item.text === "string" ? { text: item.text } : {}),
+			timestamp: asNumber(item.timestamp, Date.now()),
+			status: "sent",
+		};
+	});
+
+	const rawTransfers = Array.isArray(record?.transfers) ? record.transfers : [];
+	const transfers: FileTransferItem[] = rawTransfers.map((entry) => ({
+		...parseFileTransferItem(entry, defaults),
+		direction: "download",
+		status: "pending",
+		progress: 0,
+	}));
+
 	return {
-		messages: rawMessages as ChatMessage[],
-		hasMore: asBoolean(record.hasMore, false),
+		messages,
+		hasMore: asBoolean(record?.hasMore, false),
+		transfers,
+	};
+}
+
+function asRoomVisibility(value: unknown): RoomVisibility | undefined {
+	return typeof value === "string" &&
+		(ROOM_VISIBILITIES as readonly string[]).includes(value)
+		? (value as RoomVisibility)
+		: undefined;
+}
+
+export function parseRoomPreview(
+	value: unknown,
+	fallbackRoomId: string,
+): RoomPreviewResult {
+	const strict = roomPreviewResultSchema.safeParse(value);
+	if (strict.success) {
+		return strict.data;
+	}
+	const record = asRecord(value) ?? {};
+	const visibility = asRoomVisibility(record.visibility);
+	const parsedRoom = roomPreviewSummarySchema.safeParse(record.room);
+	return {
+		exists: asBoolean(record.exists, false),
+		roomId: asString(record.roomId, fallbackRoomId),
+		...(visibility ? { visibility } : {}),
+		requiresCode: asBoolean(record.requiresCode, false),
+		codeValid: asBoolean(record.codeValid, false),
+		banned: asBoolean(record.banned, false),
+		alreadyMember: asBoolean(record.alreadyMember, false),
+		isOwner: asBoolean(record.isOwner, false),
+		...(parsedRoom.success ? { room: parsedRoom.data } : {}),
 	};
 }
 
@@ -279,7 +378,7 @@ export function parseChatMessage(
 		aesEngine: asAesEngine(record.aesEngine, defaults.aesEngine),
 		iv: typeof record.iv === "string" ? record.iv : null,
 		payload: asString(record.payload),
-		timestamp: asNumber(record.timestamp, Date.now()),
+		timestamp: asNumber(record.timestamp, asNumber(record.ts, Date.now())),
 	};
 }
 

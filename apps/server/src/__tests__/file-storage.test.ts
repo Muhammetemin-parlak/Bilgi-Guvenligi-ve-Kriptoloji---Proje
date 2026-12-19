@@ -24,7 +24,7 @@ describe("@kripto/server - FileStorageService", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it("64 KiB parçaları sırayla birleştirir, SHA-256 doğrular ve readChunks ile birebir okur", async () => {
+  it("assembles 64 KiB chunks in order, verifies SHA-256, and reads them back exactly with readChunks", async () => {
     // 150 KiB örnek PDF/ikili veri (2 tam 64 KiB parça + 1 kalan parça)
     const totalSize = 150 * 1024;
     const originalFile = new Uint8Array(totalSize);
@@ -68,7 +68,7 @@ describe("@kripto/server - FileStorageService", () => {
     assert.deepEqual(new Uint8Array(reconstructed), originalFile);
   });
 
-  it("SHA-256 özeti uyuşmadığında FILE_HASH_MISMATCH fırlatır ve geçici dosyayı siler", async () => {
+  it("throws FILE_HASH_MISMATCH and removes the temporary file when the SHA-256 digest does not match", async () => {
     const chunk = new TextEncoder().encode("Bozulmus PDF icerigi");
     const wrongHash = "a".repeat(64);
 
@@ -93,7 +93,7 @@ describe("@kripto/server - FileStorageService", () => {
     await assert.rejects(() => access(leakedPath));
   });
 
-  it("maksimum dosya boyutu aşıldığında veya parça sırası bozulduğunda hata verir", async () => {
+  it("throws when the maximum file size is exceeded or chunk order is invalid", async () => {
     await assert.rejects(
       () =>
         storage.initTransfer({
@@ -124,7 +124,7 @@ describe("@kripto/server - FileStorageService", () => {
     );
   });
 
-  it("cleanupExpired süresi dolan dosyaları bellekten ve diskten temizler", async () => {
+  it("cleanupExpired removes expired files from memory and disk", async () => {
     const content = new TextEncoder().encode("Eski dosya verisi");
     await storage.initTransfer({
       transferId: "tr-expire",

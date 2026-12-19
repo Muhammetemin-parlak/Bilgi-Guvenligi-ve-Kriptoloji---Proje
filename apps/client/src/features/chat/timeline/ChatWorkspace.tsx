@@ -1,14 +1,7 @@
 import { useSelector } from "@tanstack/react-store";
 import { ArrowDown } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import {
-	Fragment,
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { useReducedMotion } from "motion/react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	setRightPanel,
 	setSearchPanelOpen,
@@ -16,7 +9,7 @@ import {
 	toggleRoomsPanel,
 	workspaceUiStore,
 } from "@/app/workspace-ui-store";
-import { Button, FileDropzone, ScrollArea } from "@/components/ui";
+import { Button, ScrollArea } from "@/components/ui";
 import { triggerTransferFileDownload } from "@/features/files";
 import { MemberProfileDialog } from "@/features/members";
 import {
@@ -26,14 +19,12 @@ import {
 	useRoomMembers,
 } from "@/features/rooms";
 import { isSelfClientId, sessionStore } from "@/features/session";
-import { getLocalDayKey } from "@/lib/formatters";
 import type { ChatMessage, FileTransferItem, RoomMember } from "@/types/domain";
 import {
 	ChatComposer,
 	type ChatComposerHandle,
 	type ChatComposerSubmitPayload,
 } from "../composer/ChatComposer";
-import { MAX_STAGED_ATTACHMENTS } from "../composer/composer-validation";
 import { useFileDropOverlay } from "../composer/useFileDropOverlay";
 import { useRoomMessages, useRoomTransfers } from "../hooks/useRoomChatData";
 import {
@@ -45,30 +36,33 @@ import {
 	cancelUploadBatch,
 	chatStore,
 	dismissFailedMessage,
-	hasMoreRoomHistory,
 	inspectTimelineEntry,
+	loadInitialRoomHistory,
 	retryFileTransfer,
 	retryMessage,
 	sendMessageWithAttachments,
 	startFileDownload,
 } from "../store/chat-store";
 import { chatUiStore } from "../store/chat-ui-store";
+import { ChatDropOverlay } from "./ChatDropOverlay";
 import { ChatHeaderBar } from "./ChatHeaderBar";
-import { TimelineDayDivider } from "./TimelineDayDivider";
+import { ChatTimelineList } from "./ChatTimelineList";
+import { isInlineCollageImage } from "./MessageAttachmentsBlock";
 import { TimelineHistoryHeader } from "./TimelineHistoryHeader";
-import { TimelineMessageRow } from "./TimelineMessageRow";
-import { TimelineSystemMessage } from "./TimelineSystemMessage";
-import { TimelineTransferRow } from "./TimelineTransferRow";
+import { groupTimelineEntries } from "./timeline-grouping";
 import { type TimelineEntry, useTimelineScroll } from "./useTimelineScroll";
 
-const EMPTY_TRANSFERS: readonly FileTransferItem[] = [];
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 export interface ChatWorkspaceProps {
 	roomId: string;
+	onPreloadInspector?: () => void;
 }
 
-export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
+export function ChatWorkspace({
+	roomId,
+	onPreloadInspector,
+}: ChatWorkspaceProps) {
 	const room = useRoom(roomId);
 	const isRoomsPanelOpen = useSelector(
 		workspaceUiStore,
@@ -86,6 +80,13 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 	const messages = useRoomMessages(roomId);
 	const transfers = useRoomTransfers(roomId);
 	const members = useRoomMembers(roomId);
+	const memberAvatarByClientId = useMemo(
+		() =>
+			new Map(
+				members.map((member) => [member.clientId, member.avatarUrl] as const),
+			),
+		[members],
+	);
 	const currentClientId = useSelector(sessionStore, (state) => state.clientId);
 	const sessionMethod = useSelector(sessionStore, (state) => state.method);
 	const sessionAvatarUrl = useSelector(
@@ -96,6 +97,17 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 		sessionStore,
 		(state) => state.displayName,
 	);
+	const sessionStatus = useSelector(sessionStore, (state) => state.status);
+	const isJoinedRoom = useSelector(roomStore, (state) =>
+		state.joinedRoomIds.includes(roomId),
+	);
+	const isRelayRoomSynced = useSelector(
+		roomStore,
+		(state) => state.relaySyncedRoomId === roomId,
+	);
+	const isInitialHistoryLoaded = useSelector(chatStore, (state) =>
+		Boolean(state.initialHistoryLoadedByRoom[roomId]),
+	);
 	const roomExpiresAt = useSelector(
 		roomStore,
 		(state) => state.roomExpiresAtByRoom[roomId] ?? null,
@@ -104,13 +116,9 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 	const isLoadingHistory = useSelector(chatStore, (state) =>
 		Boolean(state.isLoadingHistoryByRoom[roomId]),
 	);
-	const hasMoreHistory = useSelector(chatStore, (state) => {
-		const explicit = state.hasMoreHistoryByRoom[roomId];
-		if (explicit !== undefined) {
-			return explicit;
-		}
-		return hasMoreRoomHistory(roomId);
-	});
+	const hasMoreHistory = useSelector(chatStore, (state) =>
+		Boolean(state.hasMoreHistoryByRoom[roomId]),
+	);
 	const unreadCount = useSelector(
 		chatUiStore,
 		(state) => state.rooms[roomId]?.unreadCount ?? 0,
@@ -125,6 +133,24 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 	useEffect(() => {
 		ensureRoomLifetime(roomId);
 	}, [roomId]);
+
+	useEffect(() => {
+		if (
+			sessionStatus !== "connected" ||
+			!isJoinedRoom ||
+			!isRelayRoomSynced ||
+			isInitialHistoryLoaded
+		) {
+			return;
+		}
+		void loadInitialRoomHistory(roomId);
+	}, [
+		isInitialHistoryLoaded,
+		isJoinedRoom,
+		isRelayRoomSynced,
+		roomId,
+		sessionStatus,
+	]);
 
 	const { attachmentsByMessageId, linkedTransferIds } = useMemo(() => {
 		const byId = new Map<string, FileTransferItem>();
@@ -172,6 +198,11 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 		entries.sort((a, b) => a.timestamp - b.timestamp);
 		return entries;
 	}, [messages, transfers, linkedTransferIds]);
+
+	const displayTimeline = useMemo(
+		() => groupTimelineEntries(timeline, isInlineCollageImage, GROUP_WINDOW_MS),
+		[timeline],
+	);
 
 	const {
 		timelineEndRef,
@@ -235,7 +266,7 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 	}, []);
 
 	const handleOpenMemberProfile = useCallback(
-		(msg: ChatMessage) => {
+		(msg: Pick<ChatMessage, "from" | "fromName" | "mode">) => {
 			const normalizedName = msg.fromName.trim().toLocaleLowerCase("tr-TR");
 			const isOwnMsg = isSelfClientId(msg.from, currentClientId);
 			const matched = members.find((member) => {
@@ -366,6 +397,7 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 				roomExpiresAt={roomExpiresAt}
 				activeRightPanel={rightPanel}
 				onToggleInspectorPanel={handleToggleInspector}
+				onPreloadInspector={onPreloadInspector}
 			/>
 
 			<section
@@ -395,111 +427,27 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 							isPrivate={room?.visibility === "private"}
 							description={room?.description}
 						/>
-						{timeline.map((entry, index) => {
-							const previous = index > 0 ? timeline[index - 1] : undefined;
-							const isNewDay =
-								!previous ||
-								getLocalDayKey(entry.timestamp) !==
-									getLocalDayKey(previous.timestamp);
-							const isInspected =
-								isInspectorActive && inspectedEntryId === entry.id;
-							const isHighlighted = highlightedEntryId === entry.id;
-
-							if (entry.kind === "transfer") {
-								return (
-									<Fragment key={`${entry.kind}-${entry.id || index}`}>
-										{isNewDay ? (
-											<TimelineDayDivider
-												timestamp={entry.timestamp}
-												isFirst={index === 0}
-											/>
-										) : null}
-										<TimelineTransferRow
-											item={entry.item}
-											currentClientId={currentClientId}
-											currentDisplayName={sessionDisplayName}
-											isHighlighted={isHighlighted}
-											isInspected={isInspected}
-											onOpenGallery={handleOpenGallery}
-											onInspect={handleInspectEntry}
-											onDownloadTransfer={handleDownloadTransfer}
-											onCancel={handleCancelTransfer}
-											onRetry={handleRetryTransfer}
-										/>
-									</Fragment>
-								);
-							}
-
-							const msg = entry.item;
-
-							if (msg.isSystem) {
-								return (
-									<Fragment key={`${entry.kind}-${entry.id || index}`}>
-										{isNewDay ? (
-											<TimelineDayDivider
-												timestamp={entry.timestamp}
-												isFirst={index === 0}
-											/>
-										) : null}
-										<TimelineSystemMessage message={msg} />
-									</Fragment>
-								);
-							}
-
-							const isGrouped =
-								!isNewDay &&
-								previous?.kind === "message" &&
-								!previous.item.isSystem &&
-								previous.item.from === msg.from &&
-								msg.timestamp - previous.item.timestamp < GROUP_WINDOW_MS;
-							const precededBySystem =
-								previous?.kind === "message" && Boolean(previous.item.isSystem);
-							const addTopSpacing =
-								!isGrouped && !isNewDay && !precededBySystem && index > 0;
-							const messageAttachments =
-								attachmentsByMessageId.get(msg.id) ?? EMPTY_TRANSFERS;
-							const hasAttachments = messageAttachments.length > 0;
-
-							return (
-								<Fragment key={`${entry.kind}-${entry.id || index}`}>
-									{isNewDay ? (
-										<TimelineDayDivider
-											timestamp={entry.timestamp}
-											isFirst={index === 0}
-										/>
-									) : null}
-									<TimelineMessageRow
-										message={msg}
-										attachments={messageAttachments}
-										isGrouped={isGrouped}
-										addTopSpacing={addTopSpacing}
-										isHighlighted={isHighlighted}
-										isInspected={isInspected}
-										isInspectorActive={isInspectorActive}
-										inspectedEntryId={
-											hasAttachments && isInspectorActive
-												? inspectedEntryId
-												: null
-										}
-										highlightedEntryId={
-											hasAttachments ? highlightedEntryId : null
-										}
-										currentClientId={currentClientId}
-										currentDisplayName={sessionDisplayName}
-										sessionAvatarUrl={sessionAvatarUrl || undefined}
-										onOpenMemberProfile={handleOpenMemberProfile}
-										onInspect={handleInspectEntry}
-										onRetryMessage={handleRetryMessage}
-										onDismissMessage={handleDismissMessage}
-										onOpenGallery={handleOpenGallery}
-										onDownloadTransfer={handleDownloadTransfer}
-										onCancelTransfer={handleCancelTransfer}
-										onCancelUploadBatch={handleCancelUploadBatch}
-										onRetryTransfer={handleRetryTransfer}
-									/>
-								</Fragment>
-							);
-						})}
+						<ChatTimelineList
+							displayTimeline={displayTimeline}
+							attachmentsByMessageId={attachmentsByMessageId}
+							memberAvatarByClientId={memberAvatarByClientId}
+							groupWindowMs={GROUP_WINDOW_MS}
+							currentClientId={currentClientId}
+							sessionDisplayName={sessionDisplayName}
+							sessionAvatarUrl={sessionAvatarUrl || undefined}
+							isInspectorActive={isInspectorActive}
+							inspectedEntryId={inspectedEntryId}
+							highlightedEntryId={highlightedEntryId}
+							onOpenMemberProfile={handleOpenMemberProfile}
+							onInspect={handleInspectEntry}
+							onRetryMessage={handleRetryMessage}
+							onDismissMessage={handleDismissMessage}
+							onOpenGallery={handleOpenGallery}
+							onDownloadTransfer={handleDownloadTransfer}
+							onCancelTransfer={handleCancelTransfer}
+							onCancelUploadBatch={handleCancelUploadBatch}
+							onRetryTransfer={handleRetryTransfer}
+						/>
 						<div ref={timelineEndRef} />
 					</div>
 				</ScrollArea>
@@ -527,46 +475,16 @@ export function ChatWorkspace({ roomId }: ChatWorkspaceProps) {
 							ref={composerRef}
 							roomId={roomId}
 							onSubmit={handleComposerSubmit}
-							roomPolicy={room?.mode}
-							defaultEncryption={room?.mode === "INSECURE" ? "NONE" : undefined}
 						/>
 					</div>
 				</div>
 
-				<AnimatePresence>
-					{isDraggingFiles ? (
-						<motion.div
-							initial={{ opacity: 0 }}
-							animate={{ opacity: 1 }}
-							exit={{ opacity: 0 }}
-							transition={{ duration: 0.14 }}
-							className="absolute inset-0 z-30 flex items-center justify-center bg-background/70 p-6 backdrop-blur-sm"
-						>
-							<motion.div
-								initial={
-									reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96 }
-								}
-								animate={{ opacity: 1, scale: 1 }}
-								exit={
-									reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98 }
-								}
-								transition={{ duration: 0.16 }}
-								onDrop={handleOverlayDrop}
-								className="w-full max-w-md"
-							>
-								<FileDropzone
-									multiple
-									maxFiles={MAX_STAGED_ATTACHMENTS}
-									label="Dosyaları buraya bırakın"
-									dropLabel="Mesaja eklemek için bırakın"
-									description="Göndermeden önce önizleyip düzenleyebilirsiniz."
-									note="Çoklu dosya ve görsel desteklenir"
-									onFilesChange={handleDropzoneFiles}
-								/>
-							</motion.div>
-						</motion.div>
-					) : null}
-				</AnimatePresence>
+				<ChatDropOverlay
+					open={isDraggingFiles}
+					reduceMotion={reduceMotion}
+					onOverlayDrop={handleOverlayDrop}
+					onFilesChange={handleDropzoneFiles}
+				/>
 			</section>
 
 			<MemberProfileDialog

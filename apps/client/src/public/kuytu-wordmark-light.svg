@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 180" width="500" height="180" fill="none">
+  <defs>
+    <!-- Unified clipPath for the shaded 'kuytu' alcove interior (guarantees razor-straight diagonal and zero curved fringe) -->
+    <clipPath id="kuytu-wordmark-light-svg-clip">
+      <path d="M 385 56 H 386 L 432.397 96.345 A 24 24 0 0 1 385 91 Z"/>
+    </clipPath>
+  </defs>
+  <!-- Recessed 'kuytu' architectural interior inside the final 'u' -->
+  <g clip-path="url(#kuytu-wordmark-light-svg-clip)">
+    <!-- Cast shadow floor/back wall (overlaps left wall by 0.5px so zero vertical seam can appear) -->
+    <rect x="402.5" y="55" width="32" height="62" fill="#E2E8F0"/>
+    <!-- Deep receding left architectural wall -->
+    <rect x="385" y="55" width="18" height="62" fill="#94A3B8"/>
+    <!-- Quiet recessed arched doorway nestled deep in the shaded alcove -->
+    <path d="M 409 117 V 95 A 7.5 7.5 0 0 1 424 95 V 117 Z" fill="#0284C7"/>
+  </g>
+
+  <!-- Unified seamless wordmark: each letter is ONE clean closed path (zero internal seams) -->
+  <g fill="#0F172A">
+    <!-- k -->
+    <path d="M 36 26 L 54 26 L 54 83 L 86 56 L 109 56 L 76.596 84.28 L 110 132 L 88 132 L 64.293 95.017 L 54 104 L 54 132 L 36 132 Z"/>
+    <!-- first u -->
+    <path d="M 126 56 H 144 V 95 A 19 19 0 0 0 182 95 V 56 H 200 V 95 A 37 37 0 0 1 126 95 Z"/>
+    <!-- y -->
+    <path d="M 216 56 L 236 56 L 251.711 101.286 L 270 56 L 290 56 L 248 160 L 228 160 L 241.631 126.247 Z"/>
+    <!-- t -->
+    <path d="M 316 32 H 334 V 56 H 352 V 72 H 334 V 108 A 6 6 0 0 0 340 114 H 352 V 132 H 340 A 24 24 0 0 1 316 108 V 72 H 300 V 56 H 316 Z"/>
+    <!-- final u (frames the 'kuytu' alcove cleanly on top) -->
+    <path d="M 368 56 H 386 V 91 A 23 23 0 0 0 432 91 V 56 H 450 V 91 A 41 41 0 0 1 368 91 Z"/>
+  </g>
+</svg>

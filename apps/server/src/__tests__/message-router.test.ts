@@ -49,7 +49,7 @@ function makeReqBuffer(id: string, type: string, data: unknown): Buffer {
 }
 
 describe("@kripto/server - MessageRouter & SessionStore", () => {
-  it("maxFrameBytes sınırı aşıldığında BAD_FRAME döner ve handler çalıştırmaz", async () => {
+  it("returns BAD_FRAME and skips the handler when maxFrameBytes is exceeded", async () => {
     const sessionStore = new SessionStore();
     const logger = new ServerLogger();
     const router = new MessageRouter(sessionStore, logger, 128);
@@ -78,7 +78,7 @@ describe("@kripto/server - MessageRouter & SessionStore", () => {
     assert.equal(res.error?.code, "BAD_FRAME");
   });
 
-  it("tanımsız rota için UNKNOWN_TYPE, geçersiz veri için INVALID_PAYLOAD döner", async () => {
+  it("returns UNKNOWN_TYPE for unknown routes and INVALID_PAYLOAD for invalid data", async () => {
     const sessionStore = new SessionStore();
     const logger = new ServerLogger();
     const router = new MessageRouter(sessionStore, logger);
@@ -119,7 +119,7 @@ describe("@kripto/server - MessageRouter & SessionStore", () => {
     assert.equal(invalidRes.error?.code, "INVALID_PAYLOAD");
   });
 
-  it("geçerli istekte oturum güvenlik bağlamını günceller ve isReady durumunu yönetir", async () => {
+  it("updates the session security context and manages isReady for valid requests", async () => {
     const sessionStore = new SessionStore();
     const logger = new ServerLogger();
     const router = new MessageRouter(sessionStore, logger);
@@ -158,7 +158,7 @@ describe("@kripto/server - MessageRouter & SessionStore", () => {
     assert.equal(session.isReady(), false);
   });
 
-  it("yeniden bağlanmada eski soketin kapanması yeni aktif oturumu silmez", () => {
+  it("closing the old socket after reconnecting does not remove the new active session", () => {
     const sessionStore = new SessionStore();
     const oldSocket = createMockSocket();
     const newSocket = createMockSocket();

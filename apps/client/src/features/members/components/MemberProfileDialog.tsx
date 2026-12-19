@@ -46,9 +46,7 @@ export function MemberProfileDialog({
 									{member.name}
 								</p>
 								<p className="text-[13px] text-muted-foreground">
-									{member.secure
-										? "Uçtan uca şifreli oturum"
-										: "Şifresiz oturum"}
+									{member.secure ? "Oturumu güvenli" : "Oturumu güvensiz"}
 								</p>
 							</div>
 						</div>

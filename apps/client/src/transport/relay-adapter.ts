@@ -1,6 +1,7 @@
 import type {
 	AesEngine,
 	KeyExchangeMethod,
+	RoomPreviewResult,
 	SecurityMode,
 } from "@kripto/protocol";
 import type {
@@ -29,6 +30,7 @@ export interface RelayConnectParams {
 	avatarUrl?: string;
 	/** Optional override; WS adapters fall back to `getWebSocketUrl()`. */
 	url?: string;
+	skipHandshake?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -87,6 +89,7 @@ export type RelayPushEvent =
 			transferId: string;
 			blob: Blob | null;
 			sha256?: string;
+			errorReason?: string;
 	  }
 	| { type: "file.available"; transfer: FileTransferItem };
 
@@ -99,8 +102,12 @@ export type RelayPushEvent =
 export interface RelayClientAdapter {
 	getMode(): RelayMode;
 	getStatus(): SessionStatus;
+	getHandshakeMetrics?(): HandshakeMetrics | null;
+	getSessionKeyHex?(): string | null;
+	hasSessionKey?(): boolean;
 	connect(params: RelayConnectParams): Promise<void>;
 	disconnect(): Promise<void>;
+	ensureHandshake?(method: KeyExchangeMethod): Promise<HandshakeMetrics>;
 	rekey(method: KeyExchangeMethod): Promise<HandshakeMetrics>;
 	updateProfile(input: {
 		displayName?: string;
@@ -109,10 +116,18 @@ export interface RelayClientAdapter {
 	setSecurityMode(mode: SecurityMode): Promise<void>;
 	setAesEngine(engine: AesEngine): Promise<void>;
 	listRooms(): Promise<RoomSummary[]>;
+	previewRoom(
+		roomId: string,
+		joinCode?: string | null,
+	): Promise<RoomPreviewResult>;
 	createRoom(input: CreateRoomInput): Promise<RoomSummary>;
 	updateRoom(roomId: string, input: UpdateRoomInput): Promise<RoomSummary>;
 	joinRoom(input: JoinRoomInput): Promise<void>;
-	joinRoomByCode(joinCode: string): Promise<{ roomId: string }>;
+	joinRoomByCode(joinCode: string): Promise<{
+		roomId: string;
+		room?: RoomSummary;
+		members?: RoomMember[];
+	}>;
 	leaveRoom(roomId: string): Promise<void>;
 	destroyRoom(roomId: string, reason?: string): Promise<void>;
 	createJoinCode(roomId: string, ttlMs: number | null): Promise<RoomJoinCode>;
@@ -122,7 +137,11 @@ export interface RelayClientAdapter {
 	loadHistory(
 		roomId: string,
 		options?: LoadHistoryOptions,
-	): Promise<{ messages: ChatMessage[]; hasMore: boolean }>;
+	): Promise<{
+		messages: ChatMessage[];
+		hasMore: boolean;
+		transfers: FileTransferItem[];
+	}>;
 	sendMessage(input: SendMessageInput): Promise<ChatMessage>;
 	sendMessageWithAttachments(
 		input: SendMessageWithAttachmentsInput,
@@ -142,10 +161,6 @@ export interface RelayClientAdapter {
 	onStatusChange(listener: (status: SessionStatus) => void): () => void;
 }
 
-export function getConfiguredRelayMode(): RelayMode {
-	return "ws";
-}
-
 let relayAdapter: RelayClientAdapter | null = null;
 let relayAdapterFactory: (() => RelayClientAdapter) | null = null;
 
@@ -153,10 +168,6 @@ export function setRelayAdapterFactory(
 	factory: (() => RelayClientAdapter) | null,
 ): void {
 	relayAdapterFactory = factory;
-}
-
-export function setRelayAdapter(adapter: RelayClientAdapter | null): void {
-	relayAdapter = adapter;
 }
 
 // singleton instance of the relay adapter, created lazily on first use

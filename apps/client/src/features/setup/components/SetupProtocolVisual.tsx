@@ -1,4 +1,5 @@
 import type { KeyExchangeMethod } from "@kripto/protocol";
+import { useId } from "react";
 import GradientASCII from "@/components/effects/GradientASCII";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 
@@ -8,12 +9,13 @@ export interface SetupProtocolVisualProps {
 
 export function SetupProtocolVisual({ method }: SetupProtocolVisualProps) {
 	const spec = KEY_EXCHANGE_SPECS[method];
+	const headingId = useId();
 
 	return (
 		<div className="flex h-full min-h-0 items-center justify-end py-4 sm:py-6 lg:py-10">
 			<section
 				className="relative isolate flex h-full max-h-190 min-h-90 w-full max-w-md select-none flex-col justify-end overflow-hidden rounded-2xl border border-border/70 bg-background p-4 sm:p-6 lg:p-10"
-				aria-labelledby="setup-algorithm-title"
+				aria-labelledby={headingId}
 			>
 				<div
 					className="pointer-events-none absolute inset-x-0 bottom-0 z-0 h-5/6 opacity-95 mask-t-from-40%"
@@ -44,7 +46,7 @@ export function SetupProtocolVisual({ method }: SetupProtocolVisualProps) {
 
 				<div className="relative z-10 max-w-lg">
 					<h2
-						id="setup-algorithm-title"
+						id={headingId}
 						className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl"
 					>
 						{spec.label}

@@ -16,6 +16,8 @@ export interface CodeBlockProps {
   language?: string;
   /** Collapse longer sources to this many lines, with a toggle that expands the rest in place. */
   maxLines?: number;
+  /** Whether the header copy button shows the full label or an icon-only button. */
+  copyButtonMode?: "full" | "icon";
 }
 
 type TokenKind = "comment" | "string" | "number" | "keyword" | "type" | "function" | "property" | "tag" | "punctuation";
@@ -103,7 +105,7 @@ function FileName({ name, reduced }: { name: string; reduced: boolean }) {
   </motion.span>;
 }
 
-export function CodeBlock({ code, filename, language = "tsx", maxLines }: CodeBlockProps) {
+export function CodeBlock({ code, filename, language = "tsx", maxLines, copyButtonMode = "full" }: CodeBlockProps) {
   const displayLanguage = normaliseLanguage(language);
   const reduced = useReducedMotion() ?? false;
   const preId = useId();
@@ -142,20 +144,20 @@ export function CodeBlock({ code, filename, language = "tsx", maxLines }: CodeBl
     return () => observer.disconnect();
   }, [height, maxLines]);
   useLayoutEffect(() => { target.current = { open, reduced }; settleRef.current(false); }, [open, reduced]);
-  const expandLabels = [`Show all ${lineCount} lines`, "Show fewer lines"] as const;
+  const expandLabels = [`Tüm ${lineCount} satırı göster`, "Daha az satır göster"] as const;
 
   return (
-    <section className={styles.block} aria-label={filename ? `${filename} source code` : `${displayLanguage} source code`} style={maxLines ? { "--code-lines": maxLines } as CSSProperties : undefined}>
+    <section className={styles.block} aria-label={filename ? `${filename} kaynak kodu` : `${displayLanguage} kaynak kodu`} style={maxLines ? { "--code-lines": maxLines } as CSSProperties : undefined}>
       <header className={styles.header}>
         <div className={styles.file}>
           <FileCode2 size={16} strokeWidth={1.75} aria-hidden="true" />
-          <FileName name={filename ?? "Source code"} reduced={reduced} />
+          <FileName name={filename ?? "Kaynak kodu"} reduced={reduced} />
           <span className={styles.language}>{displayLanguage}</span>
         </div>
-        <CopyButton value={code} label="Kodu kopyala" />
+        <CopyButton value={code} label="Kodu kopyala" iconOnly={copyButtonMode === "icon"} />
       </header>
       <motion.div className={styles.viewport} style={{ height }}>
-        <pre ref={preRef} id={preId} className={styles.pre} tabIndex={0} aria-label="Selectable source code">
+        <pre ref={preRef} id={preId} className={styles.pre} tabIndex={0} aria-label="Seçilebilir kaynak kodu">
           <AnimatePresence initial={false} mode="popLayout">
             <motion.code key={code} className={styles.code} initial={reduced ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, transition: textExit }} transition={reduced ? { duration: 0 } : textEnter}>{highlight(code, displayLanguage)}</motion.code>
           </AnimatePresence>

@@ -15,6 +15,10 @@ import type { ReactNode } from "react";
 import { Avatar, ScrollArea } from "@/components/ui";
 import type { RoomMember } from "@/types/domain";
 import {
+	SearchDropdownOption,
+	SearchSubmenuBackButton,
+} from "./SearchDropdownPrimitives";
+import {
 	type DateFilterKey,
 	FILTER_KEY_LABELS,
 	MEDIA_CONTENT_LABELS,
@@ -23,10 +27,6 @@ import {
 	type SearchFilterKey,
 	type SearchFilters,
 } from "./search-filters";
-import {
-	SearchDropdownOption,
-	SearchSubmenuBackButton,
-} from "./SearchDropdownPrimitives";
 
 export const ROOT_FILTER_ROWS: Array<{
 	key: SearchFilterKey;

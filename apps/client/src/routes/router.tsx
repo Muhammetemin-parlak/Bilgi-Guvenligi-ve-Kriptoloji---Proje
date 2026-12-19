@@ -6,12 +6,12 @@ import {
 	redirect,
 	useNavigate,
 } from "@tanstack/react-router";
-import { Shield } from "lucide-react";
 import { AppShell } from "@/app/AppShell";
 import { Button, EmptyState } from "@/components/ui";
 import { LandingPage } from "@/features/landing";
 import { isSetupComplete } from "@/features/session";
 import { SetupPage } from "@/features/setup";
+import kuytuIconDark from "@/public/kuytu-icon-dark.svg";
 import { LobbyRouteView } from "./LobbyRouteView";
 import { RoomRouteView } from "./RoomRouteView";
 
@@ -20,7 +20,15 @@ function NotFoundView() {
 	return (
 		<div className="flex h-screen w-screen items-center justify-center bg-background p-8">
 			<EmptyState
-				icon={<Shield className="h-6 w-6 text-muted-foreground" />}
+				className="[&>div:first-child]:!rounded-none [&>div:first-child]:!border-0 [&>div:first-child]:!bg-transparent"
+				icon={
+					<img
+						src={kuytuIconDark}
+						alt=""
+						aria-hidden="true"
+						className="block size-12"
+					/>
+				}
 				title="Sayfa bulunamadı"
 				description="Aradığınız sayfa mevcut değil veya taşınmış olabilir."
 				label="Sayfa bulunamadı"
@@ -49,9 +57,19 @@ const landingRoute = createRoute({
 	component: LandingPage,
 });
 
+interface SetupSearch {
+	redirect?: string;
+}
+
 const setupRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/setup",
+	validateSearch: (search: Record<string, unknown>): SetupSearch => {
+		const raw = typeof search.redirect === "string" ? search.redirect : "";
+		return raw.startsWith("/") && !raw.startsWith("//")
+			? { redirect: raw }
+			: {};
+	},
 	component: SetupPage,
 });
 
@@ -59,16 +77,16 @@ const workspaceLayoutRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	id: "workspace",
 	component: AppShell,
-	beforeLoad: () => {
-		if (!isSetupComplete()) {
-			throw redirect({ to: "/setup" });
-		}
-	},
 });
 
 const roomsIndexRoute = createRoute({
 	getParentRoute: () => workspaceLayoutRoute,
 	path: "/rooms",
+	beforeLoad: () => {
+		if (!isSetupComplete()) {
+			throw redirect({ to: "/setup", search: { redirect: "/rooms" } });
+		}
+	},
 	component: LobbyRouteView,
 });
 

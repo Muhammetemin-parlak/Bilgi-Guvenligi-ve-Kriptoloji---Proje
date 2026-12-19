@@ -1,25 +1,25 @@
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import { describe, it } from "node:test";
-import { AesDecryptError } from "../aes-cbc.ts";
-import { type AesEngineMode, CipherEngine } from "../cipher-engine.ts";
+import { bytesToHex, randomBytes } from "../common/bytes.ts";
+import { AesDecryptError } from "../symmetric/aes-cbc.ts";
+import { type AesEngineMode, CipherEngine } from "../symmetric/cipher-engine.ts";
 import { CRYPTO_TEST_VECTORS } from "../test-vectors.ts";
 
 const hex = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
 const utf8 = (s: string) => new TextEncoder().encode(s);
-const toHex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+const toHex = (b: Uint8Array) => bytesToHex(b);
 
 const MODES: AesEngineMode[] = ["MANUAL", "LIBRARY"];
 
 describe("CipherEngine", () => {
-	it("varsayılan mod MANUAL'dır ve setMode ile değiştirilebilir", () => {
+	it("defaults to MANUAL and can be changed with setMode", () => {
 		const engine = new CipherEngine();
 		assert.equal(engine.getMode(), "MANUAL");
 		engine.setMode("LIBRARY");
 		assert.equal(engine.getMode(), "LIBRARY");
 	});
 
-	it("generateIv her çağrıda farklı 16 bayt üretir", () => {
+	it("generateIv returns a different 16-byte value on each call", () => {
 		const engine = new CipherEngine();
 		const a = engine.generateIv();
 		const b = engine.generateIv();
@@ -29,7 +29,7 @@ describe("CipherEngine", () => {
 	});
 
 	for (const mode of MODES) {
-		it(`${mode}: protokol Vektör 2 ve 3'ü doğru şifreler ve çözer`, () => {
+		it(`${mode}: correctly encrypts and decrypts protocol Vectors 2 and 3`, async () => {
 			const engine = new CipherEngine(mode);
 			for (const vec of [
 				CRYPTO_TEST_VECTORS.aesNormalPadding,
@@ -37,70 +37,111 @@ describe("CipherEngine", () => {
 			]) {
 				const key = hex(vec.keyHex);
 				const iv = hex(vec.ivHex);
-				const cipher = engine.encrypt(utf8(vec.plaintextUtf8), key, iv);
+				const cipher = await engine.encrypt(utf8(vec.plaintextUtf8), key, iv);
 				assert.equal(toHex(cipher), vec.expectedCiphertextHex);
-				assert.equal(new TextDecoder().decode(engine.decrypt(cipher, key, iv)), vec.plaintextUtf8);
+				assert.equal(
+					new TextDecoder().decode(await engine.decrypt(cipher, key, iv)),
+					vec.plaintextUtf8,
+				);
 			}
 		});
 
-		it(`${mode}: geçersiz anahtar ve IV uzunluğunu reddeder`, () => {
+		it(`${mode}: rejects invalid key and IV lengths`, async () => {
 			const engine = new CipherEngine(mode);
 			const key = new Uint8Array(16);
 			const iv = new Uint8Array(16);
-			assert.throws(() => engine.encrypt(utf8("x"), new Uint8Array(15), iv));
-			assert.throws(() => engine.encrypt(utf8("x"), key, new Uint8Array(17)));
-			assert.throws(() => engine.decrypt(new Uint8Array(16), new Uint8Array(24), iv));
+			await assert.rejects(() =>
+				engine.encrypt(utf8("x"), new Uint8Array(15), iv),
+			);
+			await assert.rejects(() =>
+				engine.encrypt(utf8("x"), key, new Uint8Array(17)),
+			);
 		});
 
-		it(`${mode}: bozulmuş veri DECRYPT_FAILED (AesDecryptError) ile reddedilir`, () => {
+		it(`${mode}: rejects invalid lengths and corrupted data with DECRYPT_FAILED (AesDecryptError)`, async () => {
 			const engine = new CipherEngine(mode);
-			const key = crypto.randomBytes(16);
-			const iv = crypto.randomBytes(16);
-			const cipher = engine.encrypt(utf8("gizli"), key, iv); // tek blok
+			const key = randomBytes(16);
+			const iv = randomBytes(16);
+			const cipher = await engine.encrypt(utf8("gizli"), key, iv);
+
+			const isAesDecryptError = (error: unknown) =>
+				error instanceof AesDecryptError && error.code === "DECRYPT_FAILED";
 
 			// Uzunluk 16'nın katı değil
-			assert.throws(() => engine.decrypt(cipher.slice(0, 15), key, iv), AesDecryptError);
+			await assert.rejects(
+				() => engine.decrypt(cipher.slice(0, 15), key, iv),
+				isAesDecryptError,
+			);
+			// Geçersiz anahtar / IV / şifreli metin uzunlukları
+			await assert.rejects(
+				() => engine.decrypt(new Uint8Array(16), new Uint8Array(24), iv),
+				isAesDecryptError,
+			);
+			await assert.rejects(
+				() => engine.decrypt(new Uint8Array(16), key, new Uint8Array(15)),
+				isAesDecryptError,
+			);
+			await assert.rejects(
+				() => engine.decrypt(new Uint8Array(0), key, iv),
+				isAesDecryptError,
+			);
 
 			// IV'nin son baytını çevirmek, çözülen son (dolgu) baytını çevirir: 0xff ile XOR
 			// dolgu değerini (1..16) her zaman geçersiz (>16) yapar.
 			const badIv = Uint8Array.from(iv);
 			badIv[15] = (badIv[15] as number) ^ 0xff;
-			assert.throws(() => engine.decrypt(cipher, key, badIv), AesDecryptError);
+			await assert.rejects(
+				() => engine.decrypt(cipher, key, badIv),
+				isAesDecryptError,
+			);
+
+			// Yanlış anahtar da aynı tipli hatayı vermeli.
+			await assert.rejects(
+				() => engine.decrypt(cipher, randomBytes(16), iv),
+				isAesDecryptError,
+			);
 		});
 	}
 
-	it("MANUAL ve LIBRARY aynı çıktıyı üretir ve birbirinin şifresini çözer (0-150 bayt)", () => {
+	it("MANUAL and LIBRARY produce the same output and decrypt each other's ciphertext (0-150 bytes)", async () => {
 		const manual = new CipherEngine("MANUAL");
 		const library = new CipherEngine("LIBRARY");
 		for (let n = 0; n <= 150; n++) {
-			const key = crypto.randomBytes(16);
-			const iv = crypto.randomBytes(16);
-			const plain = crypto.randomBytes(n);
+			const key = randomBytes(16);
+			const iv = randomBytes(16);
+			const plain = randomBytes(n);
 
-			const fromManual = manual.encrypt(plain, key, iv);
-			const fromLibrary = library.encrypt(plain, key, iv);
+			const fromManual = await manual.encrypt(plain, key, iv);
+			const fromLibrary = await library.encrypt(plain, key, iv);
 			assert.equal(toHex(fromManual), toHex(fromLibrary), `n=${n}`);
 
-			assert.equal(toHex(library.decrypt(fromManual, key, iv)), plain.toString("hex"), `n=${n}`);
-			assert.equal(toHex(manual.decrypt(fromLibrary, key, iv)), plain.toString("hex"), `n=${n}`);
+			assert.equal(
+				toHex(await library.decrypt(fromManual, key, iv)),
+				toHex(plain),
+				`n=${n}`,
+			);
+			assert.equal(
+				toHex(await manual.decrypt(fromLibrary, key, iv)),
+				toHex(plain),
+				`n=${n}`,
+			);
 		}
 	});
 
-	it("sha256 bilinen değerleri verir (boş girdi ve 'abc')", () => {
+	it("sha256 matches known WebCrypto digests for empty input, 'abc', and 1,000,000 'a' bytes", async () => {
 		const engine = new CipherEngine();
 		assert.equal(
-			engine.sha256(new Uint8Array(0)),
+			await engine.sha256(new Uint8Array(0)),
 			"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		);
 		assert.equal(
-			engine.sha256(utf8("abc")),
+			await engine.sha256(utf8("abc")),
 			"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 		);
-	});
-
-	it("sha256 Node'un kendi hesabıyla büyük veride de aynıdır", () => {
-		const engine = new CipherEngine();
-		const data = crypto.randomBytes(200_000);
-		assert.equal(engine.sha256(data), crypto.createHash("sha256").update(data).digest("hex"));
+		const millionAs = new Uint8Array(1_000_000).fill(0x61);
+		assert.equal(
+			await engine.sha256(millionAs),
+			"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+		);
 	});
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import type { PushEnvelope } from "@kripto/protocol";
+import { wireFrameToInspectorPacket } from "../features/inspector/model/wire-frame-mapper.ts";
 import {
 	MAX_FRAME_BYTES,
 	PROTOCOL_VERSION,
@@ -354,5 +355,58 @@ describe("RpcSocket", () => {
 		await assert.rejects(second, /kapatıldı/);
 		assert.equal(rpc.status, "closed");
 		assert.equal(socket.closeInfo?.code, 1000);
+	});
+
+	it("assigns strictly monotonic seq and unique inspector packet IDs across req/res pairs and same-ms pushes", async () => {
+		const { rpc, socket } = await createConnectedSocket();
+		const frames: WireFrameEvent[] = [];
+		const offWire = rpc.onWireFrame((event) => {
+			frames.push(event);
+		});
+
+		const reqPromise = rpc.request("room.list", {});
+		socket.simulateMessage({
+			v: PROTOCOL_VERSION,
+			kind: "res",
+			re: "r1",
+			ok: true,
+			data: { rooms: [] },
+		});
+		await reqPromise;
+
+		const sameTs = 1_733_000_000_555;
+		socket.simulateMessage({
+			v: PROTOCOL_VERSION,
+			kind: "push",
+			type: "clients.list",
+			ts: sameTs,
+			data: { clients: [] },
+		});
+		socket.simulateMessage({
+			v: PROTOCOL_VERSION,
+			kind: "push",
+			type: "clients.list",
+			ts: sameTs,
+			data: { clients: [] },
+		});
+
+		assert.equal(frames.length, 4);
+		assert.deepEqual(
+			frames.map((frame) => frame.seq),
+			[1, 2, 3, 4],
+		);
+
+		const mappedIds = frames.map(
+			(frame) =>
+				wireFrameToInspectorPacket(frame, {
+					roomId: "test-room",
+					method: "ECDH",
+					aesEngine: "LIBRARY",
+				}).id,
+		);
+		assert.equal(new Set(mappedIds).size, mappedIds.length);
+
+		offWire();
+		rpc.disconnect();
 	});
 });

@@ -19,8 +19,8 @@ import { RoomVisibilityBadge } from "./RoomVisibilityBadge";
 export interface RoomSidebarProps {
 	className?: string;
 	membersPanel?: ReactNode;
+	onLeaveRoom?: (roomId: string) => void;
 	onDestroyRoom?: (roomId: string) => void;
-	onSelectRoom?: (roomId: string) => void;
 	onRoomSystemNotice?: (
 		roomId: string,
 		text: string,
@@ -31,10 +31,10 @@ export interface RoomSidebarProps {
 export function RoomSidebar({
 	className,
 	membersPanel,
+	onLeaveRoom,
 	onDestroyRoom,
 	onRoomSystemNotice,
 }: RoomSidebarProps) {
-	const joinedRoomIds = useSelector(roomStore, (state) => state.joinedRoomIds);
 	const displayName = useSelector(sessionStore, (state) => state.displayName);
 	const avatarUrl = useSelector(sessionStore, (state) => state.avatarUrl);
 	const method = useSelector(sessionStore, (state) => state.method);
@@ -42,12 +42,18 @@ export function RoomSidebar({
 	const navigate = useNavigate();
 	const activeRoomId = useActiveRoomId();
 	const activeRoom = useRoom(activeRoomId);
-	const canLeaveActiveRoom =
-		Boolean(activeRoom) && joinedRoomIds.includes(activeRoomId as string);
+	const isJoinedActiveRoom = useSelector(roomStore, (state) =>
+		Boolean(activeRoomId && state.joinedRoomIds.includes(activeRoomId)),
+	);
+	const canLeaveActiveRoom = Boolean(activeRoom) && isJoinedActiveRoom;
 
 	async function handleLeaveActiveRoom() {
 		if (!activeRoomId) return;
-		leaveRoom(activeRoomId);
+		if (onLeaveRoom) {
+			onLeaveRoom(activeRoomId);
+		} else {
+			leaveRoom(activeRoomId);
+		}
 		await navigate({ to: "/rooms" });
 	}
 
@@ -70,10 +76,10 @@ export function RoomSidebar({
 			{activeRoom ? (
 				<section
 					aria-label="Oda bilgileri"
-					className="shrink-0 space-y-3 border-b border-border px-4 py-3"
+					className="min-w-0 shrink-0 space-y-3 border-b border-border px-4 py-3"
 				>
 					{activeRoom.description ? (
-						<p className="text-sm leading-relaxed text-muted-foreground">
+						<p className="min-w-0 max-w-full text-sm leading-relaxed wrap-anywhere text-muted-foreground">
 							{activeRoom.description}
 						</p>
 					) : null}

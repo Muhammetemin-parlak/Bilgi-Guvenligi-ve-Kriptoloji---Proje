@@ -102,9 +102,9 @@ async function runClientHandshake(env: ReturnType<typeof setup>, method: KeyExch
   return { response, clientKey, begin };
 }
 
-describe("HandshakeController — 4 yöntemde uçtan uca el sıkışma", () => {
+describe("HandshakeController — end-to-end handshake with four methods", () => {
   for (const method of METHODS) {
-    it(`${method}: sunucu ve istemci aynı AES anahtarını bulur, oturum SECURE olur`, async () => {
+    it(`${method}: server and client derive the same AES key and the session becomes SECURE`, async () => {
       const env = setup();
       const { response, clientKey } = await runClientHandshake(env, method);
 
@@ -129,8 +129,8 @@ describe("HandshakeController — 4 yöntemde uçtan uca el sıkışma", () => {
   }
 });
 
-describe("HandshakeController — hata durumları", () => {
-  it("RSA: server-key adımı atlanırsa HANDSHAKE_REQUIRED döner ve anahtar kurulmaz", async () => {
+describe("HandshakeController — error cases", () => {
+  it("RSA: returns HANDSHAKE_REQUIRED and does not establish a key when the server-key step is skipped", async () => {
     const env = setup();
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "RSA-2048",
@@ -141,7 +141,7 @@ describe("HandshakeController — hata durumları", () => {
     assert.equal(env.session.aesKey, null);
   });
 
-  it("server-key ile complete yöntemleri farklıysa HANDSHAKE_REQUIRED döner", async () => {
+  it("returns HANDSHAKE_REQUIRED when the server-key and complete methods differ", async () => {
     const env = setup();
     await env.controller.handleServerInit(env.newCtx(), { method: "KYBER-768" });
     assert.equal(env.last().ok, true);
@@ -153,7 +153,7 @@ describe("HandshakeController — hata durumları", () => {
     assert.equal(env.session.aesKey, null);
   });
 
-  it("geçersiz Base64 INVALID_PAYLOAD ile reddedilir", async () => {
+  it("rejects invalid Base64 with INVALID_PAYLOAD", async () => {
     const env = setup();
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "ECDH",
@@ -163,7 +163,7 @@ describe("HandshakeController — hata durumları", () => {
     assert.equal(env.session.aesKey, null);
   });
 
-  it("ECDH: eğri üzerinde olmayan nokta INVALID_PAYLOAD ile reddedilir", async () => {
+  it("ECDH: rejects points not on the curve with INVALID_PAYLOAD", async () => {
     const env = setup();
     const offCurve = new Uint8Array(65);
     offCurve[0] = 0x04;
@@ -177,7 +177,7 @@ describe("HandshakeController — hata durumları", () => {
     assert.equal(env.session.aesKey, null);
   });
 
-  it("Kyber: bozulmuş kapsül hata vermez ama anahtarlar uyuşmaz (örtük ret)", async () => {
+  it("Kyber: a corrupted ciphertext does not throw but produces mismatched keys (implicit rejection)", async () => {
     const env = setup();
     await env.controller.handleServerInit(env.newCtx(), { method: "KYBER-768" });
     const clientSide = env.orchestrator.getStrategy("KYBER-768");
@@ -199,7 +199,7 @@ describe("HandshakeController — hata durumları", () => {
     assert.notEqual(toHex(env.session.aesKey as Uint8Array), toHex(clientKey));
   });
 
-  it("anahtar değişimi tekrarlanınca eski anahtar silinir ve yenisi geçerli olur", async () => {
+  it("replacing a key exchange removes the old key and activates the new one", async () => {
     const env = setup();
     await runClientHandshake(env, "ECDH");
     const firstKey = env.session.aesKey as Uint8Array;
@@ -212,8 +212,8 @@ describe("HandshakeController — hata durumları", () => {
   });
 });
 
-describe("HandshakeController — mod seçimi", () => {
-  it("SECURE seçilince anahtar kurulana kadar oturum hazır değildir, INSECURE'de hazırdır", () => {
+describe("HandshakeController — mode selection", () => {
+  it("a SECURE session is not ready until a key is established, while an INSECURE session is ready", () => {
     const env = setup();
     env.controller.handleSetMode(env.newCtx(), { mode: "SECURE" });
     assert.equal(env.last().ok, true);
@@ -226,7 +226,7 @@ describe("HandshakeController — mod seçimi", () => {
   });
 });
 
-describe("HandshakeController — router entegrasyonu", () => {
+describe("HandshakeController — router integration", () => {
   function makeReq(id: string, type: string, data: unknown): Buffer {
     return Buffer.from(
       JSON.stringify({ v: PROTOCOL_VERSION, kind: "req", id, type, ts: Date.now(), data }),
@@ -234,7 +234,7 @@ describe("HandshakeController — router entegrasyonu", () => {
     );
   }
 
-  it("register() üç rotayı bağlar; şema ve controller zinciri çalışır", async () => {
+  it("register() binds all three routes and runs the schema/controller chain", async () => {
     const env = setup();
     const router = new MessageRouter(env.sessionStore, new QuietLogger());
     env.controller.register(router);

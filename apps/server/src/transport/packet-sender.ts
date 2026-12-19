@@ -1,14 +1,14 @@
+import type { ErrorCode } from "@kripto/protocol";
 import type { WebSocket } from "ws";
 
 export interface PacketError {
-  code: string;
+  code: ErrorCode;
   message: string;
-  retryable?: boolean;
 }
 
 /**
- * WebSocket üzerinden standart Envelope (res / push) gönderimi için soyut sözleşme.
- * SocketGateway tarafından implemente edilir.
+ * Abstract contract for sending standard protocol envelopes (`res` / `push`) over WebSocket.
+ * Implemented by `SocketGateway`.
  */
 export interface PacketSender {
   sendRes(
@@ -16,7 +16,7 @@ export interface PacketSender {
     re: string,
     ok: boolean,
     data?: unknown,
-    error?: PacketError
+    error?: PacketError,
   ): void;
 
   sendPush(socket: WebSocket, type: string, data: unknown): void;

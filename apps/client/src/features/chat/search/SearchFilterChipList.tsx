@@ -1,12 +1,12 @@
 import type { SecurityFilter } from "../store/chat-search-store";
+import { SearchFilterChip } from "./SearchFilterChip";
 import {
 	formatDateKeyLabel,
 	MEDIA_CONTENT_LABELS,
 	type MediaContentType,
-	type SearchFilters,
 	SECURITY_FILTER_LABELS,
+	type SearchFilters,
 } from "./search-filters";
-import { SearchFilterChip } from "./SearchFilterChip";
 
 export interface SearchFilterChipListProps {
 	filters: SearchFilters;

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { deriveAesKey } from "../hkdf.ts";
-import { EcdhKeyExchange } from "../ecdh.ts";
+import { deriveAesKey } from "../key-exchange/hkdf.ts";
+import { EcdhKeyExchange } from "../key-exchange/ecdh.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
 describe("ECDH (P-256)", () => {
-	it("istemci ve sunucu aynı ham sırrı ve aynı AES anahtarını üretir", async () => {
+	it("client and server derive the same raw secret and AES key", async () => {
 		const kx = new EcdhKeyExchange();
 
 		// Ağ akışı: istemci önce kendi açık değerini yollar, sunucu kendi değerini döner.
@@ -24,7 +24,7 @@ describe("ECDH (P-256)", () => {
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
 
-	it("ağdaki açık değerler 65 bayt ve 0x04 ile başlar", async () => {
+	it("wire public values are 65 bytes and start with 0x04", async () => {
 		const kx = new EcdhKeyExchange();
 		const client = await kx.clientBegin(null);
 		const init = await kx.initServer();
@@ -34,7 +34,7 @@ describe("ECDH (P-256)", () => {
 		}
 	});
 
-	it("her oturumda farklı ortak sır üretir", async () => {
+	it("derives a different shared secret for each session", async () => {
 		const kx = new EcdhKeyExchange();
 		const secrets: string[] = [];
 		for (let i = 0; i < 2; i++) {
@@ -45,7 +45,7 @@ describe("ECDH (P-256)", () => {
 		assert.notEqual(secrets[0], secrets[1]);
 	});
 
-	it("geçersiz karşı taraf verisini reddeder", async () => {
+	it("rejects invalid peer data", async () => {
 		const kx = new EcdhKeyExchange();
 		const init = await kx.initServer();
 

@@ -1,6 +1,6 @@
 import { useSelector } from "@tanstack/react-store";
 import { Plus, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { setSearchPanelOpen } from "@/app/workspace-ui-store";
 import {
 	Button,
@@ -68,19 +68,12 @@ export function SearchFiltersDialog({ roomId }: SearchFiltersDialogProps) {
 	const [draftSecurity, setDraftSecurity] = useState<SecurityFilter>(
 		() => chatSearchStore.state.searchSecurityFilter,
 	);
-	const [dateRows, setDateRows] = useState<DateFilterKey[]>([]);
+	const [dateRows, setDateRows] = useState<DateFilterKey[]>(() =>
+		DATE_FILTER_ORDER.filter(
+			(key) => chatSearchStore.state.searchFilters[key].trim().length > 0,
+		),
+	);
 	const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
-
-	useEffect(() => {
-		if (!isOpen) return;
-		const { searchFilters, searchSecurityFilter } = chatSearchStore.state;
-		const cloned = cloneSearchFilters(searchFilters);
-		setDraftFilters(cloned);
-		setDraftSecurity(searchSecurityFilter);
-		setDateRows(
-			DATE_FILTER_ORDER.filter((key) => cloned[key].trim().length > 0),
-		);
-	}, [isOpen]);
 
 	const memberOptions = useMemo<MultiSelectOption[]>(() => {
 		const seen = new Set<string>();

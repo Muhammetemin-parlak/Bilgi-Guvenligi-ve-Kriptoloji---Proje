@@ -1,6 +1,5 @@
 import { useSelector } from "@tanstack/react-store";
 import { PanelLeft, Radar } from "lucide-react";
-import { preloadInspectorPanel } from "@/app/inspector-loader";
 import {
 	type RightPanelMode,
 	workspaceUiStore,
@@ -18,6 +17,7 @@ export interface ChatHeaderBarProps {
 	roomExpiresAt: number | null;
 	activeRightPanel: RightPanelMode;
 	onToggleInspectorPanel: () => void;
+	onPreloadInspector?: () => void;
 }
 
 export function ChatHeaderBar({
@@ -27,6 +27,7 @@ export function ChatHeaderBar({
 	roomExpiresAt,
 	activeRightPanel,
 	onToggleInspectorPanel,
+	onPreloadInspector,
 }: ChatHeaderBarProps) {
 	const isSearchPanelOpen = useSelector(
 		workspaceUiStore,
@@ -67,8 +68,8 @@ export function ChatHeaderBar({
 						type="button"
 						variant={isInspectorActive ? "secondary" : "ghost"}
 						size="sm"
-						onMouseEnter={preloadInspectorPanel}
-						onFocus={preloadInspectorPanel}
+						onMouseEnter={onPreloadInspector}
+						onFocus={onPreloadInspector}
 						onClick={onToggleInspectorPanel}
 						aria-label="İnceleyici panelini aç veya kapat"
 						aria-pressed={isInspectorActive}

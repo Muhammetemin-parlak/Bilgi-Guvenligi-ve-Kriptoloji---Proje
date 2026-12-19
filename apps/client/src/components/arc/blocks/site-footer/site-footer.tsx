@@ -34,7 +34,7 @@ export interface SiteFooterNewsletter {
 export interface SiteFooterProps {
   /** `columns` pairs a newsletter with link columns, `minimal` is one quiet row, `logo` ends in a large fading Arc mark. */
   variant?: SiteFooterVariant;
-  brand?: { name: string; href?: string; mark?: ReactNode };
+  brand?: { name: string; href?: string; mark?: ReactNode; hideName?: boolean };
   /** One short line under the brand. */
   tagline?: string;
   columns?: SiteFooterColumn[];
@@ -49,6 +49,8 @@ export interface SiteFooterProps {
   status?: { label: string; tone?: "success" | "warning" | "danger"; href?: string } | null;
   /** Year in the copyright line. */
   year?: number;
+  /** Optional custom bottom watermark rendered in the `logo` variant. */
+  watermark?: ReactNode;
   /** Called for every link that is pressed. Links without an href render as buttons and only call this. */
   onNavigate?: (link: SiteFooterLink) => void;
   className?: string;
@@ -161,25 +163,28 @@ export const SiteFooter = forwardRef<HTMLElement, SiteFooterProps>(function Site
   newsletter = { title: "Get the monthly release notes", description: "One email a month. Unsubscribe anytime." },
   status = { label: "All systems normal", tone: "success" },
   year = new Date().getFullYear(),
+  watermark,
   onNavigate,
   className,
 }, ref) {
   const reduced = !!useReducedMotion();
   const gradientId = useId().replace(/:/g, "");
   const brandNode = <FooterLink link={{ label: brand.name, href: brand.href }} onNavigate={onNavigate} className={styles.brand} />;
-  const brandWithMark = <span className={styles.brandRow}>{brand.mark ?? <ArcMark className={styles.brandMark} />}{brandNode}</span>;
+  const brandWithMark = brand.hideName
+    ? <button type="button" className={styles.brandRow} style={{ border: 0, padding: 0, background: "none", cursor: "pointer" }} onClick={() => onNavigate?.({ label: brand.name, href: brand.href })} aria-label={brand.name}>{brand.mark ?? <ArcMark className={styles.brandMark} />}</button>
+    : <span className={styles.brandRow}>{brand.mark ?? <ArcMark className={styles.brandMark} />}{brandNode}</span>;
   const statusNode = status && (status.href
     ? <a className={styles.status} href={status.href} data-tone={status.tone ?? "success"} onClick={() => onNavigate?.({ label: status.label, href: status.href })}><span className={styles.statusDot} aria-hidden="true" />{status.label}</a>
     : <button type="button" className={styles.status} data-tone={status.tone ?? "success"} onClick={() => onNavigate?.({ label: status.label })}><span className={styles.statusDot} aria-hidden="true" />{status.label}</button>);
-  const socialNode = socials.length > 0 && <ul className={styles.inline} aria-label="Social">{socials.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul>;
+  const socialNode = socials.length > 0 && <ul className={styles.inline} aria-label="Sosyal">{socials.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul>;
   const legalRow = <div className={styles.bottom}>
     <div className={styles.bottomStart}>
       <span className={styles.copyright}>© {year} {brand.name}</span>
-      {legal.length > 0 && <ul className={styles.inline} aria-label="Legal">{legal.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul>}
+      {legal.length > 0 && <ul className={styles.inline} aria-label="Yasal">{legal.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul>}
     </div>
     <div className={styles.bottomEnd}>{statusNode}{socialNode}</div>
   </div>;
-  const columnNav = <nav className={styles.columns} aria-label="Footer">
+  const columnNav = <nav className={styles.columns} aria-label="Alt bilgi">
     {columns.map(column => <div key={column.title} className={styles.column}>
       <h2>{column.title}</h2>
       <ul>{column.links.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul>
@@ -215,8 +220,7 @@ export const SiteFooter = forwardRef<HTMLElement, SiteFooterProps>(function Site
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: .3 }}
       transition={{ duration: reduced ? 0 : .9, ease: enter }}>
-      {/* The top of the arch, drawn oversized and cropped by its viewBox, in the brand gradient and fading toward the bottom edge. */}
-      <svg className={styles.bigMark} viewBox="0 3.5 64 30" fill="none" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" preserveAspectRatio="xMidYMin meet">
+      {watermark ?? <svg className={styles.bigMark} viewBox="0 3.5 64 30" fill="none" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" preserveAspectRatio="xMidYMin meet">
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="0">
             <stop offset="0" style={{ stopColor: "var(--arc-gradient-from)" }} />
@@ -228,7 +232,7 @@ export const SiteFooter = forwardRef<HTMLElement, SiteFooterProps>(function Site
           <path d="M20 48V31c0-8 5-13 12-13s12 5 12 13v17" />
           <path d="M32 38v10" />
         </g>
-      </svg>
+      </svg>}
     </motion.div>}
   </footer>;
 });

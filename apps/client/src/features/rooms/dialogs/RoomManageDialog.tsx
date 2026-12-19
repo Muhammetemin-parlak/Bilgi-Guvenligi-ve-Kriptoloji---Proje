@@ -12,6 +12,7 @@ import type { RoomSummary, SystemMessageTone } from "@/types/domain";
 import {
 	RoomFormFields,
 	type RoomFormValues,
+	RoomNameInput,
 } from "../components/RoomFormFields";
 import { RoomInviteLinkBox } from "../components/RoomInviteLinkBox";
 import { RoomJoinCodeList } from "../components/RoomJoinCodeList";
@@ -20,7 +21,7 @@ import {
 	getDefaultBanner,
 	roomNameSchema,
 	ttlToValue,
-	validateRoomFormOnSubmit,
+	validateRoomNameField,
 	valueToTtl,
 } from "../lib/room-presets";
 import {
@@ -74,9 +75,6 @@ function RoomManageForm({
 			ttlValue: ttlToValue(room.ttlMs),
 			isPrivate: room.visibility === "private",
 		} as RoomFormValues,
-		validators: {
-			onSubmit: validateRoomFormOnSubmit,
-		},
 		onSubmit: ({ value }) => {
 			const trimmedName = roomNameSchema.parse(value.name);
 			const ttlMs = valueToTtl(value.ttlValue);
@@ -131,20 +129,39 @@ function RoomManageForm({
 				fade={16}
 				label="Oda ayarları"
 			>
-				<form.Subscribe
-					selector={(state) => ({
-						values: state.values,
-						nameError: state.fieldMeta.name?.errors[0],
-					})}
+				<form.Field
+					name="name"
+					validators={{ onSubmit: validateRoomNameField }}
 				>
-					{({ values, nameError }) => (
-						<RoomFormFields
-							values={values}
-							nameError={nameError ? String(nameError) : undefined}
-							onChange={(field, value) =>
-								form.setFieldValue(field, value as never)
-							}
-						/>
+					{(field) => {
+						const nameError =
+							field.state.meta.errors.length > 0
+								? String(field.state.meta.errors[0])
+								: undefined;
+						return (
+							<RoomNameInput
+								value={field.state.value}
+								error={nameError}
+								onBlur={field.handleBlur}
+								onChange={field.handleChange}
+							/>
+						);
+					}}
+				</form.Field>
+
+				<form.Subscribe selector={(state) => state.values}>
+					{(values) => (
+						<form.Subscribe selector={(state) => state.isSubmitting}>
+							{(isSubmitting) => (
+								<RoomFormFields
+									values={values}
+									disabled={isSubmitting}
+									onChange={(field, value) =>
+										form.setFieldValue(field, value as never)
+									}
+								/>
+							)}
+						</form.Subscribe>
 					)}
 				</form.Subscribe>
 
@@ -192,14 +209,23 @@ function RoomManageForm({
 				</div>
 			</ScrollArea>
 
-			<div className="mt-4 flex items-center justify-end gap-2.5 border-t border-border pt-4">
-				<Button type="button" variant="secondary" onClick={onClose}>
-					İptal
-				</Button>
-				<Button type="submit" variant="primary">
-					Kaydet
-				</Button>
-			</div>
+			<form.Subscribe selector={(state) => state.isSubmitting}>
+				{(isSubmitting) => (
+					<div className="mt-4 flex items-center justify-end gap-2.5 border-t border-border pt-4">
+						<Button
+							type="button"
+							variant="secondary"
+							disabled={isSubmitting}
+							onClick={onClose}
+						>
+							İptal
+						</Button>
+						<Button type="submit" variant="primary" loading={isSubmitting}>
+							Kaydet
+						</Button>
+					</div>
+				)}
+			</form.Subscribe>
 		</form>
 	);
 }

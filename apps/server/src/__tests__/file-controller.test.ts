@@ -131,7 +131,7 @@ async function setup(engineMode: AesEngineMode = "MANUAL") {
       if (mode === "SECURE") {
         const ivBytes = new Uint8Array(16).fill(index + 1);
         iv = encodeBase64(ivBytes);
-        payload = encodeBase64(cipher.encrypt(chunk, KEYS[from] as Uint8Array, ivBytes));
+        payload = encodeBase64(await cipher.encrypt(chunk, KEYS[from] as Uint8Array, ivBytes));
       }
       chunkResponses.push(await send(from, FILE_ROUTES.chunk, { transferId, chunkIndex: index, iv, payload }));
     }
@@ -140,7 +140,7 @@ async function setup(engineMode: AesEngineMode = "MANUAL") {
   };
 
   /** Alıcı istemcinin indirdiği dilimleri çözüp birleştirir. */
-  const collectDownload = (id: string, transferId: string) => {
+  const collectDownload = async (id: string, transferId: string) => {
     const key = KEYS[id] as Uint8Array;
     const parts: Uint8Array[] = [];
     const ivs: string[] = [];
@@ -151,7 +151,7 @@ async function setup(engineMode: AesEngineMode = "MANUAL") {
         parts.push(body);
       } else {
         ivs.push(p.data.iv);
-        parts.push(cipher.decrypt(body, key, decodeBase64(p.data.iv) as Uint8Array));
+        parts.push(await cipher.decrypt(body, key, decodeBase64(p.data.iv) as Uint8Array));
       }
     }
     return { file: Buffer.concat(parts), ivs, chunkPushes };
@@ -160,8 +160,8 @@ async function setup(engineMode: AesEngineMode = "MANUAL") {
   return { storage, pushes, responses, sockets, sessionStore, logger, cipher, send, makeSecure, pushesTo, upload, collectDownload };
 }
 
-describe("FileController — INSECURE mod uçtan uca", () => {
-  it("yükleme, özet doğrulama, file.available ve indirme dosyayı bayt bayt aynı geri verir", async () => {
+describe("FileController — INSECURE mode end-to-end", () => {
+  it("upload, digest verification, file.available, and download reproduce the exact file bytes", async () => {
     const env = await setup();
     const file = makeFile(150_000); // 3 dilim
     const { start, chunkResponses, end } = await env.upload("a", "f-1", file);
@@ -187,12 +187,12 @@ describe("FileController — INSECURE mod uçtan uca", () => {
     const types = env.pushesTo("b").map((p) => p.type).filter((t) => t.startsWith("file.") && t !== "file.available");
     assert.deepEqual(types, ["file.start", "file.chunk", "file.chunk", "file.chunk", "file.end"]);
 
-    const { file: downloaded } = env.collectDownload("b", "f-1");
+    const { file: downloaded } = await env.collectDownload("b", "f-1");
     assert.equal(sha256(downloaded), sha256(file));
     assert.equal(downloaded.length, file.length);
   });
 
-  it("`to` boşsa dosya duyurusu gönderen hariç herkese gider", async () => {
+  it("broadcasts file announcements to everyone except the sender when `to` is empty", async () => {
     const env = await setup();
     const { end } = await env.upload("a", "f-2", makeFile(1000), { to: null });
     assert.equal(end?.ok, true);
@@ -203,8 +203,8 @@ describe("FileController — INSECURE mod uçtan uca", () => {
 });
 
 for (const engineMode of ["MANUAL", "LIBRARY"] as AesEngineMode[]) {
-  describe(`FileController — SECURE mod (${engineMode} AES)`, () => {
-    it("dilimler gönderenin anahtarıyla çözülür, alıcıya kendi anahtarı ve her dilim için yeni IV ile gider", async () => {
+  describe(`FileController — SECURE mode (${engineMode} AES)`, () => {
+    it("decrypts chunks with the sender's key and sends them to the recipient with their key and a new IV per chunk", async () => {
       const env = await setup(engineMode);
       env.makeSecure("a");
       env.makeSecure("b");
@@ -215,14 +215,14 @@ for (const engineMode of ["MANUAL", "LIBRARY"] as AesEngineMode[]) {
 
       const dl = await env.send("b", FILE_ROUTES.download, { transferId: "f-3" });
       assert.deepEqual(dl.data, { complete: true });
-      const { file: downloaded, ivs, chunkPushes } = env.collectDownload("b", "f-3");
+      const { file: downloaded, ivs, chunkPushes } = await env.collectDownload("b", "f-3");
       assert.equal(sha256(downloaded), sha256(file));
       assert.equal(new Set(ivs).size, 3, "her dilim farklı IV ile şifrelenmeli");
       assert.equal(chunkPushes[0]?.data.mode === undefined, true);
 
       // Gönderenin yükleme şifreli metni ile alıcıya giden aynı olmamalı.
       const senderCipher0 = encodeBase64(
-        env.cipher.encrypt(file.subarray(0, FILE_CHUNK_SIZE_BYTES), KEYS.a as Uint8Array, new Uint8Array(16).fill(1))
+        await env.cipher.encrypt(file.subarray(0, FILE_CHUNK_SIZE_BYTES), KEYS.a as Uint8Array, new Uint8Array(16).fill(1))
       );
       assert.notEqual(chunkPushes[0]?.data.payload, senderCipher0);
     });
@@ -236,8 +236,8 @@ async function readStored(storage: FileStorageService, transferId: string): Prom
   return Buffer.concat(parts);
 }
 
-describe("FileController — hata durumları", () => {
-  it("yanlış SHA-256: file.end FILE_HASH_MISMATCH döner, dosya kaydedilmez ve indirilemez", async () => {
+describe("FileController — error cases", () => {
+  it("wrong SHA-256: file.end returns FILE_HASH_MISMATCH and the file is neither saved nor downloadable", async () => {
     const env = await setup();
     const { end } = await env.upload("a", "f-4", makeFile(2000), { sha: "0".repeat(64) });
     assert.equal(end?.error?.code, "FILE_HASH_MISMATCH");
@@ -247,7 +247,7 @@ describe("FileController — hata durumları", () => {
     assert.equal(dl.error?.code, "TARGET_NOT_FOUND");
   });
 
-  it("totalChunks boyutla uyuşmazsa INVALID_PAYLOAD, çok büyük dosya reddedilir", async () => {
+  it("returns INVALID_PAYLOAD when totalChunks does not match the size and rejects oversized files", async () => {
     const env = await setup();
     const bad = await env.send("a", FILE_ROUTES.start, {
       transferId: "f-5", to: "b", fileName: "x.pdf", mimeType: "application/pdf",
@@ -263,7 +263,7 @@ describe("FileController — hata durumları", () => {
     assert.equal(tooBig.error?.code, "INVALID_PAYLOAD");
   });
 
-  it("sıra dışı parça ve eksik parçayla file.end INVALID_PAYLOAD döner", async () => {
+  it("file.end returns INVALID_PAYLOAD for out-of-order or missing chunks", async () => {
     const env = await setup();
     const file = makeFile(150_000);
     const chunks = splitChunks(file);
@@ -283,7 +283,7 @@ describe("FileController — hata durumları", () => {
     assert.equal(early.error?.code, "INVALID_PAYLOAD");
   });
 
-  it("başkasının aktarımına parça eklenemez, bilinmeyen transferId reddedilir", async () => {
+  it("rejects chunks added to another user's transfer and unknown transferIds", async () => {
     const env = await setup();
     await env.send("a", FILE_ROUTES.start, {
       transferId: "f-8", to: "b", fileName: "x.pdf", mimeType: "application/pdf",
@@ -297,7 +297,7 @@ describe("FileController — hata durumları", () => {
     assert.equal(unknown.error?.code, "INVALID_PAYLOAD");
   });
 
-  it("aynı transferId ikinci kez başlatılamaz", async () => {
+  it("does not allow the same transferId to be started twice", async () => {
     const env = await setup();
     const first = await env.upload("a", "f-9", makeFile(100));
     assert.equal(first.end?.ok, true);
@@ -305,7 +305,7 @@ describe("FileController — hata durumları", () => {
     assert.equal(again.start.error?.code, "INVALID_PAYLOAD");
   });
 
-  it("indirme yetkisi: yalnızca hedef alıcı indirebilir; gönderen ve üçüncü kişi TARGET_NOT_FOUND alır", async () => {
+  it("download authorization: only the recipient can download; the sender and third parties receive TARGET_NOT_FOUND", async () => {
     const env = await setup();
     await env.upload("a", "f-10", makeFile(500), { to: "b" });
     assert.equal((await env.send("c", FILE_ROUTES.download, { transferId: "f-10" })).error?.code, "TARGET_NOT_FOUND");
@@ -315,14 +315,14 @@ describe("FileController — hata durumları", () => {
     assert.equal((await env.send("b", FILE_ROUTES.download, { transferId: "f-10" })).ok, true);
   });
 
-  it("alıcı yoksa file.start TARGET_NOT_FOUND döner ve aktarım açılmaz", async () => {
+  it("file.start returns TARGET_NOT_FOUND and does not start a transfer when the recipient is missing", async () => {
     const env = await setup();
     const res = await env.upload("a", "f-11", makeFile(100), { to: "yok" });
     assert.equal(res.start.error?.code, "TARGET_NOT_FOUND");
     assert.equal(env.storage.getFileRecord("f-11"), undefined);
   });
 
-  it("mod uyuşmazlığı ve anahtarsız SECURE oturum reddedilir", async () => {
+  it("rejects mode mismatches and SECURE sessions without keys", async () => {
     const env = await setup();
     const wrongMode = await env.upload("a", "f-12", makeFile(100), { mode: "SECURE" });
     assert.equal(wrongMode.start.error?.code, "MODE_MISMATCH");
@@ -332,7 +332,7 @@ describe("FileController — hata durumları", () => {
     assert.equal(noKey.start.error?.code, "HANDSHAKE_REQUIRED");
   });
 
-  it("SECURE bozuk dilim DECRYPT_FAILED, geçersiz Base64 / IV INVALID_PAYLOAD döner", async () => {
+  it("SECURE mode returns DECRYPT_FAILED for corrupted chunks and INVALID_PAYLOAD for invalid Base64 or IVs", async () => {
     const env = await setup();
     env.makeSecure("a");
     env.makeSecure("b");

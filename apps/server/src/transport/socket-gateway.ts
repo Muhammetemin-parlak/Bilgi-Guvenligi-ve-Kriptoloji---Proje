@@ -1,16 +1,15 @@
 import type { IncomingMessage } from "node:http";
-import { WebSocketServer, WebSocket } from "ws";
 import {
   createPush,
   createResError,
   createResSuccess,
   MAX_FRAME_BYTES,
-  type ErrorCode,
 } from "@kripto/protocol";
-import type { PacketError, PacketSender } from "./packet-sender.ts";
-import type { SessionStore } from "../store/session-store.ts";
-import type { MessageRouter } from "../router/message-router.ts";
+import { WebSocket, WebSocketServer } from "ws";
 import type { ServerLogger } from "../core/server-logger.ts";
+import type { MessageRouter } from "../router/message-router.ts";
+import type { SessionStore } from "../store/session-store.ts";
+import type { PacketError, PacketSender } from "./packet-sender.ts";
 
 export class SocketGateway implements PacketSender {
   private wss: WebSocketServer | null = null;
@@ -18,18 +17,35 @@ export class SocketGateway implements PacketSender {
   private readonly sessionStore: SessionStore;
   private readonly router: MessageRouter;
   private readonly logger: ServerLogger;
+  private onDisconnectHandler: ((clientId: string) => void) | null = null;
 
   constructor(
     sessionStore: SessionStore,
     router: MessageRouter,
-    logger: ServerLogger
+    logger: ServerLogger,
   ) {
     this.sessionStore = sessionStore;
     this.router = router;
     this.logger = logger;
   }
 
+  public setOnDisconnect(handler: ((clientId: string) => void) | null): void {
+    this.onDisconnectHandler = handler;
+  }
+
+  public getBoundPort(): number | null {
+    const address = this.wss?.address();
+    if (address && typeof address === "object" && "port" in address) {
+      return address.port;
+    }
+    return null;
+  }
+
   public listen(port: number, host = "0.0.0.0"): Promise<void> {
+    if (this.wss) {
+      return Promise.reject(new Error("SocketGateway zaten dinliyor."));
+    }
+
     return new Promise((resolve, reject) => {
       const wss = new WebSocketServer({
         port,
@@ -39,12 +55,20 @@ export class SocketGateway implements PacketSender {
 
       this.wss = wss;
 
-      wss.once("listening", () => {
-        resolve();
-      });
-
-      wss.once("error", (err) => {
+      const onStartupError = (err: Error) => {
+        if (this.wss === wss) {
+          this.wss = null;
+        }
         reject(err);
+      };
+
+      wss.once("error", onStartupError);
+      wss.once("listening", () => {
+        wss.off("error", onStartupError);
+        wss.on("error", (err) => {
+          this.logger.logError("gateway", err);
+        });
+        resolve();
       });
 
       wss.on("connection", (socket, req) => {
@@ -61,6 +85,12 @@ export class SocketGateway implements PacketSender {
       }
       const server = this.wss;
       this.wss = null;
+      this.messageQueues.clear();
+
+      for (const client of server.clients) {
+        client.terminate();
+      }
+
       server.close((err) => {
         if (err) {
           reject(err);
@@ -76,7 +106,7 @@ export class SocketGateway implements PacketSender {
     re: string,
     ok: boolean,
     data?: unknown,
-    error?: PacketError
+    error?: PacketError,
   ): void {
     if (socket.readyState !== WebSocket.OPEN) {
       return;
@@ -85,8 +115,8 @@ export class SocketGateway implements PacketSender {
       ? createResSuccess(re, data ?? {})
       : createResError(
           re,
-          (error?.code as ErrorCode) ?? "BAD_FRAME",
-          error?.message ?? "Bilinmeyen hata"
+          error?.code ?? "BAD_FRAME",
+          error?.message ?? "Bilinmeyen hata",
         );
 
     socket.send(JSON.stringify(envelope));
@@ -108,7 +138,18 @@ export class SocketGateway implements PacketSender {
   }
 
   private handleConnection(socket: WebSocket, req: IncomingMessage): void {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      this.sendRes(socket, "", false, undefined, {
+        code: "BAD_FRAME",
+        message: "Geçersiz bağlantı URL'si.",
+      });
+      socket.close(1008, "Geçersiz URL");
+      return;
+    }
+
     const clientId = url.searchParams.get("clientId")?.trim();
     const name = url.searchParams.get("name")?.trim() || clientId || "Anonim";
 
@@ -121,7 +162,18 @@ export class SocketGateway implements PacketSender {
       return;
     }
 
+    const previous = this.sessionStore.get(clientId);
     this.sessionStore.upsert(clientId, name, socket);
+    if (previous && previous.socket !== socket) {
+      this.messageQueues.delete(previous.socket);
+      if (
+        previous.socket.readyState === WebSocket.OPEN ||
+        previous.socket.readyState === WebSocket.CONNECTING
+      ) {
+        previous.socket.close(1000, "Yeni bağlantı açıldı");
+      }
+    }
+
     this.logger.logConnection(clientId, "CONNECTED", name);
     this.broadcastClientList();
 
@@ -150,6 +202,11 @@ export class SocketGateway implements PacketSender {
       .then(() => this.router.dispatch(socket, clientId, raw, this))
       .catch((err) => {
         this.logger.logError(`queue:${clientId}`, err);
+      })
+      .finally(() => {
+        if (this.messageQueues.get(socket) === next) {
+          this.messageQueues.delete(socket);
+        }
       });
 
     this.messageQueues.set(socket, next);
@@ -161,6 +218,7 @@ export class SocketGateway implements PacketSender {
     if (removed) {
       this.logger.logConnection(clientId, "DISCONNECTED");
       this.broadcastClientList();
+      this.onDisconnectHandler?.(clientId);
     }
   }
 }

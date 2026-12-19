@@ -65,11 +65,13 @@ export const FileTransferCard = memo(function FileTransferCard({
 		item.mode,
 		item.aesEngine,
 	);
-	const statusText = isCompleted
-		? item.direction === "upload"
-			? "Yüklendi"
-			: "İndirildi"
-		: "İndirilmeye hazır";
+	const statusText = isFailed
+		? "Aktarım başarısız"
+		: isCompleted
+			? item.direction === "upload"
+				? "Yüklendi"
+				: "İndirildi"
+			: "İndirilmeye hazır";
 
 	return (
 		<TransferCardFrame
@@ -98,7 +100,7 @@ export const FileTransferCard = memo(function FileTransferCard({
 			}
 			actions={
 				<div className="flex min-w-0 shrink-0 items-center gap-1.5">
-					{!isTransferring && !isFailed ? (
+					{!isTransferring ? (
 						<Popover
 							open={showDetails}
 							onOpenChange={setShowDetails}
@@ -106,7 +108,12 @@ export const FileTransferCard = memo(function FileTransferCard({
 						>
 							<PopoverAnchor asChild>
 								<div className="flex min-w-0 shrink-0 items-center gap-1.5">
-									<div className="pointer-events-none flex items-center gap-1.5 opacity-0 transition-opacity group-hover/file:pointer-events-auto group-hover/file:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+									<div
+										className={cn(
+											"pointer-events-none flex items-center gap-1.5 opacity-0 transition-opacity group-hover/file:pointer-events-auto group-hover/file:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+											showDetails && "pointer-events-auto opacity-100",
+										)}
+									>
 										<PopoverTrigger asChild>
 											<Button
 												type="button"
@@ -133,7 +140,7 @@ export const FileTransferCard = memo(function FileTransferCard({
 											</Button>
 										) : null}
 									</div>
-									{canDownload ? (
+									{canDownload && !isFailed ? (
 										<Button
 											type="button"
 											variant="ghost"
@@ -178,9 +185,22 @@ export const FileTransferCard = memo(function FileTransferCard({
 									/>
 								</dd>
 								<dt className="text-muted-foreground">Durum</dt>
-								<dd className="min-w-0 truncate text-right text-foreground">
+								<dd
+									className={cn(
+										"min-w-0 truncate text-right",
+										isFailed ? "text-destructive" : "text-foreground",
+									)}
+								>
 									{statusText}
 								</dd>
+								{isFailed && item.errorReason ? (
+									<>
+										<dt className="text-muted-foreground">Hata</dt>
+										<dd className="min-w-0 break-words text-right text-destructive">
+											{item.errorReason}
+										</dd>
+									</>
+								) : null}
 								{item.description ? (
 									<>
 										<dt className="text-muted-foreground">Açıklama</dt>

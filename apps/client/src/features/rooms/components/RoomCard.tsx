@@ -22,26 +22,35 @@ const FALLBACK_DESCRIPTION = "Bu oda için henüz açıklama eklenmedi.";
 export interface RoomCardProps {
 	room: RoomSummary;
 	isJoined: boolean;
-	onJoin: (roomId: string) => JoinResult;
+	onJoin: (roomId: string) => JoinResult | Promise<JoinResult>;
 }
 
 /** A lobby room card: clicking the card opens a quick look, the footer action enters the room. */
 export function RoomCard({ room, isJoined, onJoin }: RoomCardProps) {
 	const navigate = useNavigate();
 	const [joinError, setJoinError] = useState<string | null>(null);
+	const [isJoining, setIsJoining] = useState(false);
 	const isPrivate = room.visibility === "private";
 	const isSecure = room.mode === "SECURE";
 	const modeLabel = SECURITY_MODE_SHORT_LABELS[room.mode];
 	const statusText = isPrivate ? `${modeLabel} · Özel oda` : modeLabel;
 
-	function enterRoom() {
-		const result = onJoin(room.id);
-		if (!result.ok) {
-			setJoinError(result.error);
+	async function enterRoom() {
+		if (isJoining) {
 			return;
 		}
+		setIsJoining(true);
 		setJoinError(null);
-		void navigate({ to: "/rooms/$roomId", params: { roomId: room.id } });
+		try {
+			const result = await onJoin(room.id);
+			if (!result.ok) {
+				setJoinError(result.error);
+				return;
+			}
+			await navigate({ to: "/rooms/$roomId", params: { roomId: room.id } });
+		} finally {
+			setIsJoining(false);
+		}
 	}
 
 	return (
@@ -76,7 +85,7 @@ export function RoomCard({ room, isJoined, onJoin }: RoomCardProps) {
 			status={isPrivate ? "Özel oda" : undefined}
 			details={
 				<div className="space-y-3">
-					<p className="text-sm leading-relaxed text-muted-foreground">
+					<p className="min-w-0 max-w-full text-sm leading-relaxed wrap-anywhere text-muted-foreground">
 						{room.description ?? FALLBACK_DESCRIPTION}
 					</p>
 					<dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
@@ -124,14 +133,17 @@ export function RoomCard({ room, isJoined, onJoin }: RoomCardProps) {
 					type="button"
 					variant="secondary"
 					size="sm"
+					disabled={isJoining}
 					aria-label={
 						isJoined
 							? `${room.name} odasına devam et`
 							: `${room.name} odasına gir`
 					}
-					onClick={enterRoom}
+					onClick={() => void enterRoom()}
 				>
-					<span>{isJoined ? "Devam et" : "Gir"}</span>
+					<span>
+						{isJoining ? "Katılınıyor..." : isJoined ? "Devam et" : "Gir"}
+					</span>
 					<ArrowRight className="h-4 w-4" aria-hidden="true" />
 				</Button>
 			}

@@ -64,18 +64,11 @@ export function buildRoomInviteUrl(roomId: string, code?: string): string {
 	return `${origin}/rooms/${roomId}${query}`;
 }
 
-export function validateRoomFormOnSubmit({
+export function validateRoomNameField({
 	value,
 }: {
-	value: { name: string };
-}): { fields: { name: string | undefined } } | undefined {
-	const parsed = roomNameSchema.safeParse(value.name);
-	if (!parsed.success) {
-		return {
-			fields: {
-				name: parsed.error.issues[0]?.message,
-			},
-		};
-	}
-	return undefined;
+	value: string;
+}): string | undefined {
+	const parsed = roomNameSchema.safeParse(value);
+	return parsed.success ? undefined : parsed.error.issues[0]?.message;
 }

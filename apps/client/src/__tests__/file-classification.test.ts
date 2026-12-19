@@ -5,6 +5,7 @@ import {
 	deriveMimeTypeFromFilename,
 	EXTENSION_MIME_MAP,
 	getFileExtension,
+	isPreviewableImageFile,
 } from "../lib/file-classification.ts";
 
 describe("file classification", () => {
@@ -40,5 +41,34 @@ describe("file classification", () => {
 		assert.equal(classifyFile("main.go"), "code");
 		assert.equal(classifyFile("slides.pptx"), "document");
 		assert.equal(classifyFile("setup.exe"), "file");
+	});
+
+	it("identifies browser-previewable images separately from non-web images and archives", () => {
+		assert.equal(isPreviewableImageFile("photo.jpg", "image/jpeg"), true);
+		assert.equal(
+			isPreviewableImageFile("shot.png", "application/octet-stream"),
+			true,
+		);
+		assert.equal(isPreviewableImageFile("anim.webp", ""), true);
+		assert.equal(isPreviewableImageFile("banner.avif", "image/avif"), true);
+		assert.equal(isPreviewableImageFile("clip.gif", "image/gif"), true);
+
+		assert.equal(
+			isPreviewableImageFile("design.psd", "image/vnd.adobe.photoshop"),
+			false,
+		);
+		assert.equal(isPreviewableImageFile("sensor.raw", "image/x-raw"), false);
+		assert.equal(
+			isPreviewableImageFile("heic-photo.heic", "image/heic"),
+			false,
+		);
+		assert.equal(
+			isPreviewableImageFile("report.pdf", "application/pdf"),
+			false,
+		);
+		assert.equal(
+			isPreviewableImageFile("bundle.zip", "application/zip"),
+			false,
+		);
 	});
 });

@@ -35,15 +35,18 @@ const ImageCollageCell = memo(function ImageCollageCell({
 	onInspect,
 }: ImageCollageCellProps) {
 	const previewUrl = useTransferPreviewUrl(item.transferId);
+	const isPendingOrTransferring =
+		item.status === "pending" || item.status === "transferring";
 	const isTransferring = item.status === "transferring";
 
 	return (
 		<div
+			data-entry-id={index > 0 ? item.transferId : undefined}
 			className={cn(
 				"group/cell relative overflow-hidden",
 				single ? "w-fit max-w-full" : "h-full min-h-0 w-full",
 				roundedClass,
-				isTransferring && "box-shimmer",
+				isPendingOrTransferring && "box-shimmer",
 				className,
 			)}
 		>
@@ -63,7 +66,7 @@ const ImageCollageCell = memo(function ImageCollageCell({
 							single
 								? "h-auto max-h-80 w-auto max-w-full rounded-2xl object-contain sm:max-h-96 sm:max-w-md"
 								: "h-full w-full object-cover",
-							isTransferring && "opacity-75",
+							isPendingOrTransferring && "opacity-75",
 						)}
 					/>
 				</button>

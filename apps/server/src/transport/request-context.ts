@@ -1,6 +1,7 @@
+import type { ErrorCode } from "@kripto/protocol";
 import type { WebSocket } from "ws";
-import type { Session } from "../store/session";
-import type { PacketSender } from "./packet-sender";
+import type { Session } from "../store/session.ts";
+import type { PacketSender } from "./packet-sender.ts";
 
 export class RequestContext {
   public readonly clientId: string;
@@ -23,27 +24,20 @@ export class RequestContext {
     this.sender = params.sender;
   }
 
-  /**
-   * İsteği gönderen istemciye başarılı (ok: true) yanıt (res) döner.
-   */
+  /** Sends a success (`ok: true`) response envelope to the requesting socket. */
   public replyOk(data?: unknown): void {
     this.sender.sendRes(this.socket, this.reqId, true, data);
   }
 
-  /**
-   * İsteği gönderen istemciye standart hata (ok: false) yanıtı (res) döner.
-   */
-  public replyError(code: string, message: string, retryable = false): void {
+  /** Sends a protocol error (`ok: false`) response envelope to the requesting socket. */
+  public replyError(code: ErrorCode, message: string): void {
     this.sender.sendRes(this.socket, this.reqId, false, undefined, {
       code,
       message,
-      retryable,
     });
   }
 
-  /**
-   * Hedef sokete (örneğin diğer istemciye) anlık bildirim (push) gönderir.
-   */
+  /** Sends a push notification envelope to the target socket. */
   public push(targetSocket: WebSocket, type: string, data: unknown): void {
     this.sender.sendPush(targetSocket, type, data);
   }
