@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { groupTimelineEntries } from "../features/chat/timeline/timeline-grouping.ts";
+import {
+	findOldestMessageCursor,
+	groupTimelineEntries,
+} from "../features/chat/timeline/timeline-grouping.ts";
 import { isPreviewableImageFile } from "../lib/file-classification.ts";
 import type { FileTransferItem, TimelineEntry } from "../types/domain.ts";
 
@@ -176,5 +179,61 @@ describe("timeline image-batch grouping", () => {
 		if (grouped[0]?.kind === "image-batch") {
 			assert.equal(grouped[0].items.length, 2);
 		}
+	});
+});
+
+describe("findOldestMessageCursor", () => {
+	it("skips leading standalone transfers and system notices to select the first real message", () => {
+		const baseTs = 1_700_000_000_000;
+		const transferItem = makeTransfer({
+			transferId: "file-hist-1",
+			timestamp: baseTs,
+		});
+		const entries: TimelineEntry[] = [
+			{
+				kind: "transfer",
+				id: transferItem.transferId,
+				timestamp: transferItem.timestamp,
+				item: transferItem,
+			},
+			{
+				kind: "message",
+				id: "sys-1",
+				timestamp: baseTs + 500,
+				item: {
+					id: "sys-1",
+					roomId: "room-1",
+					from: "system",
+					fromName: "Sistem",
+					mode: "SECURE",
+					text: "Odaya katıldınız.",
+					timestamp: baseTs + 500,
+					status: "sent",
+					isSystem: true,
+				},
+			},
+			{
+				kind: "message",
+				id: "msg-server-1",
+				timestamp: baseTs + 1_000,
+				item: {
+					id: "msg-server-1",
+					roomId: "room-1",
+					from: "alice",
+					fromName: "Alice",
+					mode: "SECURE",
+					text: "ilk gerçek mesaj",
+					timestamp: baseTs + 1_000,
+					status: "sent",
+				},
+			},
+		];
+
+		assert.deepEqual(findOldestMessageCursor(entries), {
+			beforeId: "msg-server-1",
+			beforeTimestamp: baseTs + 1_000,
+		});
+		assert.equal(findOldestMessageCursor(entries.slice(0, 2)), undefined);
+		assert.equal(findOldestMessageCursor([]), undefined);
 	});
 });

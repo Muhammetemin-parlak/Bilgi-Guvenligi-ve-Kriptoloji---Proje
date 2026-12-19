@@ -161,10 +161,6 @@ export interface RelayClientAdapter {
 	onStatusChange(listener: (status: SessionStatus) => void): () => void;
 }
 
-export function getConfiguredRelayMode(): RelayMode {
-	return "ws";
-}
-
 let relayAdapter: RelayClientAdapter | null = null;
 let relayAdapterFactory: (() => RelayClientAdapter) | null = null;
 
@@ -172,10 +168,6 @@ export function setRelayAdapterFactory(
 	factory: (() => RelayClientAdapter) | null,
 ): void {
 	relayAdapterFactory = factory;
-}
-
-export function setRelayAdapter(adapter: RelayClientAdapter | null): void {
-	relayAdapter = adapter;
 }
 
 // singleton instance of the relay adapter, created lazily on first use

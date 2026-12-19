@@ -1,10 +1,8 @@
-import type { SecurityMode } from "@kripto/protocol";
 import { useSelector } from "@tanstack/react-store";
 import {
 	ArrowUp,
 	Check,
 	ChevronUp,
-	Lock,
 	Paperclip,
 	ShieldAlert,
 	ShieldCheck,
@@ -16,7 +14,6 @@ import {
 	type Ref,
 	type SubmitEvent,
 	useCallback,
-	useEffect,
 	useImperativeHandle,
 	useRef,
 	useState,
@@ -34,8 +31,7 @@ import { ComposerErrorBanner } from "./ComposerErrorBanner";
 import { extractFilesFromDataTransfer } from "./composer-clipboard";
 import {
 	type ComposerEncryptionOption,
-	followEnginePreference,
-	resolveRoomEncryption,
+	resolveComposerEncryption,
 } from "./composer-encryption";
 import { validateIncomingFiles } from "./composer-validation";
 import { StagedAttachmentTray } from "./StagedAttachmentTray";
@@ -55,8 +51,6 @@ export interface ChatComposerSubmitPayload {
 export interface ChatComposerProps {
 	roomId: string;
 	onSubmit: (payload: ChatComposerSubmitPayload) => void;
-	roomPolicy?: SecurityMode;
-	defaultEncryption?: ComposerEncryptionOption;
 	placeholder?: string;
 	disabled?: boolean;
 	className?: string;
@@ -90,14 +84,13 @@ const EMPTY_FILES: File[] = [];
 export function ChatComposer({
 	roomId,
 	onSubmit,
-	roomPolicy,
-	defaultEncryption,
 	placeholder = "Mesaj yazın veya dosya ekleyin...",
 	disabled = false,
 	className,
 	ref,
 }: ChatComposerProps) {
 	const sessionEngine = useSelector(sessionStore, (state) => state.aesEngine);
+	const sessionMode = useSelector(sessionStore, (state) => state.mode);
 	const draft = useSelector(
 		chatUiStore,
 		(state) => state.rooms[roomId]?.draft ?? "",
@@ -106,13 +99,7 @@ export function ChatComposer({
 		chatUiStore,
 		(state) => state.rooms[roomId]?.attachedFiles ?? EMPTY_FILES,
 	);
-	const isPolicyLockedSecure = roomPolicy === "SECURE";
-	const [encryption, setEncryption] = useState<ComposerEncryptionOption>(() => {
-		const initial = defaultEncryption ?? sessionEngine;
-		return roomPolicy === "SECURE" && initial === "NONE"
-			? sessionEngine
-			: initial;
-	});
+
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [fileError, setFileError] = useState<string | null>(null);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -121,30 +108,16 @@ export function ChatComposer({
 
 	const isMultiline = useAutoResizeTextarea(textareaRef, draft, null);
 
-	useEffect(() => {
-		if (!defaultEncryption) {
-			return;
-		}
-		setEncryption(defaultEncryption);
-	}, [defaultEncryption]);
-
-	useEffect(() => {
-		setEncryption((current) => followEnginePreference(current, sessionEngine));
-	}, [sessionEngine]);
-
 	useDismissibleLayer({
 		open: menuOpen,
 		onClose: () => setMenuOpen(false),
 		refs: [menuRef],
 	});
 
+	const resolution = resolveComposerEncryption(sessionMode, sessionEngine);
+	const effectiveEncryption = resolution.encryption;
 	const canSend =
 		!disabled && (draft.trim().length > 0 || attachedFiles.length > 0);
-	const effectiveEncryption = resolveRoomEncryption(
-		encryption,
-		roomPolicy,
-		sessionEngine,
-	);
 
 	const setDraft = useCallback(
 		(value: string) =>
@@ -250,10 +223,9 @@ export function ChatComposer({
 	}
 
 	function handleSelectEncryption(option: ComposerEncryptionOption) {
-		if (isPolicyLockedSecure && option === "NONE") {
+		if (resolution.options[option].disabled) {
 			return;
 		}
-		setEncryption(option);
 		if (option !== "NONE") {
 			setAesEngine(option);
 		}
@@ -376,33 +348,29 @@ export function ChatComposer({
 									className="absolute right-0 bottom-full z-30 mb-2 w-64 space-y-0.5 rounded-xl border border-border bg-surface-3 p-1.5 shadow-xl"
 								>
 									{ENCRYPTION_OPTIONS.map((option) => {
+										const optionState = resolution.options[option.value];
+										const isDisabled = optionState.disabled;
 										const isSelected = option.value === effectiveEncryption;
 										const optionInsecure = option.value === "NONE";
-										const isLockedOption =
-											optionInsecure && isPolicyLockedSecure;
-										const description = isLockedOption
-											? "Oda politikası gereği kilitli (AES-128 zorunlu)"
-											: option.description;
 										return (
 											<button
 												key={option.value}
 												type="button"
 												role="menuitemradio"
 												aria-checked={isSelected}
-												disabled={isLockedOption}
+												disabled={isDisabled}
+												title={optionState.disabledReason}
 												onClick={() => handleSelectEncryption(option.value)}
 												className={cn(
 													"flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
-													isLockedOption
-														? "cursor-not-allowed opacity-55"
+													isDisabled
+														? "cursor-not-allowed opacity-50"
 														: "hover:bg-surface-4",
-													isSelected && !isLockedOption && "bg-surface-4/70",
+													isSelected && !isDisabled && "bg-surface-4/70",
 												)}
 											>
 												<span className="flex min-w-0 items-center gap-2">
-													{isLockedOption ? (
-														<Lock className="h-4 w-4 shrink-0 text-muted-foreground" />
-													) : optionInsecure ? (
+													{optionInsecure ? (
 														<ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
 													) : (
 														<ShieldCheck className="h-4 w-4 shrink-0 text-success" />
@@ -413,13 +381,11 @@ export function ChatComposer({
 														</span>
 														<span
 															className={cn(
-																"block text-[13px] text-muted-foreground",
-																isLockedOption
-																	? "whitespace-normal leading-snug"
-																	: "truncate",
+																"block text-[13px] leading-snug text-muted-foreground",
+																!isDisabled && "truncate",
 															)}
 														>
-															{description}
+															{optionState.disabledReason ?? option.description}
 														</span>
 													</span>
 												</span>

@@ -22,7 +22,9 @@ export {
 	isRoomFounder,
 	isSelfClientId,
 	isSelfMember,
+	MAX_DISPLAY_NAME_LENGTH,
 	resolveClientDisplayName,
+	validateDisplayName,
 } from "./lib/identity";
 export {
 	applySessionPreferences,
@@ -30,7 +32,6 @@ export {
 	completeSetup,
 	connectSession,
 	connectTransportOnly,
-	disconnectSession,
 	ensureSessionHandshake,
 	isSetupComplete,
 	requestKeyExchange,
@@ -39,7 +40,6 @@ export {
 	setAesEngine,
 	setAvatarUrl,
 	setDisplayName,
-	setHandshakeMetrics,
 	setKeyExchangeMethod,
 	setSecurityMode,
 	setSessionStatus,

@@ -12,6 +12,7 @@
 			"index.html",
 			"vite.config.ts",
 			"!src/index.css",
+			"!src/public/**/*",
 			"!src/components/arc/**/*",
 			"!src/components/effects/*.jsx"
 		]

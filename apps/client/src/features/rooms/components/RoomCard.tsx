@@ -85,7 +85,7 @@ export function RoomCard({ room, isJoined, onJoin }: RoomCardProps) {
 			status={isPrivate ? "Özel oda" : undefined}
 			details={
 				<div className="space-y-3">
-					<p className="text-sm leading-relaxed text-muted-foreground">
+					<p className="min-w-0 max-w-full text-sm leading-relaxed wrap-anywhere text-muted-foreground">
 						{room.description ?? FALLBACK_DESCRIPTION}
 					</p>
 					<dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">

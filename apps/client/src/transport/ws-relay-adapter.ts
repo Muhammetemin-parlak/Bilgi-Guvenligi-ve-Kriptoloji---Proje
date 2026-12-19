@@ -5,6 +5,7 @@ import type {
 	RoomPreviewResult,
 	SecurityMode,
 } from "@kripto/protocol";
+import { assertBrowserCryptoSupport } from "../lib/browser-capabilities.ts";
 import { getWebSocketUrl } from "../lib/ws-config.ts";
 import type {
 	ChatMessage,
@@ -177,6 +178,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	}
 
 	public async connect(params: RelayConnectParams): Promise<void> {
+		assertBrowserCryptoSupport();
 		if (
 			this.statusValue === "connected" ||
 			this.statusValue === "connecting" ||

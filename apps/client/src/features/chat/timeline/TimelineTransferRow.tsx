@@ -101,6 +101,7 @@ export interface TimelineImageBatchRowProps {
 	currentClientId: string;
 	currentDisplayName: string;
 	sessionAvatarUrl?: string;
+	senderAvatarUrl?: string;
 	onOpenMemberProfile: (sender: {
 		from: string;
 		fromName: string;
@@ -129,6 +130,7 @@ export const TimelineImageBatchRow = memo(function TimelineImageBatchRow({
 	currentClientId,
 	currentDisplayName,
 	sessionAvatarUrl,
+	senderAvatarUrl,
 	onOpenMemberProfile,
 	onOpenGallery,
 	onInspect,
@@ -169,7 +171,7 @@ export const TimelineImageBatchRow = memo(function TimelineImageBatchRow({
 				>
 					<Avatar
 						name={senderName}
-						src={isOwn ? sessionAvatarUrl || undefined : undefined}
+						src={isOwn ? sessionAvatarUrl || undefined : senderAvatarUrl}
 						size="md"
 					/>
 				</button>

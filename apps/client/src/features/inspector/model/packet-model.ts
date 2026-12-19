@@ -16,8 +16,6 @@ export {
 	bytesToHex,
 	computePkcs7Padding,
 	deriveDeterministicBytes,
-	deriveMockSessionKeyHex,
-	formatHexGroups,
 	simulateCiphertextTamper,
 } from "./crypto-sim.ts";
 export {

@@ -102,3 +102,59 @@ export function groupTimelineEntries(
 		return clean;
 	});
 }
+
+/**
+ * Returns the oldest non-system message entry for server history pagination,
+ * skipping standalone file transfers and local-only system notices.
+ */
+export function findOldestMessageCursor(
+	entries: readonly TimelineEntry[],
+): { beforeTimestamp: number; beforeId: string } | undefined {
+	const oldestMessage = entries.find(
+		(entry) => entry.kind === "message" && !entry.item.isSystem,
+	);
+	if (!oldestMessage) {
+		return undefined;
+	}
+	return {
+		beforeTimestamp: oldestMessage.timestamp,
+		beforeId: oldestMessage.id,
+	};
+}
+
+export interface EntryGroupingFlags {
+	isGrouped: boolean;
+	addTopSpacing: boolean;
+}
+
+/**
+ * Computes author grouping and top spacing flags shared by both message rows
+ * and standalone image-batch rows in the chat timeline.
+ */
+export function computeEntryGrouping(params: {
+	authorId: string;
+	timestamp: number;
+	previous: DisplayTimelineEntry | undefined;
+	index: number;
+	isNewDay: boolean;
+	groupWindowMs: number;
+}): EntryGroupingFlags {
+	const { authorId, timestamp, previous, index, isNewDay, groupWindowMs } =
+		params;
+	const previousAuthorId =
+		previous?.kind === "message" && !previous.item.isSystem
+			? previous.item.from
+			: previous?.kind === "image-batch"
+				? previous.from
+				: null;
+	const isGrouped =
+		!isNewDay &&
+		previous !== undefined &&
+		previousAuthorId === authorId &&
+		timestamp - previous.timestamp < groupWindowMs;
+	const precededBySystem =
+		previous?.kind === "message" && Boolean(previous.item.isSystem);
+	const addTopSpacing =
+		!isGrouped && !isNewDay && !precededBySystem && index > 0;
+	return { isGrouped, addTopSpacing };
+}

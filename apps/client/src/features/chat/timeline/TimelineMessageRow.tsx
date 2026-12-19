@@ -37,6 +37,7 @@ export interface TimelineMessageRowProps {
 	currentClientId: string;
 	currentDisplayName: string;
 	sessionAvatarUrl?: string;
+	senderAvatarUrl?: string;
 	onOpenMemberProfile: (message: ChatMessage) => void;
 	onInspect: (entryId: string) => void;
 	onRetryMessage: (messageId: string) => void;
@@ -66,6 +67,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 	currentClientId,
 	currentDisplayName,
 	sessionAvatarUrl,
+	senderAvatarUrl,
 	onOpenMemberProfile,
 	onInspect,
 	onRetryMessage,
@@ -91,6 +93,11 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 	const isOwn = isSelfClientId(message.from, currentClientId);
 	const isFailed = message.status === "failed";
 	const errorReason = message.errorReason ?? "Mesaj gönderilemedi.";
+	const statusText = isFailed
+		? "Gönderilemedi"
+		: message.status === "sending"
+			? "Gönderiliyor"
+			: "İletildi";
 
 	const failedInlineControls = isFailed ? (
 		<span className="inline-flex items-center gap-1 align-middle">
@@ -99,24 +106,28 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 				label="Gönderilemedi"
 				className="cursor-pointer text-[13px] font-medium text-destructive/90 hover:text-destructive hover:opacity-100"
 			/>
-			<button
+			<Button
 				type="button"
+				variant="ghost"
+				size="sm"
 				onClick={() => onRetryMessage(message.id)}
 				aria-label="Tekrar gönder"
 				title="Tekrar gönder"
-				className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-3 hover:text-foreground"
+				className="h-6 min-h-0 w-6 p-0 text-muted-foreground hover:bg-surface-3 hover:text-foreground"
 			>
 				<RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-			</button>
-			<button
+			</Button>
+			<Button
 				type="button"
+				variant="ghost"
+				size="sm"
 				onClick={() => onDismissMessage(message.id)}
 				aria-label="Gönderme, kaldır"
 				title="Kaldır"
-				className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+				className="h-6 min-h-0 w-6 p-0 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
 			>
 				<X className="h-3.5 w-3.5" aria-hidden="true" />
-			</button>
+			</Button>
 		</span>
 	) : null;
 
@@ -147,7 +158,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 				>
 					<Avatar
 						name={senderName}
-						src={isOwn ? sessionAvatarUrl || undefined : undefined}
+						src={isOwn ? sessionAvatarUrl || undefined : senderAvatarUrl}
 						size="md"
 					/>
 				</button>
@@ -237,7 +248,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 				) : null}
 			</div>
 
-			{message.status === "sent" && message.text.trim().length > 0 ? (
+			{(message.status === "sent" || isFailed) &&
+			message.text.trim().length > 0 ? (
 				<div
 					className={cn(
 						"pointer-events-none absolute top-0 right-3 z-20 flex -translate-y-1/2 items-center gap-0.5 rounded-[var(--radius-control)] border border-border bg-surface-3 p-0.5 opacity-0 shadow-md group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
@@ -290,9 +302,22 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 								/>
 							</dd>
 							<dt className="text-muted-foreground">Durum</dt>
-							<dd className="min-w-0 truncate text-right text-foreground">
-								İletildi
+							<dd
+								className={cn(
+									"min-w-0 truncate text-right",
+									isFailed ? "text-destructive" : "text-foreground",
+								)}
+							>
+								{statusText}
 							</dd>
+							{isFailed ? (
+								<>
+									<dt className="text-muted-foreground">Hata</dt>
+									<dd className="min-w-0 break-words text-right text-destructive">
+										{errorReason}
+									</dd>
+								</>
+							) : null}
 						</DetailsPopoverContent>
 					</Popover>
 					<Button

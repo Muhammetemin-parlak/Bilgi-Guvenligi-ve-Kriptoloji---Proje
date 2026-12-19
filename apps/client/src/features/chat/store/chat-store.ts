@@ -140,6 +140,7 @@ function abortWsTransfer(transferId: string): void {
 }
 
 const activeWsTransferControllers = new Map<string, AbortController>();
+const pendingUploadFiles = new Map<string, File>();
 const roomPurgeGeneration = new Map<string, number>();
 
 const MAX_CONCURRENT_AUTO_DOWNLOADS = 2;
@@ -443,7 +444,7 @@ export async function loadOlderHistory(
 	const generation = getRoomGeneration(roomId);
 	const currentPage = state.historyCursorByRoom[roomId] ?? 0;
 	const existing = state.messagesByRoom[roomId] ?? [];
-	const oldest = existing[0];
+	const oldest = existing.find((msg) => !msg.isSystem);
 	const resolvedCursor =
 		options?.cursor ??
 		(oldest
@@ -465,28 +466,46 @@ export async function loadOlderHistory(
 		if (getRoomGeneration(roomId) !== generation) {
 			return;
 		}
-		chatStore.setState((prev) => ({
-			...prev,
-			messagesByRoom: {
-				...prev.messagesByRoom,
-				[roomId]: mergeMessagesAscending(
-					res.messages,
-					prev.messagesByRoom[roomId] ?? [],
-				),
-			},
-			historyCursorByRoom: {
-				...prev.historyCursorByRoom,
-				[roomId]: currentPage + 1,
-			},
-			hasMoreHistoryByRoom: {
-				...prev.hasMoreHistoryByRoom,
-				[roomId]: res.hasMore,
-			},
-			isLoadingHistoryByRoom: {
-				...prev.isLoadingHistoryByRoom,
-				[roomId]: false,
-			},
-		}));
+		chatStore.setState((prev) => {
+			const prevMessages = prev.messagesByRoom[roomId] ?? [];
+			const prevTransfers = prev.transfersByRoom[roomId] ?? [];
+			const nextMessages = mergeMessagesAscending(res.messages, prevMessages);
+			const nextTransfers =
+				res.transfers.length > 0
+					? mergeTransfersAscending(res.transfers, prevTransfers)
+					: prevTransfers;
+			const madeProgress =
+				nextMessages.length > prevMessages.length ||
+				nextTransfers.length > prevTransfers.length;
+
+			return {
+				...prev,
+				messagesByRoom: {
+					...prev.messagesByRoom,
+					[roomId]: nextMessages,
+				},
+				...(res.transfers.length > 0
+					? {
+							transfersByRoom: {
+								...prev.transfersByRoom,
+								[roomId]: nextTransfers,
+							},
+						}
+					: {}),
+				historyCursorByRoom: {
+					...prev.historyCursorByRoom,
+					[roomId]: currentPage + 1,
+				},
+				hasMoreHistoryByRoom: {
+					...prev.hasMoreHistoryByRoom,
+					[roomId]: res.hasMore && madeProgress,
+				},
+				isLoadingHistoryByRoom: {
+					...prev.isLoadingHistoryByRoom,
+					[roomId]: false,
+				},
+			};
+		});
 		enqueueAutoImageDownloads(
 			roomId,
 			chatStore.state.transfersByRoom[roomId] ?? [],
@@ -517,12 +536,7 @@ export function sendMessage(
 	}
 
 	const session = sessionStore.state;
-	const room = roomStore.state.rooms.find((item) => item.id === roomId);
-	const resolvedMode = resolveEffectiveSecurityMode(
-		room?.mode,
-		modeOverride,
-		session.mode,
-	);
+	const resolvedMode = resolveEffectiveSecurityMode(modeOverride, session.mode);
 	const resolvedEngine =
 		resolvedMode === "SECURE" ? (aesEngine ?? session.aesEngine) : undefined;
 	const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -537,7 +551,8 @@ export function sendMessage(
 		...(resolvedEngine ? { aesEngine: resolvedEngine } : {}),
 		text: trimmed,
 		timestamp: Date.now(),
-		status: connected ? "sending" : "sent",
+		status: connected ? "sending" : "failed",
+		...(!connected ? { errorReason: "Sunucu bağlantısı yok." } : {}),
 	};
 
 	chatStore.setState((prev) => ({
@@ -588,28 +603,32 @@ export function retryMessage(roomId: string, messageId: string): void {
 	if (!isRelayConnected()) {
 		updateMessageItem(roomId, messageId, (item) => ({
 			...item,
-			status: "sent",
-			errorReason: undefined,
-			timestamp: Date.now(),
+			status: "failed",
+			errorReason: "Sunucu bağlantısı yok.",
 		}));
 		return;
 	}
 
+	const session = sessionStore.state;
+	const retryMode = session.mode;
+	const retryEngine = retryMode === "SECURE" ? session.aesEngine : undefined;
+
 	updateMessageItem(roomId, messageId, (item) => ({
 		...item,
+		mode: retryMode,
+		aesEngine: retryEngine,
 		status: "sending",
 		errorReason: undefined,
 		timestamp: Date.now(),
 	}));
 
-	const session = sessionStore.state;
 	void getRelayAdapter()
 		.sendMessage({
 			messageId,
 			roomId,
 			text: target.text,
-			mode: target.mode,
-			aesEngine: target.aesEngine ?? session.aesEngine,
+			mode: retryMode,
+			aesEngine: retryEngine ?? session.aesEngine,
 		})
 		.then(() => {
 			updateMessageItem(roomId, messageId, (item) => ({
@@ -699,9 +718,7 @@ export function sendMessageWithAttachments(
 
 	const generation = getRoomGeneration(roomId);
 	const session = sessionStore.state;
-	const room = roomStore.state.rooms.find((item) => item.id === roomId);
 	const resolvedMode = resolveEffectiveSecurityMode(
-		room?.mode,
 		payload.modeOverride,
 		session.mode,
 	);
@@ -733,8 +750,9 @@ export function sendMessageWithAttachments(
 			mode: resolvedMode,
 			...(resolvedEngine ? { aesEngine: resolvedEngine } : {}),
 			direction: "upload",
-			status: connected ? "transferring" : "completed",
-			progress: connected ? 0 : 100,
+			status: connected ? "transferring" : "failed",
+			progress: 0,
+			...(!connected ? { errorReason: "Sunucu bağlantısı yok." } : {}),
 			timestamp: now,
 		};
 	});
@@ -749,7 +767,10 @@ export function sendMessageWithAttachments(
 		text: trimmed,
 		attachmentIds: createdTransfers.map((item) => item.transferId),
 		timestamp: now,
-		status: connected && trimmed.length > 0 ? "sending" : "sent",
+		status: trimmed.length > 0 ? (connected ? "sending" : "failed") : "sent",
+		...(trimmed.length > 0 && !connected
+			? { errorReason: "Sunucu bağlantısı yok." }
+			: {}),
 	};
 
 	chatStore.setState((prev) => ({
@@ -763,6 +784,13 @@ export function sendMessageWithAttachments(
 			[roomId]: [...(prev.transfersByRoom[roomId] ?? []), ...createdTransfers],
 		},
 	}));
+
+	createdTransfers.forEach((transfer, idx) => {
+		const file = files[idx];
+		if (file) {
+			pendingUploadFiles.set(transfer.transferId, file);
+		}
+	});
 
 	if (connected) {
 		if (trimmed.length > 0) {
@@ -796,68 +824,15 @@ export function sendMessageWithAttachments(
 			if (!file) {
 				return;
 			}
-			const controller = new AbortController();
-			activeWsTransferControllers.set(transfer.transferId, controller);
-			void getRelayAdapter()
-				.sendFile(
-					{
-						transferId: transfer.transferId,
-						roomId,
-						file,
-						...(transfer.description
-							? { description: transfer.description }
-							: {}),
-						mode: resolvedMode,
-						aesEngine: resolvedEngine ?? session.aesEngine,
-					},
-					{
-						signal: controller.signal,
-						onProgress: (progress) => {
-							if (getRoomGeneration(roomId) !== generation) {
-								return;
-							}
-							const isDone = progress >= 100;
-							updateTransferItem(
-								roomId,
-								transfer.transferId,
-								(current) => ({
-									...current,
-									progress,
-									status: isDone ? "completed" : "transferring",
-								}),
-								{ skipPersist: !isDone },
-							);
-						},
-					},
-				)
-				.then((result) => {
-					activeWsTransferControllers.delete(transfer.transferId);
-					if (getRoomGeneration(roomId) !== generation) {
-						return;
-					}
-					updateTransferItem(roomId, transfer.transferId, (current) => ({
-						...current,
-						sha256: result.sha256 || current.sha256,
-						progress: 100,
-						status: "completed",
-						errorReason: undefined,
-					}));
-				})
-				.catch((error: unknown) => {
-					activeWsTransferControllers.delete(transfer.transferId);
-					if (
-						controller.signal.aborted ||
-						getRoomGeneration(roomId) !== generation
-					) {
-						return;
-					}
-					updateTransferItem(roomId, transfer.transferId, (current) => ({
-						...current,
-						status: "failed",
-						errorReason:
-							error instanceof Error ? error.message : "Dosya gönderilemedi.",
-					}));
-				});
+			pendingUploadFiles.set(transfer.transferId, file);
+			runFileUpload(
+				roomId,
+				transfer,
+				file,
+				resolvedMode,
+				resolvedEngine ?? session.aesEngine,
+				generation,
+			);
 		});
 		return;
 	}
@@ -980,6 +955,7 @@ export function cancelFileTransfer(roomId: string, transferId: string): void {
 	}
 
 	if (target.direction === "upload") {
+		pendingUploadFiles.delete(transferId);
 		revokeTransferBlob(transferId);
 		chatStore.setState((prev) => ({
 			...prev,
@@ -1025,6 +1001,81 @@ export function cancelUploadBatch(roomId: string, transferIds: string[]): void {
 	}
 }
 
+function runFileUpload(
+	roomId: string,
+	transfer: Pick<FileTransferItem, "transferId" | "description">,
+	file: File,
+	mode: SecurityMode,
+	aesEngine: AesEngine,
+	generation: number,
+): void {
+	if (activeWsTransferControllers.has(transfer.transferId)) {
+		return;
+	}
+	const controller = new AbortController();
+	activeWsTransferControllers.set(transfer.transferId, controller);
+	void getRelayAdapter()
+		.sendFile(
+			{
+				transferId: transfer.transferId,
+				roomId,
+				file,
+				...(transfer.description ? { description: transfer.description } : {}),
+				mode,
+				aesEngine,
+			},
+			{
+				signal: controller.signal,
+				onProgress: (progress) => {
+					if (getRoomGeneration(roomId) !== generation) {
+						return;
+					}
+					const isDone = progress >= 100;
+					updateTransferItem(
+						roomId,
+						transfer.transferId,
+						(current) => ({
+							...current,
+							progress,
+							status: isDone ? "completed" : "transferring",
+						}),
+						{ skipPersist: !isDone },
+					);
+				},
+			},
+		)
+		.then((result) => {
+			activeWsTransferControllers.delete(transfer.transferId);
+			pendingUploadFiles.delete(transfer.transferId);
+			if (getRoomGeneration(roomId) !== generation) {
+				return;
+			}
+			updateTransferItem(roomId, transfer.transferId, (current) => ({
+				...current,
+				sha256: result.sha256 || current.sha256,
+				progress: 100,
+				status: "completed",
+				errorReason: undefined,
+			}));
+		})
+		.catch((error: unknown) => {
+			activeWsTransferControllers.delete(transfer.transferId);
+			if (
+				controller.signal.aborted ||
+				getRoomGeneration(roomId) !== generation
+			) {
+				return;
+			}
+			updateTransferItem(roomId, transfer.transferId, (current) => ({
+				...current,
+				status: "failed",
+				progress: 0,
+				errorReason:
+					error instanceof Error ? error.message : "Dosya gönderilemedi.",
+			}));
+		});
+}
+
 export function retryFileTransfer(roomId: string, transferId: string): void {
 	const target = (chatStore.state.transfersByRoom[roomId] ?? []).find(
 		(item) => item.transferId === transferId,
@@ -1036,12 +1087,50 @@ export function retryFileTransfer(roomId: string, transferId: string): void {
 		startFileDownload(roomId, transferId);
 		return;
 	}
+	if (activeWsTransferControllers.has(transferId)) {
+		return;
+	}
+	if (!isRelayConnected()) {
+		updateTransferItem(roomId, transferId, (item) => ({
+			...item,
+			status: "failed",
+			errorReason: "Sunucu bağlantısı yok.",
+		}));
+		return;
+	}
+
+	const file = pendingUploadFiles.get(transferId);
+	if (!file) {
+		updateTransferItem(roomId, transferId, (item) => ({
+			...item,
+			status: "failed",
+			errorReason: "Dosya verisi bulunamadı; lütfen dosyayı yeniden seçin.",
+		}));
+		return;
+	}
+
+	const session = sessionStore.state;
+	const retryMode = session.mode;
+	const retryEngine = retryMode === "SECURE" ? session.aesEngine : undefined;
+
 	updateTransferItem(roomId, transferId, (item) => ({
 		...item,
-		status: "completed",
-		progress: 100,
+		mode: retryMode,
+		aesEngine: retryEngine,
+		status: "transferring",
+		progress: 0,
 		errorReason: undefined,
+		timestamp: Date.now(),
 	}));
+
+	runFileUpload(
+		roomId,
+		target,
+		file,
+		retryMode,
+		retryEngine ?? session.aesEngine,
+		getRoomGeneration(roomId),
+	);
 }
 
 export function ingestIncomingMessage(message: ChatMessage): void {
@@ -1085,23 +1174,6 @@ export function ingestIncomingTransferStart(transfer: FileTransferItem): void {
 	) {
 		enqueueAutoImageDownloads(transfer.roomId, [transfer]);
 	}
-}
-
-export function updateIncomingTransferProgress(
-	roomId: string,
-	transferId: string,
-	progress: number,
-): void {
-	updateTransferItem(
-		roomId,
-		transferId,
-		(item) => ({
-			...item,
-			progress,
-			status: progress >= 100 ? "completed" : "transferring",
-		}),
-		{ skipPersist: true },
-	);
 }
 
 export function completeIncomingTransfer(
@@ -1200,6 +1272,7 @@ export function purgeRoomChatData(roomId: string): void {
 
 	for (const transferId of transferIds) {
 		abortWsTransfer(transferId);
+		pendingUploadFiles.delete(transferId);
 	}
 
 	revokeTransferBlobs(transferIds);

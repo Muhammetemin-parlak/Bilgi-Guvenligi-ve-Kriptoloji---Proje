@@ -6,7 +6,7 @@ import type {
 } from "@kripto/protocol";
 import type { FileTransferItem } from "../../../types/domain.ts";
 
-export type InspectorTab = "stream" | "frame" | "session";
+export type InspectorTab = "stream" | "frame";
 export type StreamFilter = "all" | "secure" | "insecure" | "handshake";
 export type PacketKind = "handshake" | "message" | "transfer";
 export type PacketDirection = "outbound" | "inbound";

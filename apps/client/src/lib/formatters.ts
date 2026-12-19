@@ -175,6 +175,15 @@ export function formatCountdown(remainingMs: number): string {
 	return `${mm}:${ss}`;
 }
 
+export function formatHexGroups(hex: string, groupSize = 4): string {
+	const upper = hex.toUpperCase();
+	const groups: string[] = [];
+	for (let i = 0; i < upper.length; i += groupSize) {
+		groups.push(upper.slice(i, i + groupSize));
+	}
+	return groups.join(" ");
+}
+
 /** Unsigned 32-bit FNV-1a hash. */
 // not cryptographically secure, just for generating mock fingerprints
 export function fnv1aHash(input: string): number {

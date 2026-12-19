@@ -58,7 +58,7 @@ export interface SiteHeaderDestination {
 export interface SiteHeaderProps {
   /** `simple` puts links beside the brand, `centered` centers them in a quiet capsule, `mega` opens panels for items with links. */
   variant?: SiteHeaderVariant;
-  brand?: { name: string; href?: string; mark?: ReactNode };
+  brand?: { name: string; href?: string; mark?: ReactNode; hideName?: boolean };
   items?: SiteHeaderItem[];
   /** Value of the item that holds the current page (controlled). */
   current?: string;
@@ -349,7 +349,7 @@ export const SiteHeader = forwardRef<HTMLElement, SiteHeaderProps>(function Site
   };
 
   const brandNode = <Destination link={{ label: brand.name, href: brand.href }} className={styles.brand} onChoose={() => { onNavigate?.({ label: brand.name, href: brand.href }); close(); closeMenu(); }}>
-    {brand.mark ?? <ArcMark className={styles.brandMark} />}<span>{brand.name}</span>
+    {brand.mark ?? <ArcMark className={styles.brandMark} />}<span className={brand.hideName ? styles.srOnly : undefined}>{brand.name}</span>
   </Destination>;
 
   return <header
@@ -413,7 +413,7 @@ export const SiteHeader = forwardRef<HTMLElement, SiteHeaderProps>(function Site
         <div className={styles.actions}>
           {secondaryAction && actionNode(secondaryAction, "secondary", styles.wideOnly)}
           {primaryAction && actionNode(primaryAction, "primary")}
-          <button ref={menuButtonRef} type="button" className={styles.menuButton} aria-expanded={menuOpen} aria-controls={`${id}-sheet`} aria-label={menuOpen ? "Close menu" : "Open menu"} onClick={() => { if (menuOpen) closeMenu(); else setMenuOpen(true); }}>
+          <button ref={menuButtonRef} type="button" className={styles.menuButton} aria-expanded={menuOpen} aria-controls={`${id}-sheet`} aria-label={menuOpen ? "Menüyü kapat" : "Menüyü aç"} onClick={() => { if (menuOpen) closeMenu(); else setMenuOpen(true); }}>
             <AnimatePresence initial={false} mode="popLayout">
               <motion.span key={menuOpen ? "close" : "open"} className={styles.menuIcon} initial={reduced ? { opacity: 0 } : { opacity: 0, rotate: menuOpen ? -45 : 45, scale: .8 }} animate={{ opacity: 1, rotate: 0, scale: 1 }} exit={reduced ? { opacity: 0 } : { opacity: 0, rotate: menuOpen ? 45 : -45, scale: .8 }} transition={reduced ? { duration: 0 } : { ...motionTokens.spring.snappy, opacity: { duration: motionTokens.duration.instant } }}>
                 {menuOpen ? <X size={20} strokeWidth={1.75} aria-hidden="true" /> : <Menu size={20} strokeWidth={1.75} aria-hidden="true" />}

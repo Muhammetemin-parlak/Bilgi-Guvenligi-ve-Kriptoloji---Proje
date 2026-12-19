@@ -50,6 +50,7 @@ function ModifyAttachmentForm({
 	const [filenameError, setFilenameError] = useState("");
 	const [descriptionError, setDescriptionError] = useState("");
 	const altTextareaId = useId();
+	const altErrorId = `${altTextareaId}-error`;
 	const altTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 	useAutoResizeTextarea(altTextareaRef, description, null);
 
@@ -175,12 +176,19 @@ function ModifyAttachmentForm({
 								maxLength={MAX_DESCRIPTION_LENGTH}
 								placeholder="Ekran okuyucular için görseli kısaca açıklayın..."
 								aria-invalid={Boolean(descriptionError)}
+								aria-describedby={descriptionError ? altErrorId : undefined}
 								className="block min-h-[72px] w-full resize-none overflow-hidden bg-transparent text-sm leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none"
 							/>
 						</ScrollArea>
 					</div>
 					{descriptionError ? (
-						<p className="text-[13px] text-destructive">{descriptionError}</p>
+						<p
+							id={altErrorId}
+							role="alert"
+							className="text-[13px] text-destructive"
+						>
+							{descriptionError}
+						</p>
 					) : (
 						<p className="text-[13px] text-muted-foreground">
 							{description.length} / {MAX_DESCRIPTION_LENGTH} karakter

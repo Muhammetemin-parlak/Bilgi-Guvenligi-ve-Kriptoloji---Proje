@@ -1,10 +1,11 @@
-import { Outlet } from "@tanstack/react-router";
+import { Outlet, useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { Radar } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import { loadInspectorFeature } from "@/app/inspector-loader";
 import { setRightPanel, workspaceUiStore } from "@/app/workspace-ui-store";
 import { SidePanelHeader } from "@/components/SidePanelHeader";
+import { BrowserCapabilityWarning } from "@/components/shared/BrowserCapabilityWarning";
 import { ResizablePanel, ResizablePanels, Skeleton } from "@/components/ui";
 import { SearchResultsPanel } from "@/features/chat";
 import { OnlineMembersPanel } from "@/features/members";
@@ -25,8 +26,13 @@ import {
 	sessionStore,
 } from "@/features/session";
 import { useActiveRoomId } from "@/hooks";
+import { checkBrowserCryptoCapabilities } from "@/lib/browser-capabilities";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
-import { appendRoomNotice, destroyRoomCascade } from "./room-lifecycle";
+import {
+	appendRoomNotice,
+	destroyRoomCascade,
+	leaveRoomCascade,
+} from "./room-lifecycle";
 
 // Lazy-load the InspectorPanel so its bundle is only fetched when opened.
 const InspectorPanel = lazy(() =>
@@ -87,10 +93,11 @@ function ContextualPanel({
 }
 
 export function AppShell() {
+	const navigate = useNavigate();
 	const activeRoomId = useActiveRoomId();
-	const joinedRoomIds = useSelector(roomStore, (state) => state.joinedRoomIds);
-	const isJoinedActiveRoom = Boolean(
-		activeRoomId && joinedRoomIds.includes(activeRoomId),
+	const capabilityReport = checkBrowserCryptoCapabilities();
+	const isJoinedActiveRoom = useSelector(roomStore, (state) =>
+		Boolean(activeRoomId && state.joinedRoomIds.includes(activeRoomId)),
 	);
 
 	useEffect(() => {
@@ -165,6 +172,21 @@ export function AppShell() {
 		return Boolean(room?.bannedClientIds.includes(clientId));
 	});
 
+	if (!capabilityReport.supported) {
+		return (
+			<div className="relative h-screen h-dvh w-screen overflow-hidden bg-background text-foreground">
+				<main className="flex h-full min-h-0 w-full items-center justify-center overflow-y-auto bg-surface-1 px-4 py-6 sm:px-6">
+					<div className="my-auto w-full max-w-xl">
+						<BrowserCapabilityWarning
+							report={capabilityReport}
+							onBackHome={() => void navigate({ to: "/" })}
+						/>
+					</div>
+				</main>
+			</div>
+		);
+	}
+
 	const showWorkspaceChrome =
 		hasActiveRoom && isJoinedActiveRoom && !isActiveRoomBanned;
 	const activeRightView = isSearchPanelOpen
@@ -208,6 +230,7 @@ export function AppShell() {
 						>
 							<RoomSidebar
 								membersPanel={membersPanel}
+								onLeaveRoom={leaveRoomCascade}
 								onDestroyRoom={destroyRoomCascade}
 								onRoomSystemNotice={appendRoomNotice}
 							/>
@@ -252,6 +275,9 @@ export function AppShell() {
 						`Anahtar değişimi yöntemi ${KEY_EXCHANGE_SPECS[method].label} olarak güncellendi.`,
 						"info",
 					)
+				}
+				onKeyRefreshed={(roomId) =>
+					appendRoomNotice(roomId, "Oturum anahtarı yenilendi.", "info")
 				}
 			/>
 		</div>

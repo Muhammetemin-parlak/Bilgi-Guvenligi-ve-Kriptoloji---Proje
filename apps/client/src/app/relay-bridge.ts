@@ -15,6 +15,7 @@ import {
 	setRelaySyncedRoomId,
 } from "@/features/rooms";
 import { setSessionStatus } from "@/features/session";
+import { checkBrowserCryptoCapabilities } from "@/lib/browser-capabilities";
 import { deriveMimeTypeFromFilename } from "@/lib/file-classification";
 import { attachWireFrameRelay, getRelayAdapter } from "@/transport";
 
@@ -23,6 +24,9 @@ import { attachWireFrameRelay, getRelayAdapter } from "@/transport";
  * events and wire frames into feature stores without introducing store cycles.
  */
 export function startRelayBridge(): () => void {
+	if (!checkBrowserCryptoCapabilities().supported) {
+		return () => {};
+	}
 	const adapter = getRelayAdapter();
 	const unsubWire = attachWireFrameRelay(adapter);
 	const unsubStatus = adapter.onStatusChange((status) => {
@@ -40,14 +44,18 @@ export function startRelayBridge(): () => void {
 				ingestIncomingMessage(event.message);
 				break;
 			case "room.updated":
-				applyRemoteRoomUpdated(event.room);
+				if (applyRemoteRoomUpdated(event.room)) {
+					resetRoomHistoryLoaded(event.room.id);
+				}
 				break;
 			case "room.destroyed":
 				applyRemoteRoomDestroyed(event.roomId, event.reason);
 				purgeRoomChatData(event.roomId);
 				break;
 			case "room.members":
-				applyRemoteRoomMembers(event.roomId, event.members);
+				if (applyRemoteRoomMembers(event.roomId, event.members)) {
+					resetRoomHistoryLoaded(event.roomId);
+				}
 				break;
 			case "file.start":
 			case "file.available":

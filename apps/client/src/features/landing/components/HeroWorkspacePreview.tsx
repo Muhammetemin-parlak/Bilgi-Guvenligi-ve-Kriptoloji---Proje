@@ -11,6 +11,10 @@ import { motion, useReducedMotion } from "motion/react";
 import { useState } from "react";
 import { Avatar, Badge, type Segment, SegmentedControl } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import kuytuIconDark from "@/public/kuytu-icon-dark.svg";
+import eggAvatar from "@/public/landing/egg-targaryen-profile-picture.webp";
+import jimmyAvatar from "@/public/landing/jimmy-profile-picture.webp";
+import manInBlackAvatar from "@/public/landing/man-in-the-black-profile-picture.webp";
 
 type ShowcaseInspectorTab = "stream" | "session";
 
@@ -30,12 +34,17 @@ interface ShowcaseMessage {
 
 const MEMBERS: ReadonlyArray<{
 	name: string;
+	avatar: string;
 	isFounder?: boolean;
 }> = [
-	{ name: "1KediBeni7", isFounder: true },
-	{ name: "SifreliTost" },
-	{ name: "CayKoyGeldim" },
+	{ name: "1KediBeni7", avatar: eggAvatar, isFounder: true },
+	{ name: "SifreliTost", avatar: jimmyAvatar },
+	{ name: "ManInTheBlack", avatar: manInBlackAvatar },
 ];
+
+const MEMBER_AVATARS: Record<string, string> = Object.fromEntries(
+	MEMBERS.map((member) => [member.name, member.avatar]),
+);
 
 const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 	{
@@ -48,7 +57,7 @@ const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 		wirePayload: "9xQ2mV7kP4nB8wR1tL5zC0aJ3hF6yD==",
 		attachment: {
 			name: "gta6_full_indir_virussuz_gercek.exe",
-			meta: "142 MB · SHA-256 doğrulandı",
+			meta: "42 MB · SHA-256 doğrulandı",
 		},
 	},
 	{
@@ -62,7 +71,7 @@ const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 	},
 	{
 		id: "m3",
-		author: "CayKoyGeldim",
+		author: "ManInTheBlack",
 		time: "14:24",
 		text: "claude CADO-NFS'i GPU'ya portla RSA'yı kır hiç hata yapma",
 		envelopeType: "message.send",
@@ -86,7 +95,7 @@ export function HeroWorkspacePreview() {
 		MESSAGES.find((item) => item.id === selectedId) ?? MESSAGES[0];
 
 	return (
-		<div className="relative isolate mx-auto mt-10 w-full max-w-6xl">
+		<div className="relative isolate mx-auto mt-10 w-full">
 			{/* Ambient rim glow strictly behind the bezel */}
 			<motion.div
 				aria-hidden="true"
@@ -119,7 +128,7 @@ export function HeroWorkspacePreview() {
 							: { duration: 1.05, ease: [0.16, 1, 0.3, 1], delay: 0.08 }
 					}
 					style={{ transformOrigin: "50% 0%" }}
-					aria-label="Kripto Sohbet uygulama önizlemesi"
+					aria-label="Kuytu uygulama önizlemesi"
 				>
 					{/* Outer bezel specular edge light */}
 					<div
@@ -149,8 +158,14 @@ export function HeroWorkspacePreview() {
 								<span className="h-2.5 w-2.5 rounded-full bg-foreground/15" />
 								<span className="h-2.5 w-2.5 rounded-full bg-foreground/15" />
 							</div>
-							<div className="rounded-md border border-border/60 bg-surface-1/80 px-3 py-0.5 text-[13px] text-muted-foreground">
-								kripto-sohbet / proje-ekibi
+							<div className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-surface-1/80 px-2.5 py-0.5 text-[13px] text-muted-foreground">
+								<img
+									src={kuytuIconDark}
+									alt=""
+									aria-hidden="true"
+									className="block size-4 shrink-0"
+								/>
+								<span>kuytu / proje-ekibi</span>
 							</div>
 						</div>
 
@@ -190,7 +205,11 @@ export function HeroWorkspacePreview() {
 												key={member.name}
 												className="flex items-center gap-2.5 px-1 py-1"
 											>
-												<Avatar name={member.name} size="sm" />
+												<Avatar
+													name={member.name}
+													src={member.avatar}
+													size="sm"
+												/>
 												<div className="flex min-w-0 flex-1 items-center gap-1.5">
 													<span className="truncate text-sm font-medium text-foreground">
 														{member.name}
@@ -245,7 +264,11 @@ export function HeroWorkspacePreview() {
 													isSelected && "bg-primary/10 ring-1 ring-primary/30",
 												)}
 											>
-												<Avatar name={message.author} size="sm" />
+												<Avatar
+													name={message.author}
+													src={MEMBER_AVATARS[message.author]}
+													size="sm"
+												/>
 												<div className="min-w-0 flex-1">
 													<div className="flex items-baseline gap-2">
 														<span className="text-sm font-semibold text-foreground">

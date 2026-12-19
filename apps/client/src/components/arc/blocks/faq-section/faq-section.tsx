@@ -241,16 +241,16 @@ export const FaqSection = forwardRef<HTMLElement, FaqSectionProps>(function FaqS
     {variant === "search" && <div className={styles.stack}>
       {heading}
       <div className={styles.searchRow}>
-        <SearchField label="Search questions" placeholder="Try install, license, or motion" value={query} onValueChange={setQuery} />
-        <p className={styles.resultCount} aria-live="polite">{needle ? `${results.length} ${results.length === 1 ? "answer" : "answers"}` : `${items.length} questions`}</p>
+        <SearchField label="Sorularda ara" placeholder="Konu veya kavram arayın" value={query} onValueChange={setQuery} />
+        <p className={styles.resultCount} aria-live="polite">{needle ? `${results.length} sonuç` : `${items.length} soru`}</p>
       </div>
       {list(results, true)}
       <AnimatePresence initial={false}>
         {needle && results.length === 0 && <motion.div key="empty" className={styles.empty}
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: duration.instant } }}
           transition={{ duration: reduced ? 0 : duration.standard, ease: enter }}>
-          <p>No answers mention “{query.trim()}”.</p>
-          <button type="button" className={styles.clear} onClick={() => setQuery("")}>Clear search</button>
+          <p>“{query.trim()}” ile eşleşen yanıt bulunamadı.</p>
+          <button type="button" className={styles.clear} onClick={() => setQuery("")}>Aramayı temizle</button>
         </motion.div>}
       </AnimatePresence>
       {contact && <Contact contact={contact} />}

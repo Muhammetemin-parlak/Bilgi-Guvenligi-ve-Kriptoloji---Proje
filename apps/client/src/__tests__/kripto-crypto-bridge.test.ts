@@ -323,7 +323,7 @@ describe("FileTransferService active SHA-256 verification and file.available sta
 		// 2. Matching download succeeds
 		const okDownload = adapter.downloadFile("room-1", "tf-ok");
 		const ivOk = serverCipher.generateIv();
-		const encOk = serverCipher.encrypt(
+		const encOk = await serverCipher.encrypt(
 			fileBytes,
 			socket.serverSessionKey,
 			ivOk,
@@ -355,7 +355,7 @@ describe("FileTransferService active SHA-256 verification and file.available sta
 		const ivBad = serverCipher.generateIv();
 		const wrongBytes = new Uint8Array(fileBytes);
 		wrongBytes[0] = (wrongBytes[0] ?? 0) ^ 0xff;
-		const encBad = serverCipher.encrypt(
+		const encBad = await serverCipher.encrypt(
 			wrongBytes,
 			socket.serverSessionKey,
 			ivBad,

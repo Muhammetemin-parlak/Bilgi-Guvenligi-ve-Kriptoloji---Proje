@@ -1,11 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
-import { FileCheck2, Shield, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { ReactNode } from "react";
-import { CodeBlock } from "@/components/arc/code-block/code-block";
+import { useEffect } from "react";
 import SideRays from "@/components/effects/SideRays";
+import { KuytuWordmark } from "@/components/shared/KuytuWordmark";
 import {
-	Badge,
-	Card,
 	CtaSection,
 	FaqSection,
 	HeroSection,
@@ -15,135 +12,62 @@ import {
 	type SiteHeaderDestination,
 	type SiteHeaderItem,
 	StatsBand,
-	Tabs,
-	TabsContent,
-	TabsList,
-	TabsTrigger,
 } from "@/components/ui";
+import eggAvatar from "@/public/landing/egg-targaryen-profile-picture.webp";
+import jimmyAvatar from "@/public/landing/jimmy-profile-picture.webp";
+import manInBlackAvatar from "@/public/landing/man-in-the-black-profile-picture.webp";
 import {
 	FAQ_ITEMS,
 	FOOTER_COLUMNS,
-	KEY_EXCHANGE_CARDS,
 	LANDING_STATS,
 	PAGE_CONTAINER,
 } from "../data/landing-content";
+import { AlgorithmComparisonSection } from "./AlgorithmComparisonSection";
+import { AppFeaturesSection } from "./AppFeaturesSection";
+import { FileTransferSection } from "./FileTransferSection";
 import { HeroWorkspacePreview } from "./HeroWorkspacePreview";
+import { HopByHopFlowSection } from "./HopByHopFlowSection";
+import { ModesComparisonSection } from "./ModesComparisonSection";
 
 const HEADER_NAV_ITEMS: SiteHeaderItem[] = [
-	{ value: "mimari", label: "Mimari", href: "#mimari" },
+	{ value: "ozellikler", label: "Özellikler", href: "#ozellikler" },
+	{ value: "mimari", label: "Çalışma Modları", href: "#mimari" },
 	{ value: "yontemler", label: "Anahtar Yöntemleri", href: "#yontemler" },
 	{ value: "sss", label: "Sıkça Sorulanlar", href: "#sss" },
 ];
 
-interface ModePanelProps {
-	tone: "success" | "warning" | "info";
-	icon: ReactNode;
-	label: string;
-	title: string;
-	description: ReactNode;
-	children: ReactNode;
-}
-
-function ModePanel({
-	tone,
-	icon,
-	label,
-	title,
-	description,
-	children,
-}: ModePanelProps) {
+function FooterWordmark() {
 	return (
-		<div className="mt-4 grid min-w-0 gap-6 rounded-2xl border border-border bg-surface-1 p-5 sm:p-6 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] md:items-center md:gap-8 md:p-8">
-			<div className="min-w-0 space-y-4">
-				<Badge size="lg" tone={tone} icon={icon}>
-					{label}
-				</Badge>
-				<div className="space-y-2">
-					<h3 className="text-lg font-semibold leading-snug text-foreground sm:text-xl">
-						{title}
-					</h3>
-					<p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
-						{description}
-					</p>
-				</div>
-			</div>
-			<div className="min-w-0">{children}</div>
-		</div>
-	);
-}
-
-const FILE_TRANSFER_STEPS = [
-	{
-		title: "Başlat",
-		event: "file.start",
-		description: "Boyut, parça sayısı ve SHA-256 özeti iletilir.",
-	},
-	{
-		title: "Parçala ve gönder",
-		event: "file.chunk",
-		description: "64 KB parçalar sırayla, onay alınarak aktarılır.",
-	},
-	{
-		title: "Doğrula",
-		event: "file.end",
-		description: "SHA-256 özetiyle dosya bütünlüğü kontrol edilir.",
-	},
-	{
-		title: "İndir",
-		event: "file.download",
-		description: "Alıcı parçaları indirir ve dosyayı birleştirir.",
-	},
-] as const;
-
-function FileTransferFlow() {
-	return (
-		<ol aria-label="Dosya aktarım süreci" className="divide-y divide-border/70">
-			{FILE_TRANSFER_STEPS.map((step, index) => (
-				<li key={step.event} className="flex gap-4 py-3.5 first:pt-0 last:pb-0">
-					<span
-						aria-hidden="true"
-						className="flex size-7 shrink-0 items-center justify-center rounded-full border border-border bg-surface-2 text-xs font-medium text-muted-foreground"
-					>
-						{index + 1}
-					</span>
-					<div className="min-w-0 flex-1">
-						<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-							<h4 className="text-sm font-medium text-foreground">
-								{step.title}
-							</h4>
-							<span className="text-sm text-muted-foreground">
-								{step.event}
-							</span>
-						</div>
-						<p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-							{step.description}
-						</p>
-					</div>
-				</li>
-			))}
-		</ol>
+		<KuytuWordmark
+			decorative
+			className="mx-auto block w-full max-w-4xl select-none opacity-85"
+		/>
 	);
 }
 
 export function LandingPage() {
 	const navigate = useNavigate();
 
+	useEffect(() => {
+		const root = document.documentElement;
+		root.classList.add("landing-scrollbar");
+		return () => {
+			root.classList.remove("landing-scrollbar");
+		};
+	}, []);
+
 	function handleHeaderNavigate(destination: SiteHeaderDestination) {
-		if (destination.label === "Kripto Sohbet") {
+		if (destination.label === "Kuytu") {
 			window.scrollTo({ top: 0, behavior: "smooth" });
 			void navigate({ to: "/" });
 		}
 	}
 
 	function handleFooterNavigate(link: SiteFooterLink) {
-		if (link.label === "Ana Sayfa" || link.label === "Kripto Sohbet") {
+		if (link.label === "Ana Sayfa" || link.label === "Kuytu") {
 			window.scrollTo({ top: 0, behavior: "smooth" });
 			void navigate({ to: "/" });
-		} else if (
-			link.label === "Odalar" ||
-			link.label === "Genel Sohbet" ||
-			link.label === "Özel Oda Örneği"
-		) {
+		} else if (link.label === "Odalar") {
 			void navigate({ to: "/setup" });
 		}
 	}
@@ -152,11 +76,12 @@ export function LandingPage() {
 		<div className="min-h-screen bg-background text-foreground">
 			<SiteHeader
 				variant="centered"
-				className="[&>div]:!max-w-7xl [&>div]:!px-4 sm:[&>div]:!px-6 lg:[&>div]:!px-10"
+				className="[&>div:first-child]:!max-w-7xl [&>div:first-child]:!px-4 sm:[&>div:first-child]:!px-6 lg:[&>div:first-child]:!px-10"
 				label="Ana gezinme"
 				brand={{
-					name: "Kripto Sohbet",
-					mark: <Shield className="h-5 w-5 text-primary" />,
+					name: "Kuytu",
+					hideName: true,
+					mark: <KuytuWordmark decorative className="block h-7 w-auto" />,
 				}}
 				items={HEADER_NAV_ITEMS}
 				secondaryAction={null}
@@ -214,191 +139,90 @@ export function LandingPage() {
 					/>
 				</div>
 
-				<section className="py-12">
-					<div className={PAGE_CONTAINER}>
-						<StatsBand
-							className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-4 [&_h2]:!text-2xl md:[&_h2]:!text-3xl"
-							stats={LANDING_STATS}
-							layout="divided"
-							locale="tr-TR"
-							title="Protokol ve Performans Özeti"
-							description="Dört farklı asimetrik anahtar değişimi ve tek tip 128-bit simetrik aktarım katmanı."
-						/>
-					</div>
-				</section>
+				<AppFeaturesSection />
 
-				<section id="mimari" className={`${PAGE_CONTAINER} scroll-mt-20 py-16`}>
-					<div className="mb-8 max-w-2xl space-y-2">
-						<h2 className="text-2xl font-semibold text-foreground md:text-3xl">
-							Çalışma Modları ve Dosya Aktarımı
-						</h2>
-						<p className="text-base text-muted-foreground">
-							Wireshark paket analizi için Güvensiz ve Güvenli modları anında
-							karşılaştırın; tüm dosya türlerini SHA-256 bütünlük kontrolüyle
-							aktarın.
-						</p>
-					</div>
-
-					<Tabs defaultValue="secure">
-						<TabsList>
-							<TabsTrigger value="secure">Güvenli Mod</TabsTrigger>
-							<TabsTrigger value="insecure">Güvensiz Mod</TabsTrigger>
-							<TabsTrigger value="files">Dosya Aktarımı</TabsTrigger>
-						</TabsList>
-
-						<TabsContent value="secure">
-							<ModePanel
-								tone="success"
-								icon={<ShieldCheck className="h-4 w-4" />}
-								label="AES-128-CBC"
-								title="Her mesajda yeni bir IV"
-								description="Rastgele 16 baytlık başlangıç vektörü, aynı metin tekrar gönderildiğinde bile farklı şifreli çıktılar üretir. İstemci tarafında Manuel AES ve Kütüphane AES motorları seçilebilir."
-							>
-								<CodeBlock
-									filename="message.send"
-									language="json"
-									code={`{
-  "v": 1,
-  "kind": "req",
-  "type": "message.send",
-  "data": {
-    "mode": "SECURE",
-    "iv": "ABEiM0RVZneImaq7zN3u/w==",
-    "payload": "BZQynldb1Oher10o3hB2ew=="
-  }
-}`}
-								/>
-							</ModePanel>
-						</TabsContent>
-
-						<TabsContent value="insecure">
-							<ModePanel
-								tone="warning"
-								icon={<ShieldAlert className="h-4 w-4" />}
-								label="Açık metin karşılaştırması"
-								title="Ağ trafiğini Wireshark'ta inceleyin"
-								description={
-									<>
-										Üye seçimli bir odada mesaj çubuğundan Şifresiz mod
-										seçildiğinde içerik{" "}
-										<span className="rounded bg-surface-3 px-1.5 py-0.5 font-medium text-foreground">
-											iv: null
-										</span>{" "}
-										olarak iletilir. Şifreli ve açık metin trafiğini yan yana
-										karşılaştırabilirsiniz.
-									</>
-								}
-							>
-								<CodeBlock
-									filename="message.send"
-									language="json"
-									code={`{
-  "v": 1,
-  "kind": "req",
-  "type": "message.send",
-  "data": {
-    "mode": "INSECURE",
-    "iv": null,
-    "payload": "Merhaba Dunya"
-  }
-}`}
-								/>
-							</ModePanel>
-						</TabsContent>
-
-						<TabsContent value="files">
-							<ModePanel
-								tone="info"
-								icon={<FileCheck2 className="h-4 w-4" />}
-								label="64 KB parçalar"
-								title="Parçalı aktarım ve bütünlük doğrulaması"
-								description="Dosya türünden bağımsız olarak içerik 65.536 baytlık parçalara ayrılır. Güvenli modda her parça ayrı IV ile şifrelenir; SHA-256 özeti aktarım bütünlüğünü doğrular."
-							>
-								<FileTransferFlow />
-							</ModePanel>
-						</TabsContent>
-					</Tabs>
-				</section>
-
-				<section
-					id="yontemler"
-					className={`${PAGE_CONTAINER} scroll-mt-20 py-16`}
-				>
-					<div className="mb-8 max-w-2xl space-y-2">
-						<h2 className="text-2xl font-semibold text-foreground md:text-3xl">
-							4 Anahtar Dağıtımı Yöntemi
-						</h2>
-						<p className="text-base text-muted-foreground">
-							Tüm yöntemler HKDF-SHA256 ile 128-bit AES oturum anahtarı üretir.
-						</p>
-					</div>
-
-					<div className="grid gap-5 sm:grid-cols-2">
-						{KEY_EXCHANGE_CARDS.map((card) => (
-							<Card
-								key={card.title}
-								className="[&>div>p]:!max-w-none"
-								title={card.title}
-								description={card.description}
-								meta={
-									<span className="text-[13px] font-medium text-foreground">
-										{card.packetBytes}
-									</span>
-								}
-								status={card.meta}
+				{/* Act 2: Architecture & Transfer */}
+				<div className="border-t border-border/50">
+					<section className="py-20 md:py-24">
+						<div className={PAGE_CONTAINER}>
+							<StatsBand
+								className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0 [&_h2]:!text-2xl md:[&_h2]:!text-3xl"
+								stats={LANDING_STATS}
+								layout="divided"
+								locale="tr-TR"
+								title="Protokol ve Performans Özeti"
+								description="Dört farklı asimetrik anahtar değişimi ve tek tip 128-bit simetrik aktarım katmanı."
 							/>
-						))}
-					</div>
-				</section>
+						</div>
+					</section>
 
-				<div id="sss" className="scroll-mt-20">
-					<FaqSection
-						variant="accordion"
-						title="Sıkça Sorulan Sorular"
-						description="Protokol, şifreleme motoru, dosya aktarımı ve odalar hakkında temel yanıtlar."
-						items={FAQ_ITEMS}
-						contact={null}
-					/>
+					<HopByHopFlowSection />
+					<ModesComparisonSection />
+					<FileTransferSection />
 				</div>
 
-				<section className="py-12">
-					<div className={PAGE_CONTAINER}>
-						<CtaSection
-							className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0 [&_h2]:!text-2xl md:[&_h2]:!text-4xl"
-							variant="centered"
-							faces={[]}
-							note=""
-							title="Arayüzü ve oda akışını hemen deneyin"
-							description="Herkese açık veya 6 haneli kodla korunan odalara katılın, tüm dosya türlerini paylaşın ve güvenlik merkezinden algoritmaları değiştirin."
-							primaryAction={{
-								label: "Uygulamayı Aç",
-								onClick: () => void navigate({ to: "/setup" }),
-							}}
-							secondaryAction={{
-								label: "Özel Oda (482910)",
-								onClick: () => void navigate({ to: "/setup" }),
-							}}
+				{/* Act 3: Cryptographic Benchmarks, FAQ & CTA */}
+				<div className="border-t border-border/50">
+					<AlgorithmComparisonSection />
+
+					<section
+						id="sss"
+						className="scroll-mt-20 border-t border-border/50 py-20 md:py-24"
+					>
+						<div className={PAGE_CONTAINER}>
+							<FaqSection
+								className="[&>div]:!px-0 [&>div]:!py-0"
+								variant="accordion"
+								title="Sıkça Sorulan Sorular"
+								description="Protokol, şifreleme motoru, dosya aktarımı ve odalar hakkında temel yanıtlar."
+								items={FAQ_ITEMS}
+								contact={null}
+							/>
+						</div>
+					</section>
+
+					<section className="relative overflow-hidden border-t border-border/50 py-20 md:py-24">
+						<div
+							aria-hidden="true"
+							className="pointer-events-none absolute inset-x-1/4 top-8 h-64 rounded-full bg-primary/14 blur-3xl"
 						/>
-					</div>
-				</section>
+						<div className={`${PAGE_CONTAINER} relative z-10`}>
+							<CtaSection
+								className="!bg-transparent [&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0 [&_h2]:!text-2xl md:[&_h2]:!text-4xl"
+								variant="centered"
+								faces={[eggAvatar, jimmyAvatar, manInBlackAvatar]}
+								note="Hesap açmadan tarayıcıda anında başlayın · 100 MB dosya desteği"
+								title="İlk güvenli odanızı saniyeler içinde açın."
+								description="Kayıt veya kurulum gerekmez. Rumuzunuzu seçin, ister herkese açık odalara katılın ister 6 haneli kodla kendi özel odanızı kurun."
+								primaryAction={{
+									label: "Uygulamayı Aç",
+									onClick: () => void navigate({ to: "/setup" }),
+								}}
+								secondaryAction={null}
+							/>
+						</div>
+					</section>
+				</div>
 			</main>
 
-			<div className="border-t border-border bg-background">
+			<div className="border-t border-border/70 bg-background">
 				<div className={PAGE_CONTAINER}>
 					<SiteFooter
-						variant="columns"
-						className="!border-t-0 !px-0"
+						variant="logo"
+						className="!border-t-0 !px-0 !pt-16"
 						brand={{
-							name: "Kripto Sohbet",
-							mark: <Shield className="h-5 w-5 text-primary" />,
+							name: "Kuytu",
+							hideName: true,
+							mark: <KuytuWordmark decorative className="block h-7 w-auto" />,
 						}}
-						tagline="Bilgi Güvenliği ve Kriptoloji Projesi için tasarlanmış güvenli aktarım istemcisi."
+						tagline="Gürültüden uzak, kör güvene kapalı. Her paketi kendi gözünüzle doğrulayabildiğiniz güvenli sohbet odaları."
 						columns={FOOTER_COLUMNS}
 						legal={[]}
 						socials={[]}
 						newsletter={null}
 						status={null}
 						year={2026}
+						watermark={<FooterWordmark />}
 						onNavigate={handleFooterNavigate}
 					/>
 				</div>

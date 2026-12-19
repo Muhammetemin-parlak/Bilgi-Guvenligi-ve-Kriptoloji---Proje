@@ -1,8 +1,13 @@
 import {
+	AES_KEY_LENGTH_BYTES,
 	bytesToHex,
 	CipherEngine,
 	KeyExchangeOrchestrator,
 } from "@kripto/crypto";
+import {
+	handshakeCompleteResponseSchema,
+	handshakeServerKeyResponseSchema,
+} from "@kripto/protocol";
 import {
 	base64ToBytes,
 	bytesToBase64,
@@ -25,20 +30,6 @@ import type {
 } from "./crypto-bridge.ts";
 import { createAbortError } from "./parsers.ts";
 
-interface ServerKeyResponse {
-	method: string;
-	serverPublicKey: string;
-	keyGenMs?: number;
-}
-
-interface HandshakeCompleteResponse {
-	method: string;
-	serverPayload: string | null;
-	keyGenMs?: number;
-	exchangeMs?: number;
-	packetBytes?: number;
-}
-
 function throwIfAborted(signal?: AbortSignal): void {
 	if (signal?.aborted) {
 		throw createAbortError("El sıkışma iptal edildi.");
@@ -56,7 +47,7 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 	let sessionAesKey: Uint8Array | null = null;
 
 	const requireSessionKey = (): Uint8Array => {
-		if (sessionAesKey?.byteLength !== 16) {
+		if (sessionAesKey?.byteLength !== AES_KEY_LENGTH_BYTES) {
 			throw new Error(
 				"Güvenli mod işlemi için önce sunucuyla el sıkışma tamamlanmalıdır.",
 			);
@@ -80,18 +71,17 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 		let serverKeyGenMs = 0;
 
 		if (orchestrator.requiresServerKeyRound(params.method)) {
-			const res = await params.rpc.request<
-				{ method: string },
-				ServerKeyResponse
-			>(
+			const rawRes = await params.rpc.request(
 				"handshake.server-key",
 				{ method: params.method },
 				{ signal: params.signal },
 			);
-			serverPublicKey = base64ToBytes(res.serverPublicKey);
-			if (typeof res.keyGenMs === "number" && Number.isFinite(res.keyGenMs)) {
-				serverKeyGenMs = res.keyGenMs;
+			const parsedRes = handshakeServerKeyResponseSchema.safeParse(rawRes);
+			if (!parsedRes.success) {
+				throw new Error("Sunucu açık anahtar yanıtı geçersiz.");
 			}
+			serverPublicKey = base64ToBytes(parsedRes.data.serverPublicKey);
+			serverKeyGenMs = parsedRes.data.keyGenMs;
 		}
 
 		throwIfAborted(params.signal);
@@ -102,10 +92,7 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 
 		throwIfAborted(params.signal);
 
-		const complete = await params.rpc.request<
-			{ method: string; clientPayload: string },
-			HandshakeCompleteResponse
-		>(
+		const rawComplete = await params.rpc.request(
 			"handshake.complete",
 			{
 				method: params.method,
@@ -113,6 +100,12 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 			},
 			{ signal: params.signal },
 		);
+		const parsedComplete =
+			handshakeCompleteResponseSchema.safeParse(rawComplete);
+		if (!parsedComplete.success) {
+			throw new Error("El sıkışma tamamlama yanıtı geçersiz.");
+		}
+		const complete = parsedComplete.data;
 
 		const serverPayload =
 			complete.serverPayload === null
@@ -137,22 +130,16 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 		}
 		sessionAesKey = aesKey;
 
-		const keyGenMs =
-			typeof complete.keyGenMs === "number" &&
-			Number.isFinite(complete.keyGenMs)
-				? complete.keyGenMs
-				: serverKeyGenMs;
-		const exchangeMs =
-			typeof complete.exchangeMs === "number" &&
-			Number.isFinite(complete.exchangeMs)
-				? complete.exchangeMs
-				: clientElapsedMs;
-		const packetBytes =
-			typeof complete.packetBytes === "number" &&
-			Number.isFinite(complete.packetBytes)
-				? complete.packetBytes
-				: (serverPublicKey?.byteLength ?? serverPayload?.byteLength ?? 0) +
-					begin.clientPayload.byteLength;
+		const keyGenMs = Number.isFinite(complete.keyGenMs)
+			? complete.keyGenMs
+			: serverKeyGenMs;
+		const exchangeMs = Number.isFinite(complete.exchangeMs)
+			? complete.exchangeMs
+			: clientElapsedMs;
+		const packetBytes = Number.isFinite(complete.packetBytes)
+			? complete.packetBytes
+			: (serverPublicKey?.byteLength ?? serverPayload?.byteLength ?? 0) +
+				begin.clientPayload.byteLength;
 
 		return {
 			sessionKeyHex: bytesToHex(aesKey),
@@ -178,14 +165,22 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 				return { iv: null, payload: params.plaintext };
 			}
 			const key = requireSessionKey();
-			cipherEngine.setMode(params.aesEngine);
 			const iv = cipherEngine.generateIv();
 			const plainBytes = utf8Encoder.encode(params.plaintext);
-			const cipherBytes = await cipherEngine.encryptAsync(plainBytes, key, iv);
-			return {
-				iv: bytesToBase64(iv),
-				payload: bytesToBase64(cipherBytes),
-			};
+			try {
+				const cipherBytes = await cipherEngine.encrypt(
+					plainBytes,
+					key,
+					iv,
+					params.aesEngine,
+				);
+				return {
+					iv: bytesToBase64(iv),
+					payload: bytesToBase64(cipherBytes),
+				};
+			} finally {
+				plainBytes.fill(0);
+			}
 		},
 
 		async decryptMessage(params: MessageDecryptParams): Promise<string> {
@@ -198,8 +193,12 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 			}
 			const iv = base64ToBytes(params.iv);
 			const cipherBytes = base64ToBytes(params.payload);
-			cipherEngine.setMode(params.aesEngine);
-			const plainBytes = await cipherEngine.decryptAsync(cipherBytes, key, iv);
+			const plainBytes = await cipherEngine.decrypt(
+				cipherBytes,
+				key,
+				iv,
+				params.aesEngine,
+			);
 			return utf8Decoder.decode(plainBytes);
 		},
 	};
@@ -212,12 +211,12 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 				return { iv: null, payloadBase64: bytesToBase64(params.chunk) };
 			}
 			const key = requireSessionKey();
-			cipherEngine.setMode(params.aesEngine);
 			const iv = cipherEngine.generateIv();
-			const cipherBytes = await cipherEngine.encryptAsync(
+			const cipherBytes = await cipherEngine.encrypt(
 				params.chunk,
 				key,
 				iv,
+				params.aesEngine,
 			);
 			return {
 				iv: bytesToBase64(iv),
@@ -235,13 +234,12 @@ export function createKriptoCryptoBridge(): CryptoBridge {
 			}
 			const iv = base64ToBytes(params.iv);
 			const cipherBytes = base64ToBytes(params.payloadBase64);
-			cipherEngine.setMode(params.aesEngine);
-			return cipherEngine.decryptAsync(cipherBytes, key, iv);
+			return cipherEngine.decrypt(cipherBytes, key, iv, params.aesEngine);
 		},
 
 		async computeSha256(file: File): Promise<string> {
 			const buffer = await file.arrayBuffer();
-			return cipherEngine.sha256Async(new Uint8Array(buffer));
+			return cipherEngine.sha256(new Uint8Array(buffer));
 		},
 	};
 

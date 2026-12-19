@@ -1,11 +1,24 @@
 export { Avatar, type AvatarProps } from "@/components/arc/avatar/avatar";
 export {
+	AvatarGroup,
+	type AvatarGroupMember,
+	type AvatarGroupProps,
+} from "@/components/arc/avatar-group/avatar-group";
+export {
 	Badge,
 	type BadgeColor,
 	type BadgeProps,
 	type BadgeSize,
 	type BadgeTone,
 } from "@/components/arc/badge/badge";
+export {
+	type ComparisonColumn,
+	type ComparisonRow,
+	type ComparisonSection,
+	ComparisonTable,
+	type ComparisonTableProps,
+	type ComparisonValue,
+} from "@/components/arc/blocks/comparison-table/comparison-table";
 export {
 	CtaSection,
 	type CtaSectionProps,
@@ -55,6 +68,10 @@ export {
 	type CalendarProps,
 } from "@/components/arc/calendar/calendar";
 export { Card, type CardProps } from "@/components/arc/card/card";
+export {
+	CodeBlock,
+	type CodeBlockProps,
+} from "@/components/arc/code-block/code-block";
 export {
 	CopyButton,
 	type CopyButtonProps,

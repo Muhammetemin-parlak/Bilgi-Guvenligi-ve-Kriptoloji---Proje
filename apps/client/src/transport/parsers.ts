@@ -1,33 +1,33 @@
 import {
 	AES_ENGINES,
 	type AesEngine,
+	clientSummarySchema,
 	KEY_EXCHANGE_METHODS,
 	type KeyExchangeMethod,
-	ROOM_BANNER_PRESETS,
 	ROOM_VISIBILITIES,
-	type RoomBannerPreset,
+	type RoomJoinCode,
+	type RoomMember,
 	type RoomPreviewResult,
-	type RoomPreviewSummary,
+	type RoomSummary,
 	type RoomVisibility,
+	roomJoinCodeSchema,
+	roomMemberSchema,
+	roomPreviewResultSchema,
+	roomPreviewSummarySchema,
+	roomSummarySchema,
 	SECURITY_MODES,
 	type SecurityMode,
 } from "@kripto/protocol";
-import type {
-	ChatMessage,
-	FileTransferItem,
-	RoomJoinCode,
-	RoomMember,
-	RoomSummary,
-} from "../types/domain.ts";
+import type { ChatMessage, FileTransferItem } from "../types/domain.ts";
 import type { RelayClientPresence } from "./relay-adapter.ts";
 
 /**
- * Envelope payload parsers and primitive guards shared by the WebSocket
+ * Envelope payload parsers and Zod-backed guards shared by the WebSocket
  * transport modules.
  *
- * Everything here is intentionally synchronous and side-effect free so the
- * adapter and the file-transfer service can validate untrusted JSON payloads
- * without dragging in the socket implementation.
+ * Everything here is synchronous and side-effect free so the adapter and
+ * file-transfer service can validate untrusted JSON payloads without
+ * dragging in the socket implementation.
  */
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -99,44 +99,43 @@ export function compact<T>(values: Array<T | null>): T[] {
 }
 
 export function isRoomSummary(value: unknown): value is RoomSummary {
-	const record = asRecord(value);
-	return (
-		record !== null &&
-		typeof record.id === "string" &&
-		typeof record.name === "string"
-	);
+	return roomSummarySchema.safeParse(value).success;
 }
 
-/** Accepts either a bare room or a `{ room }` wrapper. */
+/** Accepts either a bare room or a `{ room }` wrapper validated against `roomSummarySchema`. */
 export function parseRoomSummary(value: unknown): RoomSummary | null {
-	if (isRoomSummary(value)) {
-		return value;
+	const direct = roomSummarySchema.safeParse(value);
+	if (direct.success) {
+		return direct.data;
 	}
 	const record = asRecord(value);
-	const nested = record?.room;
-	return isRoomSummary(nested) ? nested : null;
+	const nested = roomSummarySchema.safeParse(record?.room);
+	return nested.success ? nested.data : null;
 }
 
 export function isRoomJoinCode(value: unknown): value is RoomJoinCode {
-	const record = asRecord(value);
-	return (
-		record !== null &&
-		typeof record.id === "string" &&
-		typeof record.code === "string"
-	);
+	return roomJoinCodeSchema.safeParse(value).success;
 }
 
-/** Accepts either a bare join code or a `{ joinCode }` wrapper. */
+/** Accepts either a bare join code or a `{ joinCode }` wrapper validated against `roomJoinCodeSchema`. */
 export function parseRoomJoinCode(value: unknown): RoomJoinCode | null {
-	if (isRoomJoinCode(value)) {
-		return value;
+	const direct = roomJoinCodeSchema.safeParse(value);
+	if (direct.success) {
+		return direct.data;
 	}
 	const record = asRecord(value);
-	const nested = record?.joinCode;
-	return isRoomJoinCode(nested) ? nested : null;
+	const nested = roomJoinCodeSchema.safeParse(record?.joinCode);
+	return nested.success ? nested.data : null;
 }
 
 export function parseRoomMember(value: unknown): RoomMember | null {
+	const strict = roomMemberSchema.safeParse(value);
+	if (strict.success) {
+		return {
+			...strict.data,
+			...(strict.data.avatarUrl ? { avatarUrl: strict.data.avatarUrl } : {}),
+		};
+	}
 	const record = asRecord(value);
 	if (!record) {
 		return null;
@@ -162,6 +161,15 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 export function parseClientPresence(
 	value: unknown,
 ): RelayClientPresence | null {
+	const strict = clientSummarySchema.safeParse(value);
+	if (strict.success) {
+		return {
+			clientId: strict.data.clientId,
+			name: strict.data.name,
+			secure: strict.data.secure,
+			method: strict.data.method,
+		};
+	}
 	const record = asRecord(value);
 	if (!record) {
 		return null;
@@ -175,31 +183,6 @@ export function parseClientPresence(
 		name: asString(record.name, clientId),
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
-	};
-}
-
-export interface ParsedHistory {
-	messages: ChatMessage[];
-	hasMore: boolean;
-	transfers: FileTransferItem[];
-} /** Normalizes `chat.history` responses that may be a bare array or wrapper. */
-export function parseHistory(value: unknown): ParsedHistory {
-	if (Array.isArray(value)) {
-		return { messages: value as ChatMessage[], hasMore: false, transfers: [] };
-	}
-	const record = asRecord(value);
-	if (!record) {
-		return { messages: [], hasMore: false, transfers: [] };
-	}
-	const rawMessages = Array.isArray(record.messages)
-		? record.messages
-		: Array.isArray(record.history)
-			? record.history
-			: [];
-	return {
-		messages: rawMessages as ChatMessage[],
-		hasMore: asBoolean(record.hasMore, false),
-		transfers: [],
 	};
 }
 
@@ -275,53 +258,17 @@ function asRoomVisibility(value: unknown): RoomVisibility | undefined {
 		: undefined;
 }
 
-function asRoomBannerPreset(value: unknown): RoomBannerPreset | undefined {
-	return typeof value === "string" &&
-		(ROOM_BANNER_PRESETS as readonly string[]).includes(value)
-		? (value as RoomBannerPreset)
-		: undefined;
-}
-
-function parseRoomPreviewSummary(
-	value: unknown,
-): RoomPreviewSummary | undefined {
-	const record = asRecord(value);
-	if (!record) {
-		return undefined;
-	}
-	const id = asString(record.id);
-	const name = asString(record.name);
-	const visibility = asRoomVisibility(record.visibility);
-	if (!id || !name || !visibility) {
-		return undefined;
-	}
-	const description =
-		typeof record.description === "string" ? record.description : undefined;
-	const banner = asRoomBannerPreset(record.banner);
-	const bannerImageUrl =
-		typeof record.bannerImageUrl === "string"
-			? record.bannerImageUrl
-			: undefined;
-	return {
-		id,
-		name,
-		...(description ? { description } : {}),
-		...(banner ? { banner } : {}),
-		...(bannerImageUrl ? { bannerImageUrl } : {}),
-		visibility,
-		mode: asSecurityMode(record.mode, "SECURE"),
-		memberCount: asNumber(record.memberCount, 0),
-		createdAt: asNumber(record.createdAt, 0),
-	};
-}
-
 export function parseRoomPreview(
 	value: unknown,
 	fallbackRoomId: string,
 ): RoomPreviewResult {
+	const strict = roomPreviewResultSchema.safeParse(value);
+	if (strict.success) {
+		return strict.data;
+	}
 	const record = asRecord(value) ?? {};
 	const visibility = asRoomVisibility(record.visibility);
-	const room = parseRoomPreviewSummary(record.room);
+	const parsedRoom = roomPreviewSummarySchema.safeParse(record.room);
 	return {
 		exists: asBoolean(record.exists, false),
 		roomId: asString(record.roomId, fallbackRoomId),
@@ -331,7 +278,7 @@ export function parseRoomPreview(
 		banned: asBoolean(record.banned, false),
 		alreadyMember: asBoolean(record.alreadyMember, false),
 		isOwner: asBoolean(record.isOwner, false),
-		...(room ? { room } : {}),
+		...(parsedRoom.success ? { room: parsedRoom.data } : {}),
 	};
 }
 

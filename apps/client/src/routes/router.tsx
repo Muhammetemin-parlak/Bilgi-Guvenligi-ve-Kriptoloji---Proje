@@ -6,12 +6,12 @@ import {
 	redirect,
 	useNavigate,
 } from "@tanstack/react-router";
-import { Shield } from "lucide-react";
 import { AppShell } from "@/app/AppShell";
 import { Button, EmptyState } from "@/components/ui";
 import { LandingPage } from "@/features/landing";
 import { isSetupComplete } from "@/features/session";
 import { SetupPage } from "@/features/setup";
+import kuytuIconDark from "@/public/kuytu-icon-dark.svg";
 import { LobbyRouteView } from "./LobbyRouteView";
 import { RoomRouteView } from "./RoomRouteView";
 
@@ -20,7 +20,15 @@ function NotFoundView() {
 	return (
 		<div className="flex h-screen w-screen items-center justify-center bg-background p-8">
 			<EmptyState
-				icon={<Shield className="h-6 w-6 text-muted-foreground" />}
+				className="[&>div:first-child]:!rounded-none [&>div:first-child]:!border-0 [&>div:first-child]:!bg-transparent"
+				icon={
+					<img
+						src={kuytuIconDark}
+						alt=""
+						aria-hidden="true"
+						className="block size-12"
+					/>
+				}
 				title="Sayfa bulunamadı"
 				description="Aradığınız sayfa mevcut değil veya taşınmış olabilir."
 				label="Sayfa bulunamadı"

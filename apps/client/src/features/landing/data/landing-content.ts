@@ -1,6 +1,13 @@
-import type { FaqItem, SiteFooterColumn, Stat } from "@/components/ui";
+import type {
+	ComparisonColumn,
+	ComparisonSection,
+	FaqItem,
+	SiteFooterColumn,
+	Stat,
+} from "@/components/ui";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { HANDSHAKE_BENCHMARKS } from "@/lib/handshake-benchmarks";
+import type { MathFoundationInfo } from "../components/MathFormulaHoverCard";
 
 export { PAGE_CONTAINER } from "@/lib/layout";
 
@@ -9,67 +16,31 @@ export const LANDING_STATS: Stat[] = [
 		value: 4,
 		label: "Anahtar Değişimi Yöntemi",
 		detail: "ECDH, Kyber-768, DH-2048, RSA-2048",
-		context: "Tüm yöntemler HKDF-SHA256 ile 128-bit anahtar üretir",
+		context:
+			"Anahtar türetme (HKDF-SHA256) ile 128-bit oturum anahtarı üretilir",
 	},
 	{
 		value: 128,
 		suffix: " bit",
 		label: "AES-CBC Simetrik Anahtar",
 		detail: "Kütüphanesiz Manuel AES + WebCrypto",
-		context: "PKCS#7 dolgulama ve her pakette taze 16 bayt IV",
+		context:
+			"16 bayt blok tamamlama (PKCS#7) ve her pakette rastgele başlangıç değeri (IV)",
 	},
 	{
 		value: 64,
 		suffix: " KB",
 		label: "Parçalı Dosya Dilimi",
-		detail: "Tüm dosya türleri için SHA-256 doğrulama",
-		context: "Her parça bağımsız IV ile şifrelenerek aktarılır",
+		detail: "Tüm dosya türleri için SHA-256 parmak izi doğrulama",
+		context: "Her parça ayrı başlangıç değeri (IV) ile şifrelenerek aktarılır",
 	},
 	{
 		value: HANDSHAKE_BENCHMARKS["KYBER-768"].exchangeMs,
 		decimals: 2,
 		suffix: " ms",
 		label: "Kyber-768 Değişim Süresi",
-		detail: `${KEY_EXCHANGE_SPECS["KYBER-768"].standard} örnek ölçümü`,
+		detail: `${KEY_EXCHANGE_SPECS["KYBER-768"].standard} benchmark ölçümü`,
 		context: "Kuantum sonrası anahtar kapsülleme",
-		visual: {
-			kind: "trend",
-			values: [18, 22, 16, 14, 12, 10, 9],
-		},
-	},
-];
-
-export interface LandingKeyExchangeCard {
-	title: string;
-	description: string;
-	meta: string;
-	packetBytes: string;
-}
-
-export const KEY_EXCHANGE_CARDS: LandingKeyExchangeCard[] = [
-	{
-		title: "ECDH (NIST P-256)",
-		description: "Eliptik eğri üzerinde en hızlı ve en hafif oturum kurulumu.",
-		meta: `Ortak Hesaplama · ${KEY_EXCHANGE_SPECS.ECDH.rounds} Tur`,
-		packetBytes: `${KEY_EXCHANGE_SPECS.ECDH.typicalPacketBytes} B el sıkışma`,
-	},
-	{
-		title: "Kyber (ML-KEM-768)",
-		description: "NIST FIPS 203 kuantum sonrası anahtar kapsülleme standardı.",
-		meta: `Kapsülleme · ${KEY_EXCHANGE_SPECS["KYBER-768"].rounds} Tur`,
-		packetBytes: `${KEY_EXCHANGE_SPECS["KYBER-768"].typicalPacketBytes} B el sıkışma`,
-	},
-	{
-		title: "Diffie-Hellman (DH-2048)",
-		description: "2048-bit asal modül üzerinde klasik ortak sır hesabı.",
-		meta: `Ortak Hesaplama · ${KEY_EXCHANGE_SPECS["DH-2048"].rounds} Tur`,
-		packetBytes: `${KEY_EXCHANGE_SPECS["DH-2048"].typicalPacketBytes} B el sıkışma`,
-	},
-	{
-		title: "RSA-2048 (OAEP-SHA256)",
-		description: "Sunucu açık anahtarıyla şifreli oturum sırrı paketleme.",
-		meta: `Sır Paketleme · ${KEY_EXCHANGE_SPECS["RSA-2048"].rounds} Tur`,
-		packetBytes: `${KEY_EXCHANGE_SPECS["RSA-2048"].typicalPacketBytes} B el sıkışma`,
 	},
 ];
 
@@ -104,7 +75,7 @@ export const FAQ_ITEMS: FaqItem[] = [
 		id: "inspector-panel",
 		question: "İnceleyici (Inspector) paneli ne işe yarar?",
 		answer:
-			"Oda içindeki İnceleyici paneli, gönderilen ve alınan tüm Envelope v1 WebSocket çerçevelerini canlı izlemenizi sağlar. Mesajların şifreli Base64 yükünü, 16 baytlık IV değerini, el sıkışma boyutlarını ve 1 bitlik bozulma (tamper) testini doğrudan arayüzden inceleyebilirsiniz.",
+			"Oda içindeki İnceleyici paneli, gönderilen ve alınan tüm WebSocket mesaj çerçevelerini canlı izlemenizi sağlar. Şifreli metin çıktısını, 16 baytlık başlangıç değerini (IV), blok yapısını ve canlı el sıkışma sürelerini doğrudan arayüzden görebilirsiniz.",
 	},
 	{
 		id: "chunked-files",
@@ -114,30 +85,276 @@ export const FAQ_ITEMS: FaqItem[] = [
 	},
 ];
 
+export const ASYMMETRIC_MATH_FOUNDATIONS: Record<
+	"ecdh" | "kyber" | "dh" | "rsa",
+	MathFoundationInfo
+> = {
+	ecdh: {
+		label: "Eliptik eğri (ECDLP)",
+		title: "ECDH — Eliptik Eğri Ayrık Logaritma Problemi",
+		formulas: [
+			"y^2 \\equiv x^3 - 3x + b \\pmod{p}",
+			"S = d_A Q_B = d_B Q_A = d_A d_B G",
+		],
+		description:
+			"NIST P-256 eğrisi üzerinde açık nokta Q = dG bilinse de gizli skaler d'yi bulmak hesaplamalı olarak imkânsızdır.",
+	},
+	kyber: {
+		label: "Kafes tabanlı (MLWE)",
+		title: "Kyber-768 — Modül Hatalı Öğrenme (Module-LWE)",
+		formulas: [
+			"\\mathbf{t} = \\mathbf{A}\\mathbf{s} + \\mathbf{e} \\pmod{q}",
+			"n = 256,\\quad k = 3,\\quad q = 3329",
+		],
+		description:
+			"Küçük hata vektörü e eklendiği için matris A ve sonuç t bilinse bile gizli s vektörünü geri kazanmak kuantum bilgisayarlara karşı da dayanıklıdır.",
+	},
+	dh: {
+		label: "Ayrık logaritma (DLP)",
+		title: "DH-2048 — Modüler Ayrık Logaritma Problemi",
+		formulas: [
+			"A = g^a \\bmod p,\\; B = g^b \\bmod p",
+			"S = B^a \\equiv A^b \\equiv g^{ab} \\pmod{p}",
+		],
+		description:
+			"RFC 3526 MODP Group 14 (2048-bit asal p) üzerinde g^a mod p değerinden üs a'yı tersine hesaplamak pratikte mümkün değildir.",
+	},
+	rsa: {
+		label: "Çarpanlara ayırma",
+		title: "RSA-2048 OAEP — Tamsayı Çarpanlara Ayırma",
+		formulas: [
+			"c = m^e \\bmod n,\\quad m = c^d \\bmod n",
+			"n = p \\cdot q,\\quad e \\cdot d \\equiv 1 \\pmod{\\varphi(n)}",
+		],
+		description:
+			"2048-bit bileşik sayı n'yi asal çarpanları p ve q'ya ayırmadan özel üs d hesaplanamaz; OAEP-SHA256 dolgulama seçilmiş şifreli metin saldırılarını engeller.",
+	},
+};
+
+export const ASYMMETRIC_COMPARISON_COLUMNS: ComparisonColumn[] = [
+	{
+		id: "ecdh",
+		name: "ECDH (P-256)",
+		caption: "En hızlı",
+		highlight: true,
+	},
+	{
+		id: "kyber",
+		name: "Kyber-768",
+		caption: "Kuantum sonrası",
+	},
+	{
+		id: "dh",
+		name: "DH-2048",
+		caption: "Klasik modüler",
+	},
+	{
+		id: "rsa",
+		name: "RSA-2048",
+		caption: "OAEP-SHA256",
+	},
+];
+
+export const ASYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
+	{
+		id: "asymmetric-perf",
+		title: "Benchmark Ölçümleri (@kripto/crypto)",
+		rows: [
+			{
+				id: "key-gen",
+				feature: "Anahtar Üretimi",
+				hint: "Sunucu geçici/açık anahtar üretimi",
+				values: {
+					ecdh: `${HANDSHAKE_BENCHMARKS.ECDH.keyGenMs.toFixed(2)} ms`,
+					kyber: `${HANDSHAKE_BENCHMARKS["KYBER-768"].keyGenMs.toFixed(2)} ms`,
+					dh: `${HANDSHAKE_BENCHMARKS["DH-2048"].keyGenMs.toFixed(2)} ms`,
+					rsa: `${HANDSHAKE_BENCHMARKS["RSA-2048"].keyGenMs.toFixed(2)} ms`,
+				},
+			},
+			{
+				id: "exchange",
+				feature: "Anahtar Değişimi",
+				hint: "Ortak sır + HKDF-SHA256 türetme",
+				values: {
+					ecdh: `${HANDSHAKE_BENCHMARKS.ECDH.exchangeMs.toFixed(2)} ms`,
+					kyber: `${HANDSHAKE_BENCHMARKS["KYBER-768"].exchangeMs.toFixed(2)} ms`,
+					dh: `${HANDSHAKE_BENCHMARKS["DH-2048"].exchangeMs.toFixed(2)} ms`,
+					rsa: `${HANDSHAKE_BENCHMARKS["RSA-2048"].exchangeMs.toFixed(2)} ms`,
+				},
+			},
+			{
+				id: "packet-bytes",
+				feature: "El Sıkışma Boyutu",
+				hint: "Base64 öncesi ham bayt toplamı",
+				values: {
+					ecdh: `${HANDSHAKE_BENCHMARKS.ECDH.packetBytes} B`,
+					kyber: `${HANDSHAKE_BENCHMARKS["KYBER-768"].packetBytes} B`,
+					dh: `${HANDSHAKE_BENCHMARKS["DH-2048"].packetBytes} B`,
+					rsa: `${HANDSHAKE_BENCHMARKS["RSA-2048"].packetBytes} B`,
+				},
+			},
+		],
+	},
+	{
+		id: "asymmetric-props",
+		title: "Protokol Özellikleri",
+		rows: [
+			{
+				id: "rounds",
+				feature: "İletişim Turu",
+				values: {
+					ecdh: `${KEY_EXCHANGE_SPECS.ECDH.rounds} Tur`,
+					kyber: `${KEY_EXCHANGE_SPECS["KYBER-768"].rounds} Tur`,
+					dh: `${KEY_EXCHANGE_SPECS["DH-2048"].rounds} Tur`,
+					rsa: `${KEY_EXCHANGE_SPECS["RSA-2048"].rounds} Tur`,
+				},
+			},
+			{
+				id: "quantum",
+				feature: "Kuantum Dayanıklılığı",
+				hint: "NIST FIPS 203 (ML-KEM-768)",
+				values: {
+					ecdh: false,
+					kyber: true,
+					dh: false,
+					rsa: false,
+				},
+			},
+			{
+				id: "hkdf",
+				feature: "HKDF-SHA256 (128-bit AES)",
+				values: {
+					ecdh: true,
+					kyber: true,
+					dh: true,
+					rsa: true,
+				},
+			},
+		],
+	},
+];
+
+export const SYMMETRIC_COMPARISON_COLUMNS: ComparisonColumn[] = [
+	{
+		id: "library",
+		name: "Kütüphane AES",
+		caption: "WebCrypto / Node",
+		highlight: true,
+	},
+	{
+		id: "manual",
+		name: "Manuel AES",
+		caption: "Sıfırdan TypeScript",
+	},
+];
+
+export const SYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
+	{
+		id: "aes-perf",
+		title: "Hız ve Verim (@kripto/crypto AES Benchmark)",
+		rows: [
+			{
+				id: "aes-1k",
+				feature: "1 KB Şifreleme / Çözme",
+				values: {
+					library: "0.01 ms / 0.01 ms",
+					manual: "0.60 ms / 1.14 ms",
+				},
+			},
+			{
+				id: "aes-64k",
+				feature: "64 KB Parça (Dosya Dilimi)",
+				hint: "Protokoldeki dosya aktarım parça boyutu",
+				values: {
+					library: "0.06 ms / 0.05 ms",
+					manual: "29.50 ms / 63.42 ms",
+				},
+			},
+			{
+				id: "aes-1m",
+				feature: "1 MB Şifreleme / Çözme",
+				values: {
+					library: "0.90 ms / 0.41 ms",
+					manual: "468.60 ms / 1010.48 ms",
+				},
+			},
+			{
+				id: "aes-throughput",
+				feature: "64 KB Şifreleme Verimi",
+				values: {
+					library: "1100.7 MB/sn",
+					manual: "2.1 MB/sn",
+				},
+			},
+		],
+	},
+	{
+		id: "aes-compat",
+		title: "Uyumluluk ve Tasarım",
+		rows: [
+			{
+				id: "byte-identical",
+				feature: "Bayt Düzeyinde Özdeş Çıktı",
+				hint: "Aynı anahtar + IV ile çapraz çözme",
+				values: {
+					library: true,
+					manual: true,
+				},
+			},
+			{
+				id: "pkcs7",
+				feature: "AES-128-CBC + PKCS#7 Dolgu",
+				hint: "Kısa verileri 16 baytlık bloklara tamamlar",
+				values: {
+					library: true,
+					manual: true,
+				},
+			},
+			{
+				id: "hw-accel",
+				feature: "Donanım Hızlandırma (AES-NI)",
+				hint: "İşlemcinin yerleşik AES komutlarını kullanır",
+				values: {
+					library: true,
+					manual: false,
+				},
+			},
+			{
+				id: "zero-dep",
+				feature: "Sıfırdan Yazılmış AES Adımları",
+				hint: "Kütüphanesiz S-Box ve MixColumns uygulaması",
+				values: {
+					library: false,
+					manual: true,
+				},
+			},
+		],
+	},
+];
+
 export const FOOTER_COLUMNS: SiteFooterColumn[] = [
 	{
 		title: "Uygulama",
 		links: [
 			{ label: "Ana Sayfa" },
+			{ label: "Özellikler", href: "#ozellikler" },
 			{ label: "Odalar" },
-			{ label: "Genel Sohbet" },
-			{ label: "Özel Oda Örneği" },
 		],
 	},
 	{
 		title: "Mimari",
 		links: [
+			{ label: "Aktarım Akışı", href: "#aktarim-akisi" },
 			{ label: "Çalışma Modları", href: "#mimari" },
-			{ label: "Anahtar Yöntemleri", href: "#yontemler" },
-			{ label: "Sıkça Sorulanlar", href: "#sss" },
+			{ label: "Dosya Aktarımı", href: "#dosya-aktarimi" },
 		],
 	},
 	{
-		title: "Bileşenler",
+		title: "Kriptografi",
 		links: [
-			{ label: "Güvenli Mod (AES-128)", href: "#mimari" },
-			{ label: "Parçalı Dosya Aktarımı", href: "#mimari" },
-			{ label: "Kyber (ML-KEM-768)", href: "#yontemler" },
+			{ label: "Anahtar Yöntemleri", href: "#yontemler" },
+			{ label: "AES-128-CBC", href: "#yontemler" },
+			{ label: "Sıkça Sorulanlar", href: "#sss" },
 		],
 	},
 ];

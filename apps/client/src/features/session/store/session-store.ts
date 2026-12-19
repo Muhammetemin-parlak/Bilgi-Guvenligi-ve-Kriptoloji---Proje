@@ -6,6 +6,10 @@ import {
 	type SecurityMode,
 } from "@kripto/protocol";
 import { Store } from "@tanstack/react-store";
+import {
+	assertBrowserCryptoSupport,
+	checkBrowserCryptoCapabilities,
+} from "@/lib/browser-capabilities";
 import { getRelayAdapter, isRelayConnected, syncRelay } from "@/transport";
 import type { HandshakeMetrics, SessionStatus } from "@/types/domain";
 import {
@@ -247,11 +251,20 @@ export function applySessionPreferences(prefs: {
 }
 
 export function setSecurityMode(mode: SecurityMode): void {
+	const previousMode = sessionStore.state.mode;
 	sessionStore.setState((prev) => ({
 		...prev,
 		mode,
 		...(mode === "INSECURE" ? { sessionKeyHex: null } : {}),
 	}));
+	if (mode === "SECURE" && previousMode === "INSECURE" && isRelayConnected()) {
+		// A method picked while INSECURE is only stored locally, so derive the
+		// new key with the store's method instead of the adapter's last one.
+		requestKeyExchange(sessionStore.state.method, () => {
+			syncRelay((adapter) => adapter.setSecurityMode("SECURE"));
+		});
+		return;
+	}
 	syncRelay((adapter) =>
 		adapter.setSecurityMode(mode).then(() => {
 			if (mode === "SECURE") {
@@ -287,11 +300,8 @@ export function completeSetup(): void {
 	writeSetupComplete();
 }
 
-export function setHandshakeMetrics(metrics: HandshakeMetrics | null): void {
-	sessionStore.setState((prev) => ({ ...prev, metrics }));
-}
-
 function startConnectFlow(skipHandshake: boolean): Promise<void> {
+	assertBrowserCryptoSupport();
 	const adapter = getRelayAdapter();
 	cancelPendingHandshake();
 	const controller = new AbortController();
@@ -356,6 +366,7 @@ function startConnectFlow(skipHandshake: boolean): Promise<void> {
 }
 
 export async function connectTransportOnly(): Promise<void> {
+	assertBrowserCryptoSupport();
 	const adapter = getRelayAdapter();
 	if (adapter.getStatus() === "connected") {
 		sessionStore.setState((prev) => ({ ...prev, status: "connected" }));
@@ -371,6 +382,7 @@ export async function connectTransportOnly(): Promise<void> {
 export async function ensureSessionHandshake(
 	methodOverride?: KeyExchangeMethod,
 ): Promise<void> {
+	assertBrowserCryptoSupport();
 	const targetMethod = methodOverride ?? sessionStore.state.method;
 	if (methodOverride) {
 		sessionStore.setState((prev) => ({ ...prev, method: targetMethod }));
@@ -417,6 +429,7 @@ export async function ensureSessionHandshake(
 }
 
 export async function connectSession(): Promise<void> {
+	assertBrowserCryptoSupport();
 	const adapter = getRelayAdapter();
 	if (adapter.getStatus() === "connected") {
 		if (sessionStore.state.mode === "SECURE" && !adapter.hasSessionKey?.()) {
@@ -450,19 +463,18 @@ export async function connectSession(): Promise<void> {
 	await startConnectFlow(false);
 }
 
-export async function disconnectSession(): Promise<void> {
-	cancelPendingHandshake();
-	connectPromise = null;
-	connectKind = null;
-	await getRelayAdapter().disconnect();
-	sessionStore.setState((prev) => ({
-		...prev,
-		status: "disconnected",
-		sessionKeyHex: null,
-	}));
-}
-
-export function requestKeyExchange(method: KeyExchangeMethod): void {
+export function requestKeyExchange(
+	method: KeyExchangeMethod,
+	onSuccess?: () => void,
+): void {
+	if (!checkBrowserCryptoCapabilities().supported) {
+		sessionStore.setState((prev) => ({
+			...prev,
+			method,
+			status: "error",
+		}));
+		return;
+	}
 	cancelPendingHandshake();
 
 	if (!isRelayConnected()) {
@@ -497,6 +509,7 @@ export function requestKeyExchange(method: KeyExchangeMethod): void {
 				handshakeCount: prev.handshakeCount + 1,
 				lastHandshakeAt: Date.now(),
 			}));
+			onSuccess?.();
 		})
 		.catch(() => {
 			if (handshakeAbortController !== controller) {

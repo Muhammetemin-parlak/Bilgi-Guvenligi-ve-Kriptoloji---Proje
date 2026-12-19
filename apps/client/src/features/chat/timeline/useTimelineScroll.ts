@@ -11,6 +11,7 @@ import { useResizeObserver } from "@/hooks";
 import type { TimelineEntry } from "@/types/domain";
 import { hasMoreRoomHistory, loadOlderHistory } from "../store/chat-store";
 import { chatUiStore, updateChatRoomUi } from "../store/chat-ui-store";
+import { findOldestMessageCursor } from "./timeline-grouping";
 
 export type { TimelineEntry };
 
@@ -60,6 +61,7 @@ export function useTimelineScroll({
 		id: chatUiStore.state.rooms[roomId]?.lastTimelineEntryId ?? null,
 	});
 	const initializedTimelineRoomRef = useRef<string | null>(null);
+	const lastAutoLoadCursorKeyRef = useRef<string | null>(null);
 
 	// Keep scroll viewport bottom padding synced with the floating composer height
 	useResizeObserver(
@@ -119,10 +121,7 @@ export function useTimelineScroll({
 					viewport.scrollHeight <= viewport.clientHeight + 48,
 			};
 		}
-		const oldest = timeline[0];
-		const cursor = oldest
-			? { beforeTimestamp: oldest.timestamp, beforeId: oldest.id }
-			: undefined;
+		const cursor = findOldestMessageCursor(timeline);
 		void loadOlderHistory(roomId, { limit: 30, cursor });
 	}, [roomId, timeline]);
 
@@ -285,17 +284,27 @@ export function useTimelineScroll({
 			return;
 		}
 
+		const cursor = findOldestMessageCursor(timeline);
+		const cursorKey = cursor
+			? `${roomId}:${cursor.beforeId}`
+			: `${roomId}:none`;
+		if (lastAutoLoadCursorKeyRef.current === cursorKey) {
+			return;
+		}
+
 		if (
 			viewport.scrollTop <= 60 ||
 			viewport.scrollHeight <= viewport.clientHeight + 48
 		) {
+			lastAutoLoadCursorKeyRef.current = cursorKey;
 			handleLoadOlderHistory();
 		}
 	}, [
 		handleLoadOlderHistory,
 		hasMoreHistory,
 		isLoadingHistory,
-		timeline.length,
+		roomId,
+		timeline,
 	]);
 
 	// Follow new entries when near bottom/self, otherwise increment unread badge

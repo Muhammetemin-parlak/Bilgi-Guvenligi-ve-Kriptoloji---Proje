@@ -1,11 +1,13 @@
 import type { RoomPreviewResult } from "@kripto/protocol";
 import { getRouteApi } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
-import { Lock, RefreshCw, Shield } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Lock, RefreshCw, Shield, UserMinus } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { preloadInspectorPanel } from "@/app/inspector-loader";
 import { Button, EmptyState, Skeleton } from "@/components/ui";
 import { ChatWorkspace } from "@/features/chat";
 import {
+	clearKickedRoom,
 	clearTerminatedRoom,
 	RoomJoinGate,
 	RoomTerminatedView,
@@ -70,6 +72,10 @@ export function RoomRouteView() {
 	const terminatedRoom = useSelector(
 		roomStore,
 		(state) => state.terminatedRoomsById[roomId],
+	);
+	const kickedRoom = useSelector(
+		roomStore,
+		(state) => state.kickedRoomsById[roomId],
 	);
 	const isJoined = useSelector(roomStore, (state) =>
 		state.joinedRoomIds.includes(roomId),
@@ -140,7 +146,7 @@ export function RoomRouteView() {
 
 	// Fetch safe room invite metadata whenever visiting a room link not yet joined in this tab.
 	useEffect(() => {
-		if (isJoined || sessionStatus !== "connected") {
+		if (isJoined || isBanned || kickedRoom || sessionStatus !== "connected") {
 			return;
 		}
 		let cancelled = false;
@@ -148,14 +154,33 @@ export function RoomRouteView() {
 		return () => {
 			cancelled = true;
 		};
-	}, [isJoined, loadPreview, previewCode, roomId, sessionStatus]);
+	}, [
+		isBanned,
+		isJoined,
+		kickedRoom,
+		loadPreview,
+		previewCode,
+		roomId,
+		sessionStatus,
+	]);
+
+	const isMountedRef = useRef(true);
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
 
 	const goToRooms = () => void navigate({ to: "/rooms" });
 
 	function handleRetryConnection() {
 		void connectTransportOnly()
 			.then(() => {
-				loadPreview(roomId, previewCode);
+				if (!isMountedRef.current) {
+					return;
+				}
+				loadPreview(roomId, previewCode, () => !isMountedRef.current);
 			})
 			.catch(() => {
 				// sessionStore error status renders the retry prompt again.
@@ -172,6 +197,45 @@ export function RoomRouteView() {
 					clearTerminatedRoom(roomId);
 					goToRooms();
 				}}
+			/>
+		);
+	}
+
+	if (isBanned) {
+		return (
+			<RoomNotice
+				icon={<Lock className="h-6 w-6 text-destructive" />}
+				title="Bu odadan yasaklandınız"
+				description="Oda kurucusu bu odaya erişiminizi engelledi."
+				label="Yasaklı oda"
+				action={
+					<Button type="button" variant="primary" onClick={goToRooms}>
+						<span>Odalara Dön</span>
+					</Button>
+				}
+			/>
+		);
+	}
+
+	if (kickedRoom) {
+		return (
+			<RoomNotice
+				icon={<UserMinus className="h-6 w-6 text-destructive" />}
+				title="Bu odadan atıldınız"
+				description="Oda kurucusu sizi bu odadan çıkardı."
+				label="Odadan atıldınız"
+				action={
+					<Button
+						type="button"
+						variant="primary"
+						onClick={() => {
+							clearKickedRoom(roomId);
+							goToRooms();
+						}}
+					>
+						<span>Odalara Dön</span>
+					</Button>
+				}
 			/>
 		);
 	}
@@ -205,23 +269,12 @@ export function RoomRouteView() {
 			);
 		}
 
-		if (isBanned) {
-			return (
-				<RoomNotice
-					icon={<Lock className="h-6 w-6 text-destructive" />}
-					title="Bu odadan yasaklandınız"
-					description="Oda kurucusu bu odaya erişiminizi engelledi."
-					label="Yasaklı oda"
-					action={
-						<Button type="button" variant="primary" onClick={goToRooms}>
-							<span>Odalara Dön</span>
-						</Button>
-					}
-				/>
-			);
-		}
-
-		return <ChatWorkspace roomId={roomId} />;
+		return (
+			<ChatWorkspace
+				roomId={roomId}
+				onPreloadInspector={preloadInspectorPanel}
+			/>
+		);
 	}
 
 	const isCurrentRoomPreview = previewState.roomId === roomId;
@@ -304,6 +357,7 @@ export function RoomRouteView() {
 			roomId={roomId}
 			preview={preview}
 			initialCode={code}
+			isCheckingCode={isCurrentRoomPreview && previewState.status === "loading"}
 			onCodeChange={(nextCode) => setCodeOverride({ roomId, code: nextCode })}
 		/>
 	);

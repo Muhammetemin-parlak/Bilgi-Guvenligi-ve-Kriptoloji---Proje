@@ -88,7 +88,6 @@ export {
 	sendMessageWithAttachments,
 	setInspectedEntryId,
 	startFileDownload,
-	updateIncomingTransferProgress,
 } from "./store/chat-store";
 export {
 	type ChatRoomUiState,

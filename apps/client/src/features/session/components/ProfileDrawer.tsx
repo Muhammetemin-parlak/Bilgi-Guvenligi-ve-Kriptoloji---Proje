@@ -2,6 +2,7 @@ import { useSelector } from "@tanstack/react-store";
 import { type SubmitEvent, useState } from "react";
 import { setProfileOpen, workspaceUiStore } from "@/app/workspace-ui-store";
 import { Button, Drawer, DrawerContent, Input } from "@/components/ui";
+import { validateDisplayName } from "../lib/identity";
 import {
 	sessionStore,
 	setAvatarUrl,
@@ -18,6 +19,7 @@ export function ProfileDrawer() {
 	// `null` means "follow the stored value"; a string is an unsaved draft.
 	const [nameDraft, setNameDraft] = useState<string | null>(null);
 	const [avatarDraft, setAvatarDraft] = useState<string | null>(null);
+	const [nameError, setNameError] = useState<string | null>(null);
 	const nameValue = nameDraft ?? displayName;
 	const avatarValue = avatarDraft ?? avatarUrl;
 
@@ -25,12 +27,19 @@ export function ProfileDrawer() {
 		if (!nextOpen) {
 			setNameDraft(null);
 			setAvatarDraft(null);
+			setNameError(null);
 		}
 		setProfileOpen(nextOpen);
 	}
 
 	function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
 		event.preventDefault();
+		const validationError = validateDisplayName(nameValue);
+		if (validationError) {
+			setNameError(validationError);
+			return;
+		}
+		setNameError(null);
 		setDisplayName(nameValue);
 		setAvatarUrl(avatarValue);
 		setNameDraft(null);
@@ -55,7 +64,13 @@ export function ProfileDrawer() {
 					<Input
 						label="Kullanıcı Adı"
 						value={nameValue}
-						onChange={(event) => setNameDraft(event.target.value)}
+						onChange={(event) => {
+							if (nameError) {
+								setNameError(null);
+							}
+							setNameDraft(event.target.value);
+						}}
+						error={nameError ?? undefined}
 						placeholder="Örn. Yiğit"
 						autoComplete="nickname"
 					/>

@@ -2,30 +2,50 @@ import type { AesEngine, SecurityMode } from "@kripto/protocol";
 
 export type ComposerEncryptionOption = AesEngine | "NONE";
 
-export function resolveRoomEncryption(
-	encryption: ComposerEncryptionOption,
-	roomPolicy: SecurityMode | undefined,
-	defaultEngine: AesEngine,
-): ComposerEncryptionOption {
-	return roomPolicy === "SECURE" && encryption === "NONE"
-		? defaultEngine
-		: encryption;
+export interface ComposerEncryptionOptionState {
+	disabled: boolean;
+	disabledReason?: string;
 }
 
-export function followEnginePreference(
-	current: ComposerEncryptionOption,
-	nextEngine: AesEngine,
-): ComposerEncryptionOption {
-	return current === "NONE" ? current : nextEngine;
+export interface ComposerEncryptionResolution {
+	encryption: ComposerEncryptionOption;
+	mode: SecurityMode;
+	options: Record<ComposerEncryptionOption, ComposerEncryptionOptionState>;
 }
+
+const DISABLED_AES_REASON = "Güvenlik Merkezi şifresiz modda";
+const DISABLED_NONE_REASON = "Güvenlik Merkezi şifreli modda";
 
 export function resolveEffectiveSecurityMode(
-	roomMode: SecurityMode | undefined,
 	requestedMode: SecurityMode | undefined,
-	fallbackMode: SecurityMode,
+	sessionMode: SecurityMode,
 ): SecurityMode {
-	if (roomMode === "SECURE") {
-		return "SECURE";
+	return requestedMode ?? sessionMode;
+}
+
+export function resolveComposerEncryption(
+	sessionMode: SecurityMode,
+	sessionEngine: AesEngine,
+): ComposerEncryptionResolution {
+	if (sessionMode === "INSECURE") {
+		return {
+			encryption: "NONE",
+			mode: "INSECURE",
+			options: {
+				LIBRARY: { disabled: true, disabledReason: DISABLED_AES_REASON },
+				MANUAL: { disabled: true, disabledReason: DISABLED_AES_REASON },
+				NONE: { disabled: false },
+			},
+		};
 	}
-	return requestedMode ?? roomMode ?? fallbackMode;
+
+	return {
+		encryption: sessionEngine,
+		mode: "SECURE",
+		options: {
+			LIBRARY: { disabled: false },
+			MANUAL: { disabled: false },
+			NONE: { disabled: true, disabledReason: DISABLED_NONE_REASON },
+		},
+	};
 }

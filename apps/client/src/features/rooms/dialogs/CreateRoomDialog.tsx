@@ -6,12 +6,13 @@ import { Button, Dialog, DialogContent, ScrollArea } from "@/components/ui";
 import {
 	RoomFormFields,
 	type RoomFormValues,
+	RoomNameInput,
 } from "../components/RoomFormFields";
 import {
 	DEFAULT_TTL_MS,
 	getDefaultBanner,
 	ttlToValue,
-	validateRoomFormOnSubmit,
+	validateRoomNameField,
 	valueToTtl,
 } from "../lib/room-presets";
 import { createRoom, setRoomLifetime } from "../store/room-store";
@@ -30,9 +31,6 @@ export function CreateRoomDialog() {
 			ttlValue: ttlToValue(DEFAULT_TTL_MS),
 			isPrivate: false,
 		} as RoomFormValues,
-		validators: {
-			onSubmit: validateRoomFormOnSubmit,
-		},
 		onSubmit: async ({ value }) => {
 			const ttlMs = valueToTtl(value.ttlValue);
 			const created = createRoom({
@@ -81,34 +79,60 @@ export function CreateRoomDialog() {
 						fade={16}
 						label="Oda oluşturma formu"
 					>
-						<form.Subscribe
-							selector={(state) => ({
-								values: state.values,
-								nameError: state.fieldMeta.name?.errors[0],
-							})}
+						<form.Field
+							name="name"
+							validators={{ onSubmit: validateRoomNameField }}
 						>
-							{({ values, nameError }) => (
-								<RoomFormFields
-									values={values}
-									nameError={nameError ? String(nameError) : undefined}
-									onChange={(field, value) =>
-										form.setFieldValue(field, value as never)
-									}
-								/>
+							{(field) => {
+								const nameError =
+									field.state.meta.errors.length > 0
+										? String(field.state.meta.errors[0])
+										: undefined;
+								return (
+									<RoomNameInput
+										value={field.state.value}
+										error={nameError}
+										onBlur={field.handleBlur}
+										onChange={field.handleChange}
+									/>
+								);
+							}}
+						</form.Field>
+
+						<form.Subscribe selector={(state) => state.values}>
+							{(values) => (
+								<form.Subscribe selector={(state) => state.isSubmitting}>
+									{(isSubmitting) => (
+										<RoomFormFields
+											values={values}
+											disabled={isSubmitting}
+											onChange={(field, value) =>
+												form.setFieldValue(field, value as never)
+											}
+										/>
+									)}
+								</form.Subscribe>
 							)}
 						</form.Subscribe>
 					</ScrollArea>
 
-					<div className="mt-4 flex items-center justify-end gap-2.5 border-t border-border pt-4">
-						<Button
-							type="button"
-							variant="secondary"
-							onClick={() => handleOpenChange(false)}
-						>
-							İptal
-						</Button>
-						<Button type="submit">Odayı Oluştur</Button>
-					</div>
+					<form.Subscribe selector={(state) => state.isSubmitting}>
+						{(isSubmitting) => (
+							<div className="mt-4 flex items-center justify-end gap-2.5 border-t border-border pt-4">
+								<Button
+									type="button"
+									variant="secondary"
+									disabled={isSubmitting}
+									onClick={() => handleOpenChange(false)}
+								>
+									İptal
+								</Button>
+								<Button type="submit" loading={isSubmitting}>
+									Odayı Oluştur
+								</Button>
+							</div>
+						)}
+					</form.Subscribe>
 				</form>
 			</DialogContent>
 		</Dialog>
