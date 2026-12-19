@@ -199,8 +199,10 @@ export function AppFeaturesSection() {
 								aria-hidden="true"
 								className="h-3.5 w-3.5 text-emerald-400"
 							/>
-							<span>AES-128-CBC</span>
-							<span className="text-muted-foreground">· 16 B IV</span>
+							<span>AES-128-GCM</span>
+							<span className="text-muted-foreground">
+								· 12 B nonce · 16 B etiket
+							</span>
 						</span>
 						<span className="shrink-0 text-[13px] font-medium text-primary tabular-nums">
 							ECDH · 0,36 ms

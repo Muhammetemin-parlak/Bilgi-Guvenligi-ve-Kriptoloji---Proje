@@ -12,7 +12,7 @@ const REQUIRED_SUBTLE_METHODS = [
 ] as const;
 
 const WEBCRYPTO_ALGORITHMS = [
-	"AES-128-CBC (LIBRARY / WebCrypto)",
+	"AES-128-GCM (LIBRARY / WebCrypto)",
 	"SHA-256",
 	"ECDH (P-256)",
 	"RSA-OAEP (SHA-256)",
@@ -180,8 +180,8 @@ export function checkBrowserCryptoCapabilities(
 			id: "get-random-values",
 			label: "Kriptografik rastgele sayı üretimi (crypto.getRandomValues)",
 			detail:
-				"Güvenli IV ve anahtar malzemesi üretmek için getRandomValues gerekli.",
-			blocks: ["Rastgele sayı üretimi (IV, RSA sırrı, DH üssü)"],
+				"Güvenli nonce ve anahtar malzemesi üretmek için getRandomValues gerekli.",
+			blocks: ["Rastgele sayı üretimi (nonce, RSA sırrı, DH üssü)"],
 		});
 	}
 

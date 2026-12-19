@@ -126,7 +126,7 @@ export function LandingPage() {
 						animateIn={false}
 						className="relative z-10 !bg-transparent [&>div]:!max-w-7xl [&>div]:!px-4 sm:[&>div]:!px-6 lg:[&>div]:!px-10 [&>div]:!pt-32 [&>div]:!pb-0 [&_h1]:!max-w-[20ch]"
 						title="Güvenli sohbet odaları, şeffaf şifreleme."
-						description="Herkese açık veya 6 haneli kodlu özel odalarda anlık mesajlaşın, dosya paylaşın; AES-128-CBC şifrelemesini ve oturum trafiğini istediğiniz an canlı inceleyin."
+						description="Herkese açık veya 6 haneli kodlu özel odalarda anlık mesajlaşın, dosya paylaşın; AES-128-GCM şifrelemesini ve oturum trafiğini istediğiniz an canlı inceleyin."
 						primaryAction={{
 							label: "Odalara Katıl",
 							onClick: () => void navigate({ to: "/setup" }),

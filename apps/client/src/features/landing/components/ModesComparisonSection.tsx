@@ -95,9 +95,9 @@ export function ModesComparisonSection() {
 					<ModePanel
 						tone="success"
 						icon={<ShieldCheck className="h-4 w-4" />}
-						label="AES-128-CBC"
-						title="Her mesajda yeni bir başlangıç değeri (IV)"
-						description="Her gönderimde rastgele 16 baytlık başlangıç değeri (IV) üretilir; böylece aynı mesaj tekrar gönderilse bile ağda tamamen farklı şifreli çıktı görünür. İstemci tarafında Manuel AES veya Kütüphane AES motoru seçilebilir."
+						label="AES-128-GCM"
+						title="Her mesajda yeni bir nonce"
+						description="Her gönderimde rastgele 12 baytlık nonce üretilir; böylece aynı mesaj tekrar gönderilse bile ağda tamamen farklı şifreli çıktı görünür. İstemci tarafında Manuel AES veya Kütüphane AES motoru seçilebilir."
 					>
 						<CodeBlock
 							filename="message.send"

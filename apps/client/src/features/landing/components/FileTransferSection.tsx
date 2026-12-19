@@ -52,11 +52,11 @@ const TRANSFER_STEPS: readonly TransferStepSpec[] = [
 		tag: "64 KB Dilimler",
 		title: "Parçala, şifrele ve gönder",
 		description:
-			"İçerik 64 KB parçalara bölünür; güvenli modda her parça yeni bir başlangıç değeri (IV) ile şifrelenir.",
+			"İçerik 64 KB parçalara bölünür; güvenli modda her parça yeni bir nonce ile şifrelenir.",
 		badge: "Şifreleniyor",
 		badgeTone: "info",
 		progress: 68,
-		progressLabel: "AES-128-CBC ile parça parça aktarılıyor",
+		progressLabel: "AES-128-GCM ile parça parça aktarılıyor",
 	},
 	{
 		id: "verify",
@@ -166,10 +166,7 @@ function ProcessStageContent({
 
 				<p className="flex items-center gap-2 text-[13px] text-muted-foreground">
 					<Lock className="h-3.5 w-3.5 shrink-0 text-primary" />
-					<span>
-						Her 64 KB dilim ayrı 16 baytlık başlangıç değeri (IV) ile
-						şifrelenir.
-					</span>
+					<span>Her 64 KB dilim ayrı 12 baytlık nonce ile şifrelenir.</span>
 				</p>
 			</div>
 		);

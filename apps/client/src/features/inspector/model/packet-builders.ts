@@ -1,4 +1,8 @@
 import type { AesEngine, KeyExchangeMethod } from "@kripto/protocol";
+import {
+	buildFileChunkAadString,
+	buildMessageAadString,
+} from "@kripto/protocol";
 import { KEY_EXCHANGE_SPECS } from "../../../lib/crypto-labels.ts";
 import { utf8ByteLength } from "../../../lib/encoding.ts";
 import { WS_FILE_CHUNK_SIZE_BYTES } from "../../../transport/file-transfer-service.ts";
@@ -10,46 +14,12 @@ import type {
 import {
 	bytesToBase64,
 	bytesToHex,
-	computePkcs7Padding,
 	deriveDeterministicBytes,
 } from "./crypto-sim.ts";
-import type {
-	CbcBlockInfo,
-	InspectorPacket,
-	PacketDirection,
-} from "./types.ts";
+import type { InspectorPacket, PacketDirection } from "./types.ts";
 
 const FILE_CHUNK_SIZE = WS_FILE_CHUNK_SIZE_BYTES;
 const MAX_GENERATED_CIPHER_BYTES = 512;
-
-function buildCbcBlocks(
-	seed: string,
-	blockCount: number,
-	paddingBytes: number,
-	paddingHexByte: string,
-	cipherBytes: Uint8Array,
-): CbcBlockInfo[] {
-	const blocks: CbcBlockInfo[] = [];
-	for (let index = 0; index < blockCount; index += 1) {
-		const isLast = index === blockCount - 1;
-		const blockPad = isLast ? paddingBytes : 0;
-		const blockData = 16 - blockPad;
-		const offset = index * 16;
-		const slice =
-			offset + 16 <= cipherBytes.length
-				? cipherBytes.subarray(offset, offset + 16)
-				: deriveDeterministicBytes(`${seed}:blk:${index}`, 16);
-		blocks.push({
-			index,
-			dataBytes: blockData,
-			paddingBytes: blockPad,
-			paddingHexByte: isLast ? paddingHexByte : null,
-			cipherHexPreview: `${bytesToHex(slice.subarray(0, 4))}…`,
-			isExtraPaddingBlock: isLast && paddingBytes === 16,
-		});
-	}
-	return blocks;
-}
 
 export function buildHandshakePackets(params: {
 	roomId: string;
@@ -124,17 +94,19 @@ export function buildHandshakePackets(params: {
 			aesEngine: params.aesEngine,
 			wireBytes: utf8ByteLength(step1Envelope),
 			plaintextBytes: 0,
-			paddingBytes: 0,
-			paddingHexByte: null,
 			ciphertextBytes: 0,
-			ivHex: null,
-			ivBase64: null,
+			nonceHex: null,
+			nonceBase64: null,
+			seq: null,
+			tagHex: null,
+			tagBase64: null,
+			aadJson: null,
+			gcmParts: null,
 			ciphertextHex: null,
 			ciphertextBase64: null,
 			plaintextPreview: `${spec.standard} açık anahtar alındı`,
 			wirePreview: serverKeyB64,
 			envelopeJson: step1Envelope,
-			cbcBlocks: [],
 			handshakeMeta: {
 				rounds: 2,
 				keyGenMs: resolvedMetrics.keyGenMs,
@@ -159,17 +131,19 @@ export function buildHandshakePackets(params: {
 			aesEngine: params.aesEngine,
 			wireBytes: utf8ByteLength(step2Envelope),
 			plaintextBytes: 0,
-			paddingBytes: 0,
-			paddingHexByte: null,
 			ciphertextBytes: 0,
-			ivHex: null,
-			ivBase64: null,
+			nonceHex: null,
+			nonceBase64: null,
+			seq: null,
+			tagHex: null,
+			tagBase64: null,
+			aadJson: null,
+			gcmParts: null,
 			ciphertextHex: null,
 			ciphertextBase64: null,
 			plaintextPreview: `HKDF-SHA256 ile 128-bit oturum anahtarı türetildi`,
 			wirePreview: `${params.method} · ${resolvedMetrics.packetBytes} B`,
 			envelopeJson: step2Envelope,
-			cbcBlocks: [],
 			handshakeMeta: {
 				rounds: 2,
 				keyGenMs: resolvedMetrics.keyGenMs,
@@ -216,17 +190,19 @@ export function buildHandshakePackets(params: {
 			aesEngine: params.aesEngine,
 			wireBytes: utf8ByteLength(completeEnvelope),
 			plaintextBytes: 0,
-			paddingBytes: 0,
-			paddingHexByte: null,
 			ciphertextBytes: 0,
-			ivHex: null,
-			ivBase64: null,
+			nonceHex: null,
+			nonceBase64: null,
+			seq: null,
+			tagHex: null,
+			tagBase64: null,
+			aadJson: null,
+			gcmParts: null,
 			ciphertextHex: null,
 			ciphertextBase64: null,
 			plaintextPreview: `1-RTT anahtar değişimi tamamlandı (${spec.standard})`,
 			wirePreview: serverKeyB64,
 			envelopeJson: completeEnvelope,
-			cbcBlocks: [],
 			handshakeMeta: {
 				rounds: 1,
 				keyGenMs: resolvedMetrics.keyGenMs,
@@ -258,27 +234,33 @@ export function buildMessagePacket(
 		: null;
 
 	if (isSecure) {
-		const padding = computePkcs7Padding(plaintextBytes);
-		const ivBytes = deriveDeterministicBytes(`${message.id}:iv`, 16);
-		const ivHex = bytesToHex(ivBytes);
-		const ivBase64 = bytesToBase64(ivBytes);
-		const sampleLen = Math.min(
-			padding.ciphertextBytes,
-			MAX_GENERATED_CIPHER_BYTES,
-		);
+		const seq = 0;
+		const nonceBytes = deriveDeterministicBytes(`${message.id}:nonce`, 12);
+		const nonceHex = bytesToHex(nonceBytes);
+		const nonceBase64 = bytesToBase64(nonceBytes);
+		const sampleLen = Math.min(plaintextBytes, MAX_GENERATED_CIPHER_BYTES);
 		const cipherBytes = deriveDeterministicBytes(
 			`${message.id}:${message.text}:ct`,
 			sampleLen,
 		);
-		const ciphertextHex = bytesToHex(cipherBytes);
-		const ciphertextBase64 = bytesToBase64(cipherBytes);
-		const cbcBlocks = buildCbcBlocks(
-			`${message.id}:${message.text}`,
-			padding.blockCount,
-			padding.paddingBytes,
-			padding.paddingHexByte,
-			cipherBytes,
+		const tagBytes = deriveDeterministicBytes(`${message.id}:tag`, 16);
+		const combined = new Uint8Array(
+			cipherBytes.byteLength + tagBytes.byteLength,
 		);
+		combined.set(cipherBytes, 0);
+		combined.set(tagBytes, cipherBytes.byteLength);
+		const ciphertextHex = bytesToHex(cipherBytes);
+		const ciphertextBase64 = bytesToBase64(combined);
+		const tagHex = bytesToHex(tagBytes);
+		const tagBase64 = bytesToBase64(tagBytes);
+		const fromClientId = direction === "outbound" ? "self" : message.from;
+		const aadJson = buildMessageAadString({
+			messageId: message.id,
+			roomId: context.roomId,
+			from: fromClientId,
+			mode: "SECURE",
+			seq,
+		});
 
 		const envelopeObj =
 			direction === "outbound"
@@ -292,7 +274,8 @@ export function buildMessagePacket(
 							messageId: message.id,
 							to: null,
 							mode: "SECURE",
-							iv: ivBase64,
+							nonce: nonceBase64,
+							seq,
 							payload: ciphertextBase64,
 						},
 					}
@@ -306,7 +289,8 @@ export function buildMessagePacket(
 							from: message.from,
 							fromName: message.fromName,
 							mode: "SECURE",
-							iv: ivBase64,
+							nonce: nonceBase64,
+							seq,
 							payload: ciphertextBase64,
 						},
 					};
@@ -328,17 +312,23 @@ export function buildMessagePacket(
 			aesEngine,
 			wireBytes: utf8ByteLength(envelopeJson),
 			plaintextBytes,
-			paddingBytes: padding.paddingBytes,
-			paddingHexByte: padding.paddingHexByte,
-			ciphertextBytes: padding.ciphertextBytes,
-			ivHex,
-			ivBase64,
+			ciphertextBytes: cipherBytes.byteLength,
+			nonceHex,
+			nonceBase64,
+			seq,
+			tagHex,
+			tagBase64,
+			aadJson,
+			gcmParts: {
+				nonceBytes: nonceBytes.byteLength,
+				ciphertextBytes: cipherBytes.byteLength,
+				tagBytes: tagBytes.byteLength,
+			},
 			ciphertextHex,
 			ciphertextBase64,
 			plaintextPreview: message.text,
 			wirePreview: ciphertextBase64,
 			envelopeJson,
-			cbcBlocks,
 		};
 	}
 
@@ -354,7 +344,8 @@ export function buildMessagePacket(
 						messageId: message.id,
 						to: null,
 						mode: "INSECURE",
-						iv: null,
+						nonce: null,
+						seq: null,
 						payload: message.text,
 					},
 				}
@@ -368,7 +359,8 @@ export function buildMessagePacket(
 						from: message.from,
 						fromName: message.fromName,
 						mode: "INSECURE",
-						iv: null,
+						nonce: null,
+						seq: null,
 						payload: message.text,
 					},
 				};
@@ -390,17 +382,19 @@ export function buildMessagePacket(
 		aesEngine: null,
 		wireBytes: utf8ByteLength(envelopeJson),
 		plaintextBytes,
-		paddingBytes: 0,
-		paddingHexByte: null,
 		ciphertextBytes: 0,
-		ivHex: null,
-		ivBase64: null,
+		nonceHex: null,
+		nonceBase64: null,
+		seq: null,
+		tagHex: null,
+		tagBase64: null,
+		aadJson: null,
+		gcmParts: null,
 		ciphertextHex: null,
 		ciphertextBase64: null,
 		plaintextPreview: message.text,
 		wirePreview: message.text,
 		envelopeJson,
-		cbcBlocks: [],
 	};
 }
 
@@ -428,23 +422,33 @@ export function buildTransferPacket(
 		: null;
 
 	if (isSecure) {
-		const padding = computePkcs7Padding(firstChunkBytes);
-		const ivBytes = deriveDeterministicBytes(`${transfer.transferId}:iv`, 16);
-		const ivHex = bytesToHex(ivBytes);
-		const ivBase64 = bytesToBase64(ivBytes);
+		const seq = 0;
+		const nonceBytes = deriveDeterministicBytes(
+			`${transfer.transferId}:nonce`,
+			12,
+		);
+		const nonceHex = bytesToHex(nonceBytes);
+		const nonceBase64 = bytesToBase64(nonceBytes);
 		const previewCipher = deriveDeterministicBytes(
 			`${transfer.transferId}:${transfer.sha256}:chunk0`,
 			48,
 		);
-		const ciphertextHex = bytesToHex(previewCipher);
-		const ciphertextBase64 = bytesToBase64(previewCipher);
-		const cbcBlocks = buildCbcBlocks(
-			`${transfer.transferId}:chunk0`,
-			Math.min(padding.blockCount, 4),
-			padding.paddingBytes,
-			padding.paddingHexByte,
-			previewCipher,
+		const tagBytes = deriveDeterministicBytes(`${transfer.transferId}:tag`, 16);
+		const combined = new Uint8Array(
+			previewCipher.byteLength + tagBytes.byteLength,
 		);
+		combined.set(previewCipher, 0);
+		combined.set(tagBytes, previewCipher.byteLength);
+		const ciphertextHex = bytesToHex(previewCipher);
+		const ciphertextBase64 = bytesToBase64(combined);
+		const tagHex = bytesToHex(tagBytes);
+		const tagBase64 = bytesToBase64(tagBytes);
+		const aadJson = buildFileChunkAadString({
+			transferId: transfer.transferId,
+			chunkIndex: 0,
+			roomId: transfer.wireRoomId ?? context.roomId,
+			seq,
+		});
 
 		const envelopeJson = JSON.stringify(
 			{
@@ -462,7 +466,8 @@ export function buildTransferPacket(
 					chunkIndex: 0,
 					sha256: transfer.sha256,
 					mode: "SECURE",
-					iv: ivBase64,
+					nonce: nonceBase64,
+					seq,
 					payload: `${ciphertextBase64}…`,
 				},
 			},
@@ -486,17 +491,23 @@ export function buildTransferPacket(
 			wireBytes:
 				utf8ByteLength(envelopeJson) + Math.min(transfer.sizeBytes, 64),
 			plaintextBytes: firstChunkBytes,
-			paddingBytes: padding.paddingBytes,
-			paddingHexByte: padding.paddingHexByte,
-			ciphertextBytes: padding.ciphertextBytes,
-			ivHex,
-			ivBase64,
+			ciphertextBytes: previewCipher.byteLength,
+			nonceHex,
+			nonceBase64,
+			seq,
+			tagHex,
+			tagBase64,
+			aadJson,
+			gcmParts: {
+				nonceBytes: nonceBytes.byteLength,
+				ciphertextBytes: previewCipher.byteLength,
+				tagBytes: tagBytes.byteLength,
+			},
 			ciphertextHex,
 			ciphertextBase64,
 			plaintextPreview: `${transfer.fileName} · ${totalChunks} parça (64 KB)`,
 			wirePreview: `${ciphertextBase64}…`,
 			envelopeJson,
-			cbcBlocks,
 			fileMeta: {
 				fileName: transfer.fileName,
 				mimeType: transfer.mimeType,
@@ -533,7 +544,8 @@ export function buildTransferPacket(
 				chunkIndex: 0,
 				sha256: transfer.sha256,
 				mode: "INSECURE",
-				iv: null,
+				nonce: null,
+				seq: null,
 				payload: `${rawPreview}…`,
 			},
 		},
@@ -556,17 +568,19 @@ export function buildTransferPacket(
 		aesEngine: null,
 		wireBytes: utf8ByteLength(envelopeJson),
 		plaintextBytes: firstChunkBytes,
-		paddingBytes: 0,
-		paddingHexByte: null,
 		ciphertextBytes: 0,
-		ivHex: null,
-		ivBase64: null,
+		nonceHex: null,
+		nonceBase64: null,
+		seq: null,
+		tagHex: null,
+		tagBase64: null,
+		aadJson: null,
+		gcmParts: null,
 		ciphertextHex: null,
 		ciphertextBase64: null,
 		plaintextPreview: `${transfer.fileName} (şifresiz ham parça)`,
 		wirePreview: `${transfer.fileName} — düz Base64 yük`,
 		envelopeJson,
-		cbcBlocks: [],
 		fileMeta: {
 			fileName: transfer.fileName,
 			mimeType: transfer.mimeType,

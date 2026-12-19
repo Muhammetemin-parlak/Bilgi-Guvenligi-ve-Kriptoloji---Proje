@@ -24,7 +24,7 @@ interface ShowcaseMessage {
 	time: string;
 	text: string;
 	envelopeType: "message.send" | "file.chunk";
-	iv: string;
+	nonce: string;
 	wirePayload: string;
 	attachment?: {
 		name: string;
@@ -53,7 +53,7 @@ const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 		time: "14:22",
 		text: "gta 6 erken erişimi şifreli attım rockstar ağı dinliyorsa boşuna uğraşmasın",
 		envelopeType: "file.chunk",
-		iv: "fK9mR2xQp4vL8nT1wZ6yHg==",
+		nonce: "fK9mR2xQp4vL8nT1wQ==",
 		wirePayload: "9xQ2mV7kP4nB8wR1tL5zC0aJ3hF6yD==",
 		attachment: {
 			name: "gta6_full_indir_virussuz_gercek.exe",
@@ -66,7 +66,7 @@ const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 		time: "14:23",
 		text: "wiresharktan bakan varsa gta yerine sağdaki gibi harf çorbası görecek",
 		envelopeType: "message.send",
-		iv: "ABEiM0RVZneImaq7zN3u/w==",
+		nonce: "ABEiM0RVZneImaq7",
 		wirePayload: "BZQynldb1Oher10o3hB2ew8kQ9tV4x==",
 	},
 	{
@@ -75,7 +75,7 @@ const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 		time: "14:24",
 		text: "claude CADO-NFS'i GPU'ya portla RSA'yı kır hiç hata yapma",
 		envelopeType: "message.send",
-		iv: "mN4vC8xZ2kP7rT5wQ1bY9g==",
+		nonce: "mN4vC8xZ2kP7rT5w",
 		wirePayload: "rT8nM3vK6wP2zL9qX4cB7hJ1yF5dSa==",
 	},
 ];
@@ -337,11 +337,9 @@ export function HeroWorkspacePreview() {
 										</div>
 
 										<div className="rounded-xl border border-border/60 bg-surface-2/45 p-3">
-											<dt className="text-muted-foreground">
-												Başlangıç Vektörü (IV)
-											</dt>
+											<dt className="text-muted-foreground">Nonce (12 B)</dt>
 											<dd className="mt-1 break-all text-[13px] text-foreground/90">
-												{activeMessage.iv}
+												{activeMessage.nonce}
 											</dd>
 										</div>
 
@@ -371,7 +369,7 @@ export function HeroWorkspacePreview() {
 										<div className="rounded-xl border border-border/60 bg-surface-2/45 p-3">
 											<dt className="text-muted-foreground">Simetrik Motor</dt>
 											<dd className="mt-1 text-sm font-medium text-foreground">
-												Manuel AES-128-CBC
+												Manuel AES-128-GCM
 											</dd>
 										</div>
 									</dl>

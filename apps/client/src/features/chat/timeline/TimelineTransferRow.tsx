@@ -197,7 +197,7 @@ export const TimelineImageBatchRow = memo(function TimelineImageBatchRow({
 						</span>
 						{isSecure ? (
 							<span
-								title="AES-128-CBC ile şifrelendi"
+								title="AES-128-GCM ile şifrelendi"
 								className="inline-flex items-center text-success"
 							>
 								<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />

@@ -30,7 +30,7 @@ const HOP_STEPS: readonly HopStep[] = [
 		mobileActor: "Sunucu · Anahtar A → B",
 		title: "Çöz ve Yeniden Şifrele",
 		description:
-			"Sunucu paketi Anahtar A ile çözer, alıcının anahtarı ve yeni bir IV ile tekrar şifreler.",
+			"Sunucu paketi Anahtar A ile çözer, alıcının anahtarı ve yeni bir nonce ile tekrar şifreler.",
 		before: "BZQynldb…",
 		after: "9xQ2mV7k…",
 	},
@@ -84,7 +84,7 @@ export function HopByHopFlowSection() {
 					<div className="flex items-center gap-2">
 						<span className="h-px flex-1 bg-linear-to-r from-emerald-400/50 to-border" />
 						<span className="text-[13px] text-muted-foreground">
-							Anahtar A · IV₁
+							Anahtar A · Nonce₁
 						</span>
 						<span className="h-px flex-1 bg-border" />
 						<ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -98,7 +98,7 @@ export function HopByHopFlowSection() {
 					<div className="flex items-center gap-2">
 						<span className="h-px flex-1 bg-linear-to-r from-primary/50 to-border" />
 						<span className="text-[13px] text-muted-foreground">
-							Anahtar B · IV₂
+							Anahtar B · Nonce₂
 						</span>
 						<span className="h-px flex-1 bg-border" />
 						<ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />

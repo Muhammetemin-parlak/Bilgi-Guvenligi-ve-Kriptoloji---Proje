@@ -24,7 +24,8 @@ import { AES_ENGINE_LABELS } from "@/lib/crypto-labels";
 import { formatFileSize, formatTime } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import type { InspectorPacket } from "../model/packet-model";
-import { CbcBlocksView } from "./CbcBlocksView";
+import { simulateGcmTamper } from "../model/packet-model";
+import { GcmFrameView } from "./GcmFrameView";
 
 export interface InspectorFrameTabProps {
 	packet: InspectorPacket | null;
@@ -60,6 +61,7 @@ export function InspectorFrameTab({
 	onJumpToEntry,
 }: InspectorFrameTabProps) {
 	const [viewMode, setViewMode] = useState<FrameViewMode>("wire");
+	const [tamperResult, setTamperResult] = useState<string | null>(null);
 
 	if (!packet) {
 		return (
@@ -248,11 +250,9 @@ export function InspectorFrameTab({
 							</dd>
 						</div>
 						<div className="rounded-lg border border-border/80 bg-surface-1/90 p-2">
-							<dt className="text-muted-foreground">PKCS#7 Dolgu</dt>
+							<dt className="text-muted-foreground">Kimlik Etiketi</dt>
 							<dd className="mt-0.5 font-semibold text-foreground tabular-nums">
-								{packet.paddingBytes > 0
-									? `${packet.paddingBytes} B (${packet.paddingHexByte})`
-									: "Yok"}
+								{packet.gcmParts ? `${packet.gcmParts.tagBytes} B` : "—"}
 							</dd>
 						</div>
 						<div className="rounded-lg border border-border/80 bg-surface-1/90 p-2">
@@ -273,8 +273,15 @@ export function InspectorFrameTab({
 				</section>
 			)}
 
-			{isSecure && packet.cbcBlocks.length > 0 ? (
-				<CbcBlocksView blocks={packet.cbcBlocks} />
+			{isSecure && packet.gcmParts ? (
+				<GcmFrameView
+					nonceBase64={packet.nonceBase64}
+					seq={packet.seq}
+					aadJson={packet.aadJson}
+					ciphertextBase64={packet.ciphertextBase64}
+					tagBase64={packet.tagBase64}
+					gcmParts={packet.gcmParts}
+				/>
 			) : null}
 
 			{packet.fileMeta ? (
@@ -329,7 +336,7 @@ export function InspectorFrameTab({
 							{isHandshake
 								? packet.method
 								: isSecure
-									? "AES-128-CBC + PKCS#7"
+									? "AES-128-GCM + AAD"
 									: "Yok (Düz metin)"}
 						</dd>
 					</div>
@@ -343,19 +350,28 @@ export function InspectorFrameTab({
 						</dd>
 					</div>
 
-					{packet.ivBase64 ? (
+					{packet.nonceBase64 ? (
 						<div className="flex items-center justify-between gap-2">
-							<dt className="text-muted-foreground">IV (16 B)</dt>
+							<dt className="text-muted-foreground">Nonce (12 B)</dt>
 							<dd className="flex min-w-0 items-center gap-1">
 								<span className="truncate font-medium text-foreground">
-									{packet.ivBase64}
+									{packet.nonceBase64}
 								</span>
 								<CopyButton
-									value={packet.ivBase64}
+									value={packet.nonceBase64}
 									iconOnly
 									variant="plain"
-									label="IV değerini kopyala"
+									label="Nonce değerini kopyala"
 								/>
+							</dd>
+						</div>
+					) : null}
+
+					{packet.seq !== null ? (
+						<div className="flex items-center justify-between gap-2">
+							<dt className="text-muted-foreground">Sıra (seq)</dt>
+							<dd className="font-medium text-foreground tabular-nums">
+								{packet.seq}
 							</dd>
 						</div>
 					) : null}
@@ -370,6 +386,28 @@ export function InspectorFrameTab({
 						<dd className="font-medium text-foreground">WebSocket (ws://)</dd>
 					</div>
 				</dl>
+				{isSecure && packet.gcmParts ? (
+					<div className="space-y-1.5 pt-1">
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							onClick={() => {
+								const result = simulateGcmTamper(packet);
+								setTamperResult(
+									result
+										? `Bozulma simülasyonu: ${result.explanation} (${result.errorCode})`
+										: "Bu çerçevede bozulma simülasyonu uygulanamaz.",
+								);
+							}}
+						>
+							Bozulma Simülasyonu
+						</Button>
+						{tamperResult ? (
+							<p className="text-[13px] text-warning">{tamperResult}</p>
+						) : null}
+					</div>
+				) : null}
 			</section>
 		</div>
 	);

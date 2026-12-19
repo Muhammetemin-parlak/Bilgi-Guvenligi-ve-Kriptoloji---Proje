@@ -1,8 +1,11 @@
 import {
 	type AesEngine,
+	buildFileAuthorshipSigningBytes,
 	FILE_CHUNK_SIZE_BYTES,
 	type SecurityMode,
 } from "@kripto/protocol";
+import { allowMissingFileSignature } from "../lib/app-config.ts";
+import { computePublicKeyFingerprintHex } from "../lib/client-identity.ts";
 import type { FileTransferItem, SendFileInput } from "../types/domain.ts";
 import type { CryptoBridge } from "./crypto-bridge.ts";
 import {
@@ -28,6 +31,8 @@ export interface FileTransferServiceOptions {
 	getActiveRoomId: () => string | null;
 	getSecurityMode: () => SecurityMode;
 	getAesEngine: () => AesEngine;
+	/** Sender clientId bound into the file authorship signature. */
+	getClientId?: () => string;
 	emitEvent: (event: RelayPushEvent) => void;
 }
 
@@ -83,6 +88,7 @@ export class FileTransferService {
 	private readonly getActiveRoomId: () => string | null;
 	private readonly getSecurityMode: () => SecurityMode;
 	private readonly getAesEngine: () => AesEngine;
+	private readonly getClientId: () => string;
 	private readonly emitEvent: (event: RelayPushEvent) => void;
 
 	private readonly activeUploads = new Map<string, AbortController>();
@@ -97,6 +103,7 @@ export class FileTransferService {
 		this.getActiveRoomId = options.getActiveRoomId;
 		this.getSecurityMode = options.getSecurityMode;
 		this.getAesEngine = options.getAesEngine;
+		this.getClientId = options.getClientId ?? (() => "");
 		this.emitEvent = options.emitEvent;
 	}
 
@@ -163,6 +170,32 @@ export class FileTransferService {
 
 			transfer.sha256 = await this.cryptoBridge.files.computeSha256(input.file);
 
+			const senderPublicKeyBase64 =
+				await this.cryptoBridge.identity.getPublicKeyBase64();
+			const signingBytes = buildFileAuthorshipSigningBytes({
+				transferId,
+				roomId: input.roomId ?? "",
+				from: this.getClientId(),
+				fileName,
+				mimeType,
+				sizeBytes: input.file.size,
+				totalChunks,
+				sha256: transfer.sha256,
+			});
+			const authorSignatureBase64 =
+				await this.cryptoBridge.signatures.signBytes(signingBytes);
+			transfer.senderPublicKeyBase64 = senderPublicKeyBase64;
+			transfer.authorSignatureBase64 = authorSignatureBase64;
+			transfer.wireRoomId = input.roomId ?? "";
+			transfer.totalChunks = totalChunks;
+			transfer.authorVerification = "verified";
+			try {
+				transfer.senderFingerprintHex =
+					await this.cryptoBridge.identity.getFingerprintHex();
+			} catch {
+				// Fingerprint is display-only; the signature above is authoritative.
+			}
+
 			await this.rpc.request<Record<string, unknown>, unknown>(
 				"file.start",
 				{
@@ -196,6 +229,9 @@ export class FileTransferService {
 					chunk,
 					mode,
 					aesEngine,
+					transferId,
+					chunkIndex,
+					roomId: input.roomId ?? null,
 				});
 
 				throwIfAborted(controller.signal);
@@ -206,7 +242,8 @@ export class FileTransferService {
 						transferId,
 						roomId: input.roomId,
 						chunkIndex,
-						iv: encrypted.iv,
+						nonce: encrypted.nonce,
+						seq: encrypted.seq,
 						payload: encrypted.payloadBase64,
 					},
 					{
@@ -222,7 +259,12 @@ export class FileTransferService {
 
 			await this.rpc.request<Record<string, unknown>, unknown>(
 				"file.end",
-				{ transferId, roomId: input.roomId },
+				{
+					transferId,
+					roomId: input.roomId,
+					senderPublicKeyBase64: transfer.senderPublicKeyBase64,
+					authorSignatureBase64: transfer.authorSignatureBase64,
+				},
 				{
 					signal: controller.signal,
 					timeoutMs: this.fileTransferTimeoutMs,
@@ -335,6 +377,7 @@ export class FileTransferService {
 			aesEngine: this.getAesEngine(),
 			roomId: this.getActiveRoomId() ?? "",
 		});
+		transfer.authorVerification = "pending";
 		if (available) {
 			transfer.status = "pending";
 		}
@@ -350,29 +393,151 @@ export class FileTransferService {
 			type: available ? "file.available" : "file.start",
 			transfer,
 		});
+		void this.verifyIncomingAuthorship(transfer).catch(() => {
+			// Verification failures surface through the author-verification event.
+		});
+	}
+
+	/**
+	 * End-to-end authorship check for an incoming (`file.available`/`file.start`)
+	 * or history transfer. Emits `file.author-verification` and cancels any
+	 * in-flight download when the signature is invalid or (by default) missing.
+	 */
+	public async verifyIncomingAuthorship(
+		transfer: FileTransferItem,
+	): Promise<"verified" | "invalid" | "missing"> {
+		const senderPublicKeyBase64 = transfer.senderPublicKeyBase64 ?? null;
+		const authorSignatureBase64 = transfer.authorSignatureBase64 ?? null;
+		const totalChunks = transfer.totalChunks;
+		let senderFingerprintHex: string | undefined;
+		if (senderPublicKeyBase64) {
+			try {
+				senderFingerprintHex = await computePublicKeyFingerprintHex(
+					senderPublicKeyBase64,
+				);
+			} catch {
+				senderFingerprintHex = undefined;
+			}
+		}
+
+		const hasAllFields =
+			Boolean(senderPublicKeyBase64) &&
+			Boolean(authorSignatureBase64) &&
+			typeof transfer.from === "string" &&
+			transfer.from.length > 0 &&
+			transfer.from !== "unknown" &&
+			transfer.fileName.length > 0 &&
+			transfer.mimeType.length > 0 &&
+			transfer.sha256.length > 0 &&
+			typeof totalChunks === "number";
+
+		if (!hasAllFields) {
+			transfer.authorVerification = "missing";
+			if (senderFingerprintHex) {
+				transfer.senderFingerprintHex = senderFingerprintHex;
+			}
+			this.emitEvent({
+				type: "file.author-verification",
+				transferId: transfer.transferId,
+				status: "missing",
+				errorReason: "Dosya yazar imzası bulunamadı.",
+				...(senderFingerprintHex ? { senderFingerprintHex } : {}),
+			});
+			this.cancelDownloadForUnverified(transfer, "missing");
+			return "missing";
+		}
+
+		const ok = await this.cryptoBridge.signatures.verifyBytes(
+			senderPublicKeyBase64 as string,
+			buildFileAuthorshipSigningBytes({
+				transferId: transfer.transferId,
+				roomId: transfer.wireRoomId ?? "",
+				from: transfer.from,
+				fileName: transfer.fileName,
+				mimeType: transfer.mimeType,
+				sizeBytes: transfer.sizeBytes,
+				totalChunks: totalChunks as number,
+				sha256: transfer.sha256.toLowerCase(),
+			}),
+			authorSignatureBase64 as string,
+		);
+		const status = ok ? "verified" : "invalid";
+		transfer.authorVerification = status;
+		if (senderFingerprintHex) {
+			transfer.senderFingerprintHex = senderFingerprintHex;
+		}
+		this.emitEvent({
+			type: "file.author-verification",
+			transferId: transfer.transferId,
+			status,
+			...(status === "invalid"
+				? { errorReason: "Dosya yazar imzası doğrulanamadı." }
+				: {}),
+			...(senderFingerprintHex ? { senderFingerprintHex } : {}),
+		});
+		if (status === "invalid") {
+			this.cancelDownloadForUnverified(transfer, "invalid");
+		}
+		return status;
+	}
+
+	private cancelDownloadForUnverified(
+		transfer: FileTransferItem,
+		status: "invalid" | "missing",
+	): void {
+		const pending = this.pendingDownloads.get(transfer.transferId);
+		if (!pending) {
+			return;
+		}
+		if (status === "missing" && allowMissingFileSignature()) {
+			return;
+		}
+		const reason =
+			status === "invalid"
+				? "Dosya yazar imzası doğrulanamadı."
+				: "Dosya yazar imzası bulunamadı; indirme engellendi.";
+		this.finishDownload(pending, null, reason);
+		this.emitEvent({
+			type: "file.complete",
+			transferId: transfer.transferId,
+			blob: null,
+			errorReason: reason,
+		});
 	}
 
 	public handleFileChunkPush(data: Record<string, unknown>): void {
 		const transferId = asString(data.transferId);
 		const chunkIndex = asNumber(data.chunkIndex, 0);
-		const iv = typeof data.iv === "string" ? data.iv : null;
+		const nonce = typeof data.nonce === "string" ? data.nonce : null;
+		const seq =
+			typeof data.seq === "number" &&
+			Number.isSafeInteger(data.seq) &&
+			data.seq >= 0
+				? data.seq
+				: null;
 		const payload = asString(data.payload);
+		const wireRoomId = typeof data.roomId === "string" ? data.roomId : "";
 		const pending = this.pendingDownloads.get(transferId);
 
 		if (!pending) {
 			void this.cryptoBridge.files
 				.decryptChunk({
-					iv,
+					nonce,
+					seq,
 					payloadBase64: payload,
 					mode: this.getSecurityMode(),
 					aesEngine: this.getAesEngine(),
+					transferId,
+					chunkIndex,
+					roomId: wireRoomId,
 				})
 				.then((chunk) => {
 					this.emitEvent({
 						type: "file.chunk",
 						transferId,
 						chunkIndex,
-						iv,
+						nonce,
+						seq,
 						chunk,
 					});
 				})
@@ -384,6 +549,7 @@ export class FileTransferService {
 
 		const mode = pending.metadata?.mode ?? this.getSecurityMode();
 		const aesEngine = pending.metadata?.aesEngine ?? this.getAesEngine();
+		const aadRoomId = pending.metadata?.wireRoomId ?? wireRoomId;
 
 		pending.queue = pending.queue
 			.then(async () => {
@@ -392,10 +558,14 @@ export class FileTransferService {
 				}
 
 				const chunk = await this.cryptoBridge.files.decryptChunk({
-					iv,
+					nonce,
+					seq,
 					payloadBase64: payload,
 					mode,
 					aesEngine,
+					transferId,
+					chunkIndex,
+					roomId: aadRoomId,
 				});
 
 				pending.chunks.push(chunk);
@@ -415,7 +585,8 @@ export class FileTransferService {
 					type: "file.chunk",
 					transferId,
 					chunkIndex,
-					iv,
+					nonce,
+					seq,
 					chunk,
 				});
 			})

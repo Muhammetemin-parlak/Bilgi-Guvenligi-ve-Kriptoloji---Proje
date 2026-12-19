@@ -14,9 +14,9 @@ export {
 export {
 	bytesToBase64,
 	bytesToHex,
-	computePkcs7Padding,
 	deriveDeterministicBytes,
-	simulateCiphertextTamper,
+	simulateGcmTamper,
+	splitGcmPayload,
 } from "./crypto-sim.ts";
 export {
 	buildHandshakePackets,
@@ -30,7 +30,7 @@ export {
 	getWiresharkFilterFromWsUrl,
 } from "./stream-utils.ts";
 export type {
-	CbcBlockInfo,
+	GcmParts,
 	InspectorPacket,
 	InspectorTab,
 	KeyExchangeSpec,

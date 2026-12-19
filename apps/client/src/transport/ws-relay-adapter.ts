@@ -24,6 +24,7 @@ import type {
 import {
 	type CryptoBridge,
 	createPassthroughCryptoBridge,
+	type ServerTrustInfo,
 } from "./crypto-bridge.ts";
 import { FileTransferService } from "./file-transfer-service.ts";
 import {
@@ -100,6 +101,8 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	private aesEngine: AesEngine = "LIBRARY";
 	private sessionKeyHex: string | null = null;
 	private metrics: HandshakeMetrics | null = null;
+	private serverTrust: ServerTrustInfo | null = null;
+	private clientPublicKeyBase64: string | null = null;
 	private activeRoomId: string | null = null;
 
 	private readonly eventListeners = new Set<(event: RelayPushEvent) => void>();
@@ -127,6 +130,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			getActiveRoomId: () => this.activeRoomId,
 			getSecurityMode: () => this.securityMode,
 			getAesEngine: () => this.aesEngine,
+			getClientId: () => this.clientId,
 			emitEvent: (event) => {
 				this.emitEvent(event);
 			},
@@ -163,6 +167,14 @@ export class WsRelayAdapter implements RelayClientAdapter {
 
 	public getSessionKeyHex(): string | null {
 		return this.sessionKeyHex;
+	}
+
+	public getServerTrust(): ServerTrustInfo | null {
+		return this.serverTrust;
+	}
+
+	public getClientPublicKeyBase64(): string | null {
+		return this.clientPublicKeyBase64;
 	}
 
 	public hasSessionKey(): boolean {
@@ -208,12 +220,19 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				return;
 			}
 
-			if (this.avatarUrl) {
-				await this.request("session.profile", {
-					displayName: this.displayName,
-					avatarUrl: this.avatarUrl,
-				}).catch(() => undefined);
+			try {
+				this.clientPublicKeyBase64 =
+					await this.cryptoBridge.identity.getPublicKeyBase64();
+			} catch {
+				this.clientPublicKeyBase64 = null;
 			}
+			await this.request("session.profile", {
+				displayName: this.displayName,
+				avatarUrl: this.avatarUrl,
+				...(this.clientPublicKeyBase64
+					? { publicKeyBase64: this.clientPublicKeyBase64 }
+					: {}),
+			});
 
 			if (params.mode === "SECURE") {
 				this.setStatus("handshaking");
@@ -225,12 +244,14 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				});
 				this.sessionKeyHex = result.sessionKeyHex;
 				this.metrics = result.metrics;
+				this.serverTrust = result.trust ?? null;
 			}
 
 			this.setStatus("connected");
 		} catch (error) {
 			this.sessionKeyHex = null;
 			this.metrics = null;
+			this.serverTrust = null;
 			this.rpc.disconnect();
 			this.fileTransfers.dispose();
 			this.setStatus("disconnected");
@@ -243,6 +264,8 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		this.fileTransfers.dispose();
 		this.sessionKeyHex = null;
 		this.metrics = null;
+		this.serverTrust = null;
+		this.clientPublicKeyBase64 = null;
 		this.activeRoomId = null;
 		this.setStatus("disconnected");
 	}
@@ -277,6 +300,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		this.keyExchangeMethod = method;
 		this.sessionKeyHex = result.sessionKeyHex;
 		this.metrics = result.metrics;
+		this.serverTrust = result.trust ?? null;
 		return result.metrics;
 	}
 
@@ -295,6 +319,9 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			await this.request("session.profile", {
 				displayName: this.displayName,
 				avatarUrl: this.avatarUrl,
+				...(this.clientPublicKeyBase64
+					? { publicKeyBase64: this.clientPublicKeyBase64 }
+					: {}),
 			});
 		}
 	}
@@ -307,6 +334,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		if (mode === "INSECURE") {
 			await this.request("session.set-mode", { mode: "INSECURE" });
 			this.sessionKeyHex = null;
+			this.serverTrust = null;
 			return;
 		}
 		if (!this.hasSessionKey()) {
@@ -491,7 +519,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		for (const item of parsed.messages) {
 			if (
 				item.mode === "SECURE" &&
-				item.iv !== null &&
+				item.nonce !== null &&
 				item.payload.length > 0
 			) {
 				let text = "";
@@ -499,10 +527,15 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				let errorReason: string | undefined;
 				try {
 					text = await this.cryptoBridge.messages.decryptMessage({
-						iv: item.iv,
+						nonce: item.nonce,
+						seq: item.seq,
 						payload: item.payload,
 						mode: "SECURE",
 						aesEngine: item.aesEngine,
+						messageId: item.id,
+						roomId: item.roomId,
+						from: item.from,
+						history: true,
 					});
 				} catch (error) {
 					status = "failed";
@@ -536,6 +569,13 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			}
 		}
 
+		for (const transfer of parsed.transfers) {
+			transfer.wireRoomId = transfer.roomId;
+			await this.fileTransfers
+				.verifyIncomingAuthorship(transfer)
+				.catch(() => "missing" as const);
+		}
+
 		return {
 			messages,
 			hasMore: parsed.hasMore,
@@ -544,13 +584,16 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	}
 
 	public async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
+		const messageId = input.messageId ?? createId("m");
 		const encrypted = await this.cryptoBridge.messages.encryptMessage({
 			plaintext: input.text,
 			mode: input.mode,
 			aesEngine: input.aesEngine,
+			messageId,
+			roomId: input.roomId ?? null,
+			from: this.clientId,
 		});
 
-		const messageId = input.messageId ?? createId("m");
 		const timestamp = Date.now();
 		await this.request("message.send", {
 			messageId,
@@ -558,7 +601,8 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			roomId: input.roomId,
 			mode: input.mode,
 			...(input.mode === "SECURE" ? { aesEngine: input.aesEngine } : {}),
-			iv: encrypted.iv,
+			nonce: encrypted.nonce,
+			seq: encrypted.seq,
 			payload: encrypted.payload,
 		});
 
@@ -749,10 +793,14 @@ export class WsRelayAdapter implements RelayClientAdapter {
 
 		try {
 			text = await this.cryptoBridge.messages.decryptMessage({
-				iv: parsed.iv,
+				nonce: parsed.nonce,
+				seq: parsed.seq,
 				payload: parsed.payload,
 				mode: parsed.mode,
 				aesEngine: parsed.aesEngine,
+				messageId: parsed.messageId,
+				roomId: parsed.aadRoomId,
+				from: parsed.from,
 			});
 		} catch (error) {
 			status = "failed";

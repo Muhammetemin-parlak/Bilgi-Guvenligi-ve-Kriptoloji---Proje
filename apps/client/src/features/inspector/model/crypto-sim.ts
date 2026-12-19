@@ -28,56 +28,70 @@ export function deriveDeterministicBytes(
 	return out;
 }
 
-export function computePkcs7Padding(plaintextBytes: number): {
-	paddingBytes: number;
-	paddingHexByte: string;
-	ciphertextBytes: number;
-	blockCount: number;
-} {
-	const safePlaintext = Math.max(0, Math.floor(plaintextBytes));
-	const paddingBytes = 16 - (safePlaintext % 16);
-	const paddingHexByte = `0x${paddingBytes.toString(16).padStart(2, "0")}`;
-	const ciphertextBytes = safePlaintext + paddingBytes;
+/** Splits a GCM combined payload (`CT || 16-byte tag`) into its parts. */
+export function splitGcmPayload(
+	combined: Uint8Array,
+): { ciphertext: Uint8Array; tag: Uint8Array } | null {
+	if (combined.byteLength < 16) {
+		return null;
+	}
 	return {
-		paddingBytes,
-		paddingHexByte,
-		ciphertextBytes,
-		blockCount: ciphertextBytes / 16,
+		ciphertext: combined.subarray(0, combined.byteLength - 16),
+		tag: combined.subarray(combined.byteLength - 16),
 	};
 }
 
-export function simulateCiphertextTamper(
+/**
+ * Simulates a 1-bit tamper: by default the last tag byte is flipped, which
+ * makes AEAD verification fail wholesale (`DECRYPT_FAILED`) without leaking
+ * any plaintext.
+ */
+export function simulateGcmTamper(
 	packet: InspectorPacket,
+	part: "tag" | "ciphertext" = "tag",
 ): TamperSimulationResult | null {
-	if (
-		packet.mode !== "SECURE" ||
-		!packet.ciphertextHex ||
-		packet.ciphertextHex.length < 2
-	) {
+	if (packet.mode !== "SECURE" || !packet.ciphertextBase64) {
+		return null;
+	}
+	const combinedHex = packet.ciphertextBase64
+		? bytesToHex(hexToBytes(packet.ciphertextBase64))
+		: packet.ciphertextHex;
+	if (!combinedHex || combinedHex.length < 34) {
+		return null;
+	}
+	const combined = hexToBytes(combinedHex);
+	const split = splitGcmPayload(combined);
+	if (!split) {
 		return null;
 	}
 
-	const lastByteOffset = packet.ciphertextHex.length - 2;
-	const originalByteHex = packet.ciphertextHex
-		.slice(lastByteOffset)
-		.toLowerCase();
-	const originalByte = Number.parseInt(originalByteHex, 16);
-	const tamperedByte = originalByte ^ 0x01;
-	const tamperedByteHex = tamperedByte.toString(16).padStart(2, "0");
-	const tamperedCiphertextHex =
-		packet.ciphertextHex.slice(0, lastByteOffset) + tamperedByteHex;
-	const tamperedCiphertextBase64 = bytesToBase64(
-		hexToBytes(tamperedCiphertextHex),
-	);
+	const tamperedCombined = new Uint8Array(combined);
+	let originalByteHex: string;
+	let tamperedByteHex: string;
+	if (part === "tag") {
+		const offset = tamperedCombined.byteLength - 1;
+		originalByteHex = combined[offset]?.toString(16).padStart(2, "0") ?? "00";
+		tamperedCombined[offset] = (tamperedCombined[offset] ?? 0) ^ 0x01;
+		tamperedByteHex = (tamperedCombined[offset] ?? 0)
+			.toString(16)
+			.padStart(2, "0");
+	} else {
+		originalByteHex = combined[0]?.toString(16).padStart(2, "0") ?? "00";
+		tamperedCombined[0] = (tamperedCombined[0] ?? 0) ^ 0x01;
+		tamperedByteHex = (tamperedCombined[0] ?? 0).toString(16).padStart(2, "0");
+	}
 
+	const tamperedSplit = splitGcmPayload(tamperedCombined);
 	return {
 		originalByteHex: `0x${originalByteHex}`,
 		tamperedByteHex: `0x${tamperedByteHex}`,
-		tamperedCiphertextHex,
-		tamperedCiphertextBase64,
-		affectedBlockIndex: Math.max(0, packet.cbcBlocks.length - 1),
+		tamperedCiphertextHex: bytesToHex(tamperedCombined),
+		tamperedCiphertextBase64: bytesToBase64(tamperedCombined),
+		originalTagHex: bytesToHex(split.tag),
+		tamperedTagHex: tamperedSplit ? bytesToHex(tamperedSplit.tag) : "",
+		affectedPart: part,
 		errorCode: "DECRYPT_FAILED",
 		explanation:
-			"Son şifreli blokta 1 bit bozulduğunda AES-128-CBC çözümü tüm bloğu değiştirir ve PKCS#7 dolgu doğrulaması başarısız olur; çerçeve DECRYPT_FAILED hatasıyla reddedilir.",
+			"GCM kimlik doğrulama etiketi doğrulanamadığı için çözme tamamen reddedilir; düz metin açığa çıkmaz.",
 	};
 }

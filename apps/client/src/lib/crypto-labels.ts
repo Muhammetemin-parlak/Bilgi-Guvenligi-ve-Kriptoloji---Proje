@@ -12,7 +12,7 @@ export const AES_ENGINE_LABELS: Record<AesEngine, string> = {
 };
 
 export const SECURITY_MODE_LABELS: Record<SecurityMode, string> = {
-	SECURE: "Şifreli (AES-128-CBC)",
+	SECURE: "Şifreli (AES-128-GCM)",
 	INSECURE: "Açık (Şifresiz)",
 };
 

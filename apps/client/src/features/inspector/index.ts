@@ -3,7 +3,7 @@ export {
 	type InspectorPanelProps,
 } from "./components/InspectorPanel";
 export type {
-	CbcBlockInfo,
+	GcmParts,
 	InspectorPacket,
 	InspectorTab,
 	KeyExchangeSpec,
