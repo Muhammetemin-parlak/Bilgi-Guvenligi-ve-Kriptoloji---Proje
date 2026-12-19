@@ -1,43 +1,23 @@
 import { AesDecryptError, aesCbcDecrypt, aesCbcEncrypt } from "./aes-cbc.ts";
-import { AES_IV_LENGTH_BYTES, AES_KEY_LENGTH_BYTES } from "./constants.ts";
-import { webCryptoAesCbcDecrypt, webCryptoAesCbcEncrypt, webCryptoSha256 } from "./webcrypto-aes.ts";
+import { assertByteLength, randomBytes } from "../common/bytes.ts";
+import { AES_IV_LENGTH_BYTES, AES_KEY_LENGTH_BYTES } from "../common/constants.ts";
+import {
+	webCryptoAesCbcDecrypt,
+	webCryptoAesCbcEncrypt,
+	webCryptoSha256,
+} from "./webcrypto-aes.ts";
 
-/** docs/protocol.md 3.1: istemci/sunucu içinde seçilebilen AES motorları. */
+/** Selectable AES-128-CBC engine modes shared across client and server. */
 export type AesEngineMode = "MANUAL" | "LIBRARY";
 
-type NodeCrypto = typeof import("node:crypto");
-
 /**
- * Node.js'in yerleşik `crypto` modülünü EŞZAMANLI olarak getirir.
+ * Symmetric AES-128-CBC cipher engine offering two byte-identical backends:
+ *  - MANUAL : dependency-free TypeScript AES-128-CBC (aes-cbc.ts)
+ *  - LIBRARY: portable WebCrypto (`crypto.subtle`) via async APIs
  *
- * `import "node:crypto"` yazmıyoruz: o zaman bu paketi içe aktaran tarayıcı (Vite)
- * derlemesi bozulurdu. `process.getBuiltinModule` ise sadece Node'da vardır; tarayıcıda
- * kod yalnızca LIBRARY modu / sha256 çağrıldığında hata verir, import sırasında değil.
- */
-function getNodeCrypto(): NodeCrypto {
-	const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
-	const mod = proc?.getBuiltinModule?.("node:crypto");
-	if (mod === undefined || mod === null) {
-		throw new Error(
-			"Bu işlem Node.js'in yerleşik crypto modülünü gerektirir (tarayıcıda MANUAL mod kullanın)",
-		);
-	}
-	return mod as NodeCrypto;
-}
-
-function assertLength(data: Uint8Array, length: number, name: string): void {
-	if (data.length !== length) {
-		throw new Error(`${name} tam ${length} bayt olmalı (gelen: ${data.length})`);
-	}
-}
-
-/**
- * Simetrik şifreleme motoru (diyagramdaki `CipherEngine`).
- *
- * İki arka uç sunar ve aynı arayüz arkasında değiştirilebilir:
- *  - MANUAL : bu projede kütüphanesiz yazdığımız AES-128-CBC (aes-cbc.ts)
- *  - LIBRARY: Node.js yerleşik `crypto` AES-128-CBC
- * İkisi de aynı anahtar/IV/PKCS#7 ile bit bit aynı çıktıyı üretir.
+ * All operations are asynchronous so the shared layer never depends on
+ * Node.js-only synchronous crypto primitives and behaves identically in
+ * browsers and Node.js.
  */
 export class CipherEngine {
 	private mode: AesEngineMode;
@@ -54,72 +34,53 @@ export class CipherEngine {
 		this.mode = mode;
 	}
 
-	/** Kriptografik rastgele 16 baytlık IV. Her mesaj ve her dosya parçası için yenisi üretilmelidir. */
+	/** Generates a fresh 16-byte cryptographically random IV. */
 	generateIv(): Uint8Array {
-		const iv = new Uint8Array(AES_IV_LENGTH_BYTES);
-		globalThis.crypto.getRandomValues(iv);
-		return iv;
+		return randomBytes(AES_IV_LENGTH_BYTES);
 	}
 
-	encrypt(plain: Uint8Array, key: Uint8Array, iv: Uint8Array): Uint8Array {
-		assertLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
-		assertLength(iv, AES_IV_LENGTH_BYTES, "IV");
+	/** Browser- and Node-portable async AES-128-CBC encryption via WebCrypto or Manual AES. */
+	async encrypt(
+		plain: Uint8Array,
+		key: Uint8Array,
+		iv: Uint8Array,
+		mode: AesEngineMode = this.mode,
+	): Promise<Uint8Array> {
+		assertByteLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
+		assertByteLength(iv, AES_IV_LENGTH_BYTES, "IV");
 
-		if (this.mode === "MANUAL") {
-			return aesCbcEncrypt(plain, key, iv);
-		}
-		const nodeCrypto = getNodeCrypto();
-		const cipher = nodeCrypto.createCipheriv("aes-128-cbc", key, iv);
-		return new Uint8Array(Buffer.concat([cipher.update(plain), cipher.final()]));
-	}
-
-	/** Çözme başarısız olursa (bozuk veri, yanlış anahtar, geçersiz dolgu) AesDecryptError fırlatır. */
-	decrypt(cipher: Uint8Array, key: Uint8Array, iv: Uint8Array): Uint8Array {
-		assertLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
-		assertLength(iv, AES_IV_LENGTH_BYTES, "IV");
-
-		if (this.mode === "MANUAL") {
-			return aesCbcDecrypt(cipher, key, iv);
-		}
-		try {
-			const nodeCrypto = getNodeCrypto();
-			const decipher = nodeCrypto.createDecipheriv("aes-128-cbc", key, iv);
-			return new Uint8Array(Buffer.concat([decipher.update(cipher), decipher.final()]));
-		} catch (error) {
-			// İki motor da aynı hatayı versin: protokoldeki DECRYPT_FAILED.
-			throw new AesDecryptError(error instanceof Error ? error.message : "AES çözme başarısız");
-		}
-	}
-
-	/** SHA-256 özeti (küçük harfli hex). Dosya bütünlüğü (file.end doğrulaması) için kullanılır. */
-	sha256(data: Uint8Array): string {
-		return getNodeCrypto().createHash("sha256").update(data).digest("hex");
-	}
-
-	/** Browser-safe async AES-128-CBC encryption supporting both MANUAL and LIBRARY (WebCrypto) engines. */
-	async encryptAsync(plain: Uint8Array, key: Uint8Array, iv: Uint8Array): Promise<Uint8Array> {
-		assertLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
-		assertLength(iv, AES_IV_LENGTH_BYTES, "IV");
-
-		if (this.mode === "MANUAL") {
+		if (mode === "MANUAL") {
 			return aesCbcEncrypt(plain, key, iv);
 		}
 		return webCryptoAesCbcEncrypt(plain, key, iv);
 	}
 
-	/** Browser-safe async AES-128-CBC decryption; throws `AesDecryptError` on failure. */
-	async decryptAsync(cipher: Uint8Array, key: Uint8Array, iv: Uint8Array): Promise<Uint8Array> {
-		assertLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
-		assertLength(iv, AES_IV_LENGTH_BYTES, "IV");
+	/** Browser- and Node-portable async AES-128-CBC decryption; throws `AesDecryptError` on failure. */
+	async decrypt(
+		cipher: Uint8Array,
+		key: Uint8Array,
+		iv: Uint8Array,
+		mode: AesEngineMode = this.mode,
+	): Promise<Uint8Array> {
+		if (key.length !== AES_KEY_LENGTH_BYTES) {
+			throw new AesDecryptError(
+				`AES-128 anahtarı tam ${AES_KEY_LENGTH_BYTES} bayt olmalı (gelen: ${key.length})`,
+			);
+		}
+		if (iv.length !== AES_IV_LENGTH_BYTES) {
+			throw new AesDecryptError(
+				`IV tam ${AES_IV_LENGTH_BYTES} bayt olmalı (gelen: ${iv.length})`,
+			);
+		}
 
-		if (this.mode === "MANUAL") {
+		if (mode === "MANUAL") {
 			return aesCbcDecrypt(cipher, key, iv);
 		}
 		return webCryptoAesCbcDecrypt(cipher, key, iv);
 	}
 
-	/** Browser-safe async SHA-256 digest (lowercase hex) via WebCrypto. */
-	async sha256Async(data: Uint8Array): Promise<string> {
+	/** Browser- and Node-portable async SHA-256 lowercase hex digest via WebCrypto. */
+	async sha256(data: Uint8Array): Promise<string> {
 		return webCryptoSha256(data);
 	}
 }

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { deriveAesKey } from "../hkdf.ts";
-import { KyberKeyExchange } from "../kyber.ts";
+import { deriveAesKey } from "../key-exchange/hkdf.ts";
+import { KyberKeyExchange } from "../key-exchange/kyber.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
 describe("Kyber / ML-KEM-768", () => {
-	it("istemci ve sunucu aynı 32 baytlık sırrı ve aynı AES anahtarını üretir", async () => {
+	it("client and server derive the same 32-byte secret and AES key", async () => {
 		const kx = new KyberKeyExchange();
 
 		// 1. tur: sunucu açık anahtarını verir. 2. tur: istemci kapsüller.
@@ -23,7 +23,7 @@ describe("Kyber / ML-KEM-768", () => {
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
 
-	it("ağdaki boyutlar FIPS 203 / protokolle uyumlu (1184 B açık anahtar, 1088 B kapsül)", async () => {
+	it("wire sizes match FIPS 203 and the protocol (1184 B public key, 1088 B ciphertext)", async () => {
 		const kx = new KyberKeyExchange();
 		const init = await kx.initServer();
 		const client = await kx.clientBegin(init.serverPublicKey);
@@ -31,7 +31,7 @@ describe("Kyber / ML-KEM-768", () => {
 		assert.equal(client.clientPayload.length, 1088);
 	});
 
-	it("her oturumda farklı sır ve farklı kapsül üretir", async () => {
+	it("derives a different secret and ciphertext for each session", async () => {
 		const kx = new KyberKeyExchange();
 		const init = await kx.initServer();
 		const a = await kx.clientBegin(init.serverPublicKey);
@@ -43,7 +43,7 @@ describe("Kyber / ML-KEM-768", () => {
 		);
 	});
 
-	it("bozulmuş kapsülde hata fırlatmaz ama sunucu farklı (sahte) sır bulur — örtük ret", async () => {
+	it("does not throw for a corrupted ciphertext but derives a different (fake) server secret (implicit rejection)", async () => {
 		const kx = new KyberKeyExchange();
 		const init = await kx.initServer();
 		const client = await kx.clientBegin(init.serverPublicKey);
@@ -57,7 +57,7 @@ describe("Kyber / ML-KEM-768", () => {
 		assert.notEqual(toHex(serverSecret), toHex(clientSecret));
 	});
 
-	it("yanlış uzunlukta veriyi ve eksik açık anahtarı reddeder", async () => {
+	it("rejects data with an invalid length and a missing public key", async () => {
 		const kx = new KyberKeyExchange();
 		const init = await kx.initServer();
 		await assert.rejects(kx.completeServer(new Uint8Array(1087), init.state));

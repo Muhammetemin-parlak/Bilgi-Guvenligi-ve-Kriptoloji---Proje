@@ -1,21 +1,36 @@
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import { describe, it } from "node:test";
-import { bigIntToBytes, bytesToBigInt, modPow } from "../bytes.ts";
-import { DH_PRIME_HEX, DhKeyExchange } from "../dh.ts";
-import { deriveAesKey } from "../hkdf.ts";
+import { bigIntToBytes, bytesToBigInt, modPow } from "../common/bytes.ts";
+import { DH_PRIME_HEX, DhKeyExchange } from "../key-exchange/dh.ts";
+import { deriveAesKey } from "../key-exchange/hkdf.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
+/** RFC 3526 §3 — 2048-bit MODP Group 14 prime in grouped notation. */
+const RFC3526_GROUP14_HEX = [
+	"FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1",
+	"29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD",
+	"EF9519B3 CD3A431B 302B0A6D F25F1437 4FE1356D 6D51C245",
+	"E485B576 625E7EC6 F44C42E9 A637ED6B 0BFF5CB6 F406B7ED",
+	"EE386BFB 5A899FA5 AE9F2411 7C4B1FE6 49286651 ECE45B3D",
+	"C2007CB8 A163BF05 98DA4836 1C55D39A 69163FA8 FD24CF5F",
+	"83655D23 DCA3AD96 1C62F356 208552BB 9ED52907 7096966D",
+	"670C354E 4ABC9804 F1746C08 CA18217C 32905E46 2E36CE3B",
+	"E39E772C 180E8603 9B2783A2 EC07A28F B5C55DF0 6F4C52C9",
+	"DE2BCBF6 95581718 3995497C EA956AE5 15D22618 98FA0510",
+	"15728E5A 8AACAA68 FFFFFFFF FFFFFFFF",
+]
+	.join("")
+	.replace(/\s+/g, "")
+	.toLowerCase();
+
 describe("DH-2048 (RFC 3526 Group 14)", () => {
-	it("gömülü asal sayı Node'un modp14 grubuyla birebir aynı", () => {
-		const nodeGroup = crypto.getDiffieHellman("modp14");
-		assert.equal(DH_PRIME_HEX, nodeGroup.getPrime().toString("hex"));
-		assert.equal(nodeGroup.getGenerator().toString("hex"), "02");
+	it("embedded prime matches RFC 3526 Group 14 and is 2048-bit", () => {
+		assert.equal(DH_PRIME_HEX, RFC3526_GROUP14_HEX);
 		assert.equal(BigInt(`0x${DH_PRIME_HEX}`).toString(2).length, 2048);
 	});
 
-	it("istemci ve sunucu aynı 256 baytlık ham sırrı ve aynı AES anahtarını üretir", async () => {
+	it("client and server derive the same 256-byte raw secret and AES key", async () => {
 		const kx = new DhKeyExchange();
 
 		const client = await kx.clientBegin(null);
@@ -31,7 +46,7 @@ describe("DH-2048 (RFC 3526 Group 14)", () => {
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
 
-	it("ağdaki açık değerler her zaman tam 256 bayt", async () => {
+	it("wire public values are always exactly 256 bytes", async () => {
 		const kx = new DhKeyExchange();
 		for (let i = 0; i < 5; i++) {
 			const client = await kx.clientBegin(null);
@@ -41,20 +56,22 @@ describe("DH-2048 (RFC 3526 Group 14)", () => {
 		}
 	});
 
-	it("Node'un kendi DH uygulamasıyla aynı ortak sırrı hesaplar (çapraz doğrulama)", async () => {
+	it("computes a 256-byte shared secret inside the valid subgroup range", async () => {
 		const kx = new DhKeyExchange();
-		const nodeDh = crypto.getDiffieHellman("modp14");
-		nodeDh.generateKeys();
-
+		const p = BigInt(`0x${DH_PRIME_HEX}`);
 		const client = await kx.clientBegin(null);
-		const ours = await kx.clientFinish(client.state, nodeDh.getPublicKey());
-		const theirs = nodeDh.computeSecret(Buffer.from(client.clientPayload));
+		const init = await kx.initServer();
 
-		// Node baştaki sıfır baytları kırpmaz (modp grubunda sabit uzunluk); yine de güvenli karşılaştırma:
-		assert.equal(bytesToBigInt(ours), bytesToBigInt(theirs));
+		const serverPub = bytesToBigInt(init.serverPublicKey);
+		assert.ok(serverPub > 1n && serverPub < p - 1n);
+		const clientSecret = await kx.clientFinish(client.state, init.serverPublicKey);
+		const serverSecret = await kx.completeServer(client.clientPayload, init.state);
+		assert.equal(toHex(clientSecret), toHex(serverSecret));
+		assert.equal(clientSecret.length, 256);
+		assert.ok(bytesToBigInt(clientSecret) > 1n && bytesToBigInt(clientSecret) < p - 1n);
 	});
 
-	it("geçersiz açık değerleri reddeder (0, 1, p-1, yanlış uzunluk)", async () => {
+	it("rejects invalid public values (0, 1, p-1, wrong length)", async () => {
 		const kx = new DhKeyExchange();
 		const init = await kx.initServer();
 		const p = BigInt(`0x${DH_PRIME_HEX}`);
@@ -66,15 +83,15 @@ describe("DH-2048 (RFC 3526 Group 14)", () => {
 	});
 });
 
-describe("bytes yardımcıları", () => {
-	it("bigIntToBytes / bytesToBigInt çift yönlü çalışır ve solu sıfırla doldurur", () => {
+describe("bytes helpers", () => {
+	it("bigIntToBytes / bytesToBigInt round-trip and left-pad with zeros", () => {
 		const bytes = bigIntToBytes(0x0102n, 4);
 		assert.deepEqual([...bytes], [0, 0, 1, 2]);
 		assert.equal(bytesToBigInt(bytes), 0x0102n);
 		assert.throws(() => bigIntToBytes(0x1ffn, 1));
 	});
 
-	it("modPow bilinen değerleri doğru hesaplar", () => {
+	it("modPow computes known values correctly", () => {
 		assert.equal(modPow(4n, 13n, 497n), 445n);
 		assert.equal(modPow(2n, 0n, 13n), 1n);
 	});

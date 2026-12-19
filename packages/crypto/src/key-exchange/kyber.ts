@@ -11,22 +11,34 @@ const CIPHERTEXT_BYTES = 1088;
 const SHARED_SECRET_BYTES = 32;
 
 interface KyberServerState {
+	readonly method: "KYBER-768";
 	secretKey: Uint8Array;
 }
 
 interface KyberClientState {
+	readonly method: "KYBER-768";
 	sharedSecret: Uint8Array;
 }
 
 function asServerState(state: unknown): KyberServerState {
-	if (typeof state !== "object" || state === null || !("secretKey" in state)) {
+	if (
+		typeof state !== "object" ||
+		state === null ||
+		(state as { method?: unknown }).method !== "KYBER-768" ||
+		!((state as { secretKey?: unknown }).secretKey instanceof Uint8Array)
+	) {
 		throw new Error("Kyber: geçersiz sunucu durum nesnesi");
 	}
 	return state as KyberServerState;
 }
 
 function asClientState(state: unknown): KyberClientState {
-	if (typeof state !== "object" || state === null || !("sharedSecret" in state)) {
+	if (
+		typeof state !== "object" ||
+		state === null ||
+		(state as { method?: unknown }).method !== "KYBER-768" ||
+		!((state as { sharedSecret?: unknown }).sharedSecret instanceof Uint8Array)
+	) {
 		throw new Error("Kyber: geçersiz istemci durum nesnesi");
 	}
 	return state as KyberClientState;
@@ -44,7 +56,10 @@ export class KyberKeyExchange implements KeyExchangeStrategy {
 
 	async initServer(): Promise<ServerInitResult> {
 		const { publicKey, secretKey } = ml_kem768.keygen();
-		return { serverPublicKey: publicKey, state: { secretKey } };
+		return {
+			serverPublicKey: publicKey,
+			state: { method: "KYBER-768", secretKey },
+		};
 	}
 
 	async completeServer(clientPayload: Uint8Array, state: unknown): Promise<Uint8Array> {
@@ -69,7 +84,10 @@ export class KyberKeyExchange implements KeyExchangeStrategy {
 		if (sharedSecret.length !== SHARED_SECRET_BYTES) {
 			throw new Error("Kyber: ortak sır 32 bayt değil");
 		}
-		return { clientPayload: cipherText, state: { sharedSecret } };
+		return {
+			clientPayload: cipherText,
+			state: { method: "KYBER-768", sharedSecret },
+		};
 	}
 
 	async clientFinish(state: unknown, _serverPayload: Uint8Array | null): Promise<Uint8Array> {

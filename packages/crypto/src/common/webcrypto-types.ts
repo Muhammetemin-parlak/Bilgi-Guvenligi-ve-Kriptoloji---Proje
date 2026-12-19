@@ -3,7 +3,7 @@
  * `globalThis.crypto.subtle`'ın kendi imzasından türetilir. `CryptoKey` gibi DOM'a özgü global adlar
  * kullanılmaz; çünkü apps/server DOM lib'i olmadan derlenir ve bu paketin kaynağını da tip denetler.
  */
-type Subtle = typeof globalThis.crypto.subtle;
+export type SubtleCryptoLike = typeof globalThis.crypto.subtle;
 
 /** `generateKey` / `importKey` çıktısındaki anahtar nesnesi (CryptoKey). */
-export type CryptoKeyHandle = Awaited<ReturnType<Subtle["importKey"]>>;
+export type CryptoKeyHandle = Awaited<ReturnType<SubtleCryptoLike["importKey"]>>;

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import { describe, it } from "node:test";
-import { deriveAesKey } from "../hkdf.ts";
-import { RsaKeyExchange } from "../rsa.ts";
+import { randomBytes, toBufferSource } from "../common/bytes.ts";
+import { deriveAesKey } from "../key-exchange/hkdf.ts";
+import { RsaKeyExchange } from "../key-exchange/rsa.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
 describe("RSA-2048 (OAEP, SHA-256)", () => {
-	it("istemci ve sunucu aynı 32 baytlık sırrı ve aynı AES anahtarını üretir", async () => {
+	it("client and server derive the same 32-byte secret and AES key", async () => {
 		const kx = new RsaKeyExchange();
 
 		// 1. tur: sunucu açık anahtarını verir.
@@ -26,7 +26,7 @@ describe("RSA-2048 (OAEP, SHA-256)", () => {
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
 
-	it("ağdaki veri boyutları protokolle uyumlu (SPKI ~294 B, şifreli sır 256 B)", async () => {
+	it("wire data sizes match the protocol (SPKI ~294 B, encrypted secret 256 B)", async () => {
 		const kx = new RsaKeyExchange();
 		const init = await kx.initServer();
 		const client = await kx.clientBegin(init.serverPublicKey);
@@ -34,30 +34,30 @@ describe("RSA-2048 (OAEP, SHA-256)", () => {
 		assert.equal(client.clientPayload.length, 256);
 	});
 
-	it("Node'un kendi RSA-OAEP(SHA-256) uygulamasıyla uyumlu (çapraz doğrulama)", async () => {
+	it("server decrypts ciphertext produced directly by WebCrypto RSA-OAEP SHA-256", async () => {
 		const kx = new RsaKeyExchange();
 		const init = await kx.initServer();
 
-		// Node, sunucunun SPKI açık anahtarıyla şifreler; bizim sunucu kodu çözebilmeli.
-		const nodePublicKey = crypto.createPublicKey({
-			key: Buffer.from(init.serverPublicKey),
-			format: "der",
-			type: "spki",
-		});
-		const secret = crypto.randomBytes(32);
-		const encrypted = crypto.publicEncrypt(
-			{
-				key: nodePublicKey,
-				padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
-				oaepHash: "sha256",
-			},
-			secret,
+		const publicKey = await globalThis.crypto.subtle.importKey(
+			"spki",
+			toBufferSource(init.serverPublicKey),
+			{ name: "RSA-OAEP", hash: "SHA-256" },
+			false,
+			["encrypt"],
+		);
+		const secret = randomBytes(32);
+		const encrypted = new Uint8Array(
+			await globalThis.crypto.subtle.encrypt(
+				{ name: "RSA-OAEP" },
+				publicKey,
+				toBufferSource(secret),
+			),
 		);
 		const recovered = await kx.completeServer(encrypted, init.state);
-		assert.equal(toHex(recovered), secret.toString("hex"));
+		assert.equal(toHex(recovered), toHex(secret));
 	});
 
-	it("her oturumda farklı sır ve farklı şifreli veri üretir", async () => {
+	it("derives a different secret and ciphertext for each session", async () => {
 		const kx = new RsaKeyExchange();
 		const init = await kx.initServer();
 		const a = await kx.clientBegin(init.serverPublicKey);
@@ -69,7 +69,7 @@ describe("RSA-2048 (OAEP, SHA-256)", () => {
 		);
 	});
 
-	it("bozulmuş, yanlış uzunlukta veya başka anahtarla şifrelenmiş veriyi reddeder", async () => {
+	it("rejects corrupted data, invalid lengths, or ciphertext encrypted with another key", async () => {
 		const kx = new RsaKeyExchange();
 		const init = await kx.initServer();
 		const other = await kx.initServer();
@@ -85,7 +85,7 @@ describe("RSA-2048 (OAEP, SHA-256)", () => {
 		await assert.rejects(kx.completeServer(client.clientPayload, other.state));
 	});
 
-	it("sunucu açık anahtarı olmadan istemci başlatılamaz", async () => {
+	it("cannot initialize the client without the server public key", async () => {
 		await assert.rejects(new RsaKeyExchange().clientBegin(null));
 	});
 });

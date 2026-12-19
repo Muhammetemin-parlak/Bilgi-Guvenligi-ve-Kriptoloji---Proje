@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { KeyExchangeOrchestrator } from "../orchestrator.ts";
-import type { KeyExchangeMethod } from "../types.ts";
+import { KeyExchangeOrchestrator } from "../key-exchange/orchestrator.ts";
+import type { KeyExchangeMethod } from "../key-exchange/types.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
@@ -38,13 +38,13 @@ async function runHandshake(orch: KeyExchangeOrchestrator, method: KeyExchangeMe
 }
 
 describe("KeyExchangeOrchestrator", () => {
-	it("4 yöntemi de destekler", () => {
+	it("supports all four methods", () => {
 		const orch = new KeyExchangeOrchestrator();
 		assert.deepEqual([...orch.supportedMethods()].sort(), [...METHODS].sort());
 	});
 
 	for (const method of METHODS) {
-		it(`${method}: uçtan uca el sıkışma iki tarafta aynı 16 baytlık AES anahtarını üretir`, async () => {
+		it(`${method}: end-to-end handshake derives the same 16-byte AES key on both sides`, async () => {
 			const orch = new KeyExchangeOrchestrator();
 			const { serverKey, clientKey } = await runHandshake(orch, method);
 			assert.equal(serverKey.length, 16);
@@ -52,7 +52,7 @@ describe("KeyExchangeOrchestrator", () => {
 		});
 	}
 
-	it("ağdaki veri boyutları docs/protocol.md ile uyumlu", async () => {
+	it("wire data sizes match docs/protocol.md", async () => {
 		const orch = new KeyExchangeOrchestrator();
 		const expected: Record<KeyExchangeMethod, [number, number]> = {
 			"ECDH": [65, 65],
@@ -70,7 +70,7 @@ describe("KeyExchangeOrchestrator", () => {
 		}
 	});
 
-	it("yöntemler farklı oturumlarda farklı anahtar üretir", async () => {
+	it("methods derive different keys across sessions", async () => {
 		const orch = new KeyExchangeOrchestrator();
 		for (const method of METHODS) {
 			const a = await runHandshake(orch, method);
@@ -79,7 +79,7 @@ describe("KeyExchangeOrchestrator", () => {
 		}
 	});
 
-	it("sadece RSA ve Kyber sunucu anahtarı turu gerektirir", () => {
+	it("only RSA and Kyber require a server-key round trip", () => {
 		const orch = new KeyExchangeOrchestrator();
 		assert.equal(orch.requiresServerKeyRound("RSA-2048"), true);
 		assert.equal(orch.requiresServerKeyRound("KYBER-768"), true);
@@ -87,7 +87,7 @@ describe("KeyExchangeOrchestrator", () => {
 		assert.equal(orch.requiresServerKeyRound("DH-2048"), false);
 	});
 
-	it("desteklenmeyen yöntemi reddeder", async () => {
+	it("rejects unsupported methods", async () => {
 		const orch = new KeyExchangeOrchestrator();
 		await assert.rejects(orch.initServer("NONE" as KeyExchangeMethod));
 	});

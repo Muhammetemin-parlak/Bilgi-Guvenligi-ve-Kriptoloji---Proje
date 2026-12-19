@@ -1,4 +1,6 @@
 import { gmul, INV_SBOX, RCON, SBOX } from "./aes-tables.ts";
+import { assertByteLength } from "../common/bytes.ts";
+import { AES_BLOCK_SIZE_BYTES, AES_KEY_LENGTH_BYTES } from "../common/constants.ts";
 
 /**
  * Kütüphanesiz AES-128 blok şifreleme çekirdeği (FIPS-197).
@@ -9,20 +11,14 @@ import { gmul, INV_SBOX, RCON, SBOX } from "./aes-tables.ts";
  */
 
 export const AES_ROUNDS = 10;
-export const ROUND_KEYS_BYTES = 16 * (AES_ROUNDS + 1); // 176
-
-function assertLength(data: Uint8Array, length: number, name: string): void {
-	if (data.length !== length) {
-		throw new Error(`${name} tam ${length} bayt olmalı (gelen: ${data.length})`);
-	}
-}
+export const ROUND_KEYS_BYTES = AES_BLOCK_SIZE_BYTES * (AES_ROUNDS + 1); // 176
 
 /**
  * Anahtar genişletme: 16 baytlık anahtardan 11 adet 16 baytlık round anahtarı üretir.
  * Çıktı 176 bayttır; round r anahtarı [16*r, 16*r + 16) aralığındadır.
  */
 export function expandKey(key: Uint8Array): Uint8Array {
-	assertLength(key, 16, "AES-128 anahtarı");
+	assertByteLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
 	const w = new Uint8Array(ROUND_KEYS_BYTES);
 	w.set(key);
 
@@ -118,8 +114,8 @@ function invMixColumns(state: Uint8Array): void {
 
 /** Tek bir 16 baytlık bloğu şifreler (ECB çekirdeği). `roundKeys` expandKey çıktısıdır. */
 export function encryptBlock(block: Uint8Array, roundKeys: Uint8Array): Uint8Array {
-	assertLength(block, 16, "AES bloğu");
-	assertLength(roundKeys, ROUND_KEYS_BYTES, "Round anahtarları");
+	assertByteLength(block, AES_BLOCK_SIZE_BYTES, "AES bloğu");
+	assertByteLength(roundKeys, ROUND_KEYS_BYTES, "Round anahtarları");
 	const state = Uint8Array.from(block);
 
 	addRoundKey(state, roundKeys, 0);
@@ -138,8 +134,8 @@ export function encryptBlock(block: Uint8Array, roundKeys: Uint8Array): Uint8Arr
 
 /** Tek bir 16 baytlık bloğu çözer. */
 export function decryptBlock(block: Uint8Array, roundKeys: Uint8Array): Uint8Array {
-	assertLength(block, 16, "AES bloğu");
-	assertLength(roundKeys, ROUND_KEYS_BYTES, "Round anahtarları");
+	assertByteLength(block, AES_BLOCK_SIZE_BYTES, "AES bloğu");
+	assertByteLength(roundKeys, ROUND_KEYS_BYTES, "Round anahtarları");
 	const state = Uint8Array.from(block);
 
 	addRoundKey(state, roundKeys, AES_ROUNDS);

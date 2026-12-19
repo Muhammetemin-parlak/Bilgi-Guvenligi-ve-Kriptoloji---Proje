@@ -1,5 +1,5 @@
-import type { CryptoKeyHandle } from "./webcrypto-types.ts";
-import { randomBytes, toBufferSource } from "./bytes.ts";
+import type { CryptoKeyHandle } from "../common/webcrypto-types.ts";
+import { getSubtleCrypto, randomBytes, toBufferSource } from "../common/bytes.ts";
 import type {
 	ClientBeginResult,
 	KeyExchangeMethod,
@@ -18,22 +18,37 @@ const SECRET_BYTES = 32; // İstemcinin ürettiği rastgele sır
 const CIPHERTEXT_BYTES = 256; // RSA-2048 çıktısı her zaman 256 bayt
 
 interface RsaServerState {
+	readonly method: "RSA-2048";
 	privateKey: CryptoKeyHandle;
 }
 
 interface RsaClientState {
+	readonly method: "RSA-2048";
 	secret: Uint8Array;
 }
 
 function asServerState(state: unknown): RsaServerState {
-	if (typeof state !== "object" || state === null || !("privateKey" in state)) {
+	if (
+		typeof state !== "object" ||
+		state === null ||
+		(state as { method?: unknown }).method !== "RSA-2048" ||
+		!("privateKey" in state) ||
+		typeof (state as { privateKey?: unknown }).privateKey !== "object" ||
+		(state as { privateKey?: unknown }).privateKey === null
+	) {
 		throw new Error("RSA: geçersiz sunucu durum nesnesi");
 	}
 	return state as RsaServerState;
 }
 
 function asClientState(state: unknown): RsaClientState {
-	if (typeof state !== "object" || state === null || !("secret" in state)) {
+	if (
+		typeof state !== "object" ||
+		state === null ||
+		(state as { method?: unknown }).method !== "RSA-2048" ||
+		!("secret" in state) ||
+		!((state as { secret?: unknown }).secret instanceof Uint8Array)
+	) {
 		throw new Error("RSA: geçersiz istemci durum nesnesi");
 	}
 	return state as RsaClientState;
@@ -50,10 +65,13 @@ export class RsaKeyExchange implements KeyExchangeStrategy {
 	readonly method: KeyExchangeMethod = "RSA-2048";
 
 	async initServer(): Promise<ServerInitResult> {
-		const subtle = globalThis.crypto.subtle;
+		const subtle = getSubtleCrypto();
 		const pair = await subtle.generateKey(RSA_PARAMS, false, ["encrypt", "decrypt"]);
 		const spki = new Uint8Array(await subtle.exportKey("spki", pair.publicKey));
-		return { serverPublicKey: spki, state: { privateKey: pair.privateKey } };
+		return {
+			serverPublicKey: spki,
+			state: { method: "RSA-2048", privateKey: pair.privateKey },
+		};
 	}
 
 	async completeServer(clientPayload: Uint8Array, state: unknown): Promise<Uint8Array> {
@@ -61,7 +79,7 @@ export class RsaKeyExchange implements KeyExchangeStrategy {
 			throw new Error("RSA: şifreli sır tam 256 bayt olmalı");
 		}
 		const { privateKey } = asServerState(state);
-		const plain = await globalThis.crypto.subtle.decrypt(
+		const plain = await getSubtleCrypto().decrypt(
 			{ name: "RSA-OAEP" },
 			privateKey,
 			toBufferSource(clientPayload),
@@ -76,7 +94,7 @@ export class RsaKeyExchange implements KeyExchangeStrategy {
 		if (serverPublicKey === null) {
 			throw new Error("RSA: sunucunun açık anahtarı gerekli");
 		}
-		const subtle = globalThis.crypto.subtle;
+		const subtle = getSubtleCrypto();
 		const publicKey = await subtle.importKey(
 			"spki",
 			toBufferSource(serverPublicKey),
@@ -88,7 +106,7 @@ export class RsaKeyExchange implements KeyExchangeStrategy {
 		const encrypted = await subtle.encrypt({ name: "RSA-OAEP" }, publicKey, secret);
 		return {
 			clientPayload: new Uint8Array(encrypted),
-			state: { secret },
+			state: { method: "RSA-2048", secret },
 		};
 	}
 

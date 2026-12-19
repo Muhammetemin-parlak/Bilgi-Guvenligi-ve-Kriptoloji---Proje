@@ -1,10 +1,10 @@
 # Anahtar Dağıtım Yöntemleri — Benchmark Sonuçları
 
-- Tarih: 2026-12-15T13:46:25.008Z
+- Tarih: 2026-12-16T05:22:10.486Z
 - Ölçüm sayısı: 10 (ısınma: 2, ölçüme dahil değil)
-- Node.js: v26.14.0
-- İşletim sistemi: Windows_NT 10.0.26300 (x64)
-- İşlemci: 12th Gen Intel(R) Core(TM) i5-1240P
+- Node.js: v24.22.3
+- İşletim sistemi: Linux 7.3.7-2-cachyos (x64)
+- İşlemci: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics
 
 Değerler `ortalama ± standart sapma` biçimindedir. Süreler ağ gecikmesini içermez,
 yalnızca sunucu ve istemcinin aynı süreçte yaptığı kriptografik hesabı ölçer.
@@ -15,7 +15,7 @@ yalnızca sunucu ve istemcinin aynı süreçte yaptığı kriptografik hesabı �
 
 | Yöntem | Anahtar üretme (ms) | Anahtar değişimi (ms) | Ağa giden paket (bayt) |
 | :--- | ---: | ---: | ---: |
-| RSA-2048 | 50.139 ± 20.013 | 1.735 ± 0.426 | 550 |
-| DH-2048 | 1.651 ± 0.185 | 5.614 ± 0.729 | 512 |
-| ECDH | 0.208 ± 0.087 | 0.980 ± 0.482 | 130 |
-| KYBER-768 | 0.669 ± 0.143 | 2.043 ± 0.649 | 2272 |
+| RSA-2048 | 25.327 ± 11.639 | 0.897 ± 0.166 | 550 |
+| DH-2048 | 1.144 ± 0.039 | 3.642 ± 0.068 | 512 |
+| ECDH | 0.061 ± 0.021 | 0.298 ± 0.054 | 130 |
+| KYBER-768 | 0.455 ± 0.089 | 1.224 ± 0.118 | 2272 |

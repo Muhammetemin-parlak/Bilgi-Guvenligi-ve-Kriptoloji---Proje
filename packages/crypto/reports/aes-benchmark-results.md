@@ -1,10 +1,10 @@
 # Manuel AES-128-CBC ve Hazır (Node.js crypto) AES-128-CBC Karşılaştırması
 
-- Tarih: 2026-12-15T13:46:59.310Z
+- Tarih: 2026-12-16T05:35:21.436Z
 - Ölçüm sayısı: 10 (ısınma: 2, ölçüme dahil değil)
-- Node.js: v26.14.0
-- İşletim sistemi: Windows_NT 10.0.26300 (x64)
-- İşlemci: 12th Gen Intel(R) Core(TM) i5-1240P
+- Node.js: v24.22.3
+- İşletim sistemi: Linux 7.3.7-2-cachyos (x64)
+- İşlemci: AMD Ryzen 5 8645HS w/ Radeon 760M Graphics
 
 ## 1. Aynı girdi, aynı çıktı
 
@@ -21,9 +21,9 @@ Değerler `ortalama ± standart sapma` biçimindedir. 64 KiB, protokoldeki dosya
 
 | Motor | Veri boyutu | Şifreleme (ms) | Çözme (ms) | Şifreleme verimi (MiB/sn) |
 | :--- | ---: | ---: | ---: | ---: |
-| MANUAL | 1 KiB | 0.951 ± 0.128 | 1.797 ± 0.187 | 1.03 |
-| MANUAL | 64 KiB | 48.944 ± 3.736 | 99.232 ± 6.719 | 1.28 |
-| MANUAL | 1 MiB | 874.290 ± 24.344 | 1667.856 ± 69.181 | 1.14 |
-| LIBRARY | 1 KiB | 0.023 ± 0.011 | 0.031 ± 0.034 | 42.40 |
-| LIBRARY | 64 KiB | 0.102 ± 0.019 | 0.114 ± 0.016 | 610.95 |
-| LIBRARY | 1 MiB | 1.945 ± 0.521 | 1.458 ± 0.608 | 514.12 |
+| MANUAL | 1 KiB | 0.596 ± 0.096 | 1.142 ± 0.127 | 1.64 |
+| MANUAL | 64 KiB | 29.500 ± 1.803 | 63.423 ± 2.949 | 2.12 |
+| MANUAL | 1 MiB | 468.597 ± 20.911 | 1010.477 ± 34.121 | 2.13 |
+| LIBRARY | 1 KiB | 0.010 ± 0.006 | 0.007 ± 0.003 | 94.55 |
+| LIBRARY | 64 KiB | 0.057 ± 0.009 | 0.053 ± 0.034 | 1100.65 |
+| LIBRARY | 1 MiB | 0.897 ± 0.373 | 0.410 ± 0.491 | 1115.10 |

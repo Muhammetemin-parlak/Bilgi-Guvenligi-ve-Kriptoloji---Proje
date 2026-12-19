@@ -1,4 +1,4 @@
-import { bigIntToBytes, bytesToBigInt, modPow, randomBytes } from "./bytes.ts";
+import { bigIntToBytes, bytesToBigInt, modPow, randomBytes } from "../common/bytes.ts";
 import type {
 	ClientBeginResult,
 	KeyExchangeMethod,
@@ -23,6 +23,7 @@ const FIELD_BYTES = 256; // 2048 bit
 const PRIVATE_EXPONENT_BYTES = 32; // 256 bit gizli üs (2048-bit grup için yeterli)
 
 interface DhState {
+	readonly method: "DH-2048";
 	privateExponent: bigint;
 }
 
@@ -30,7 +31,8 @@ function asState(state: unknown): DhState {
 	if (
 		typeof state !== "object" ||
 		state === null ||
-		!("privateExponent" in state)
+		(state as { method?: unknown }).method !== "DH-2048" ||
+		typeof (state as { privateExponent?: unknown }).privateExponent !== "bigint"
 	) {
 		throw new Error("DH: geçersiz durum nesnesi");
 	}
@@ -44,7 +46,7 @@ function generatePair(): { state: DhState; publicBytes: Uint8Array } {
 	}
 	const y = modPow(G, x, P);
 	return {
-		state: { privateExponent: x },
+		state: { method: "DH-2048", privateExponent: x },
 		publicBytes: bigIntToBytes(y, FIELD_BYTES),
 	};
 }

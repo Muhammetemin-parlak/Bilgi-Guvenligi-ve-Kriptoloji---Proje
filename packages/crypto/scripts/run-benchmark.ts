@@ -31,8 +31,8 @@ const header = [
 const markdown = `${header}\n${table}\n`;
 console.log(markdown);
 
-const mdPath = fileURLToPath(new URL("../benchmark-results.md", import.meta.url));
-const jsonPath = fileURLToPath(new URL("../benchmark-results.json", import.meta.url));
+const mdPath = fileURLToPath(new URL("../reports/benchmark-results.md", import.meta.url));
+const jsonPath = fileURLToPath(new URL("../reports/benchmark-results.json", import.meta.url));
 writeFileSync(mdPath, markdown, "utf8");
 writeFileSync(jsonPath, `${JSON.stringify(results, null, 2)}\n`, "utf8");
 console.log(`Yazıldı: ${mdPath}`);

@@ -62,9 +62,9 @@ export class KeyExchangeOrchestrator {
 	/** Ham ortak sırdan 16 baytlık AES anahtarı türetir (HKDF-SHA256). */
 	async deriveAesKey(
 		rawSecret: Uint8Array,
-		clientId: string,
+		saltOrClientId: string | Uint8Array,
 		method: KeyExchangeMethod,
 	): Promise<Uint8Array> {
-		return deriveAesKey(rawSecret, clientId, method);
+		return deriveAesKey(rawSecret, saltOrClientId, method);
 	}
 }

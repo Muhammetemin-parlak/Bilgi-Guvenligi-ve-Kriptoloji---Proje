@@ -7,9 +7,9 @@ import {
 	measureOnce,
 	runBenchmark,
 	summarize,
-} from "../benchmark.ts";
-import { KeyExchangeOrchestrator } from "../orchestrator.ts";
-import type { KeyExchangeMethod } from "../types.ts";
+} from "../../scripts/benchmark.ts";
+import { KeyExchangeOrchestrator } from "../key-exchange/orchestrator.ts";
+import type { KeyExchangeMethod } from "../key-exchange/types.ts";
 
 // docs/protocol.md örneklerindeki packetBytes: sunucu verisi + istemci verisi (ham bayt).
 const EXPECTED_PACKET_BYTES: Record<KeyExchangeMethod, number> = {
@@ -19,8 +19,8 @@ const EXPECTED_PACKET_BYTES: Record<KeyExchangeMethod, number> = {
 	"KYBER-768": 1184 + 1088,
 };
 
-describe("summarize (istatistik)", () => {
-	it("ortalama ve örneklem standart sapmasını doğru hesaplar", () => {
+describe("summarize (statistics)", () => {
+	it("computes the mean and sample standard deviation correctly", () => {
 		const { mean, stdDev } = summarize([
 			{ keyGenMs: 1, exchangeMs: 10, packetBytes: 100 },
 			{ keyGenMs: 3, exchangeMs: 10, packetBytes: 100 },
@@ -33,7 +33,7 @@ describe("summarize (istatistik)", () => {
 		assert.equal(stdDev.exchangeMs, 0);
 	});
 
-	it("tek ölçümde standart sapma 0 olur", () => {
+	it("sample standard deviation is 0 for a single measurement", () => {
 		const { stdDev } = summarize([{ keyGenMs: 5, exchangeMs: 5, packetBytes: 5 }]);
 		assert.equal(stdDev.keyGenMs, 0);
 	});
@@ -41,7 +41,7 @@ describe("summarize (istatistik)", () => {
 
 describe("measureOnce / benchmarkMethod", () => {
 	for (const method of BENCHMARK_METHODS) {
-		it(`${method}: pozitif süre ve beklenen paket boyutu`, async () => {
+		it(`${method}: returns a positive duration and the expected packet size`, async () => {
 			const sample = await measureOnce(new KeyExchangeOrchestrator(), method);
 			assert.ok(sample.keyGenMs > 0);
 			assert.ok(sample.exchangeMs > 0);
@@ -49,7 +49,7 @@ describe("measureOnce / benchmarkMethod", () => {
 		});
 	}
 
-	it("istenen sayıda ölçüm yapar ve ortalamayı örneklerden hesaplar", async () => {
+	it("runs the requested number of measurements and computes the average from samples", async () => {
 		const result = await benchmarkMethod(new KeyExchangeOrchestrator(), "ECDH", 10, 1);
 		assert.equal(result.runs, 10);
 		assert.equal(result.samples.length, 10);
@@ -59,7 +59,7 @@ describe("measureOnce / benchmarkMethod", () => {
 });
 
 describe("runBenchmark / formatMarkdownTable", () => {
-	it("4 yöntem için sonuç üretir ve tabloya hepsini yazar", async () => {
+	it("produces results for four methods and includes all of them in the table", async () => {
 		const results = await runBenchmark(new KeyExchangeOrchestrator(), 2, 1);
 		assert.deepEqual(
 			results.map((r) => r.method),

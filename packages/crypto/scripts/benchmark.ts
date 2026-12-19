@@ -1,6 +1,6 @@
-import { bytesToHex } from "./bytes.ts";
-import { KeyExchangeOrchestrator } from "./orchestrator.ts";
-import type { KeyExchangeMethod } from "./types.ts";
+import { bytesToHex } from "../src/common/bytes.ts";
+import { KeyExchangeOrchestrator } from "../src/key-exchange/orchestrator.ts";
+import type { KeyExchangeMethod } from "../src/key-exchange/types.ts";
 
 /** Tek bir el sıkışmanın ölçümü. */
 export interface BenchmarkSample {

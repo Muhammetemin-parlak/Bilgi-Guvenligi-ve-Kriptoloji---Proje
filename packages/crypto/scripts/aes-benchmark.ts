@@ -1,5 +1,5 @@
 import { mean, stdDev } from "./benchmark.ts";
-import { type AesEngineMode, CipherEngine } from "./cipher-engine.ts";
+import { type AesEngineMode, CipherEngine } from "../src/symmetric/cipher-engine.ts";
 
 export const AES_BENCHMARK_MODES: AesEngineMode[] = ["MANUAL", "LIBRARY"];
 
@@ -29,20 +29,20 @@ export interface AesComparison {
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
-function timeIt(fn: () => void): number {
+async function timeIt(fn: () => Promise<unknown>): Promise<number> {
 	const start = performance.now();
-	fn();
+	await fn();
 	return performance.now() - start;
 }
 
 /** Sabit anahtar/IV/metin ile iki motorun çıktısını yan yana karşılaştırır. */
-export function compareOutputs(plaintextUtf8 = "Merhaba Dunya"): AesComparison {
+export async function compareOutputs(plaintextUtf8 = "Merhaba Dunya"): Promise<AesComparison> {
 	const key = Uint8Array.from(Buffer.from("02302f3a7aba80a0d2c164a0dccadd16", "hex"));
 	const iv = Uint8Array.from(Buffer.from("00112233445566778899aabbccddeeff", "hex"));
 	const plain = new TextEncoder().encode(plaintextUtf8);
 
-	const manual = toHex(new CipherEngine("MANUAL").encrypt(plain, key, iv));
-	const library = toHex(new CipherEngine("LIBRARY").encrypt(plain, key, iv));
+	const manual = toHex(await new CipherEngine("MANUAL").encrypt(plain, key, iv));
+	const library = toHex(await new CipherEngine("LIBRARY").encrypt(plain, key, iv));
 	return {
 		plaintextUtf8,
 		keyHex: toHex(key),
@@ -57,11 +57,11 @@ export function compareOutputs(plaintextUtf8 = "Merhaba Dunya"): AesComparison {
  * Her motor ve her boyut için `runs` ölçüm alır. `warmup` tur ölçüme dahil edilmez (JIT ısınması).
  * Ölçüm dışında, çözülen verinin orijinalle aynı olduğu doğrulanır.
  */
-export function benchmarkAes(
+export async function benchmarkAes(
 	sizes: number[] = DEFAULT_AES_BENCHMARK_SIZES,
 	runs = 10,
 	warmup = 2,
-): AesBenchmarkRow[] {
+): Promise<AesBenchmarkRow[]> {
 	const rows: AesBenchmarkRow[] = [];
 	for (const mode of AES_BENCHMARK_MODES) {
 		const engine = new CipherEngine(mode);
@@ -74,24 +74,24 @@ export function benchmarkAes(
 				globalThis.crypto.getRandomValues(plain.subarray(offset, Math.min(offset + 65536, sizeBytes)));
 			}
 
-			let cipher = engine.encrypt(plain, key, iv);
+			let cipher = await engine.encrypt(plain, key, iv);
 			for (let i = 0; i < warmup; i++) {
-				cipher = engine.encrypt(plain, key, iv);
-				engine.decrypt(cipher, key, iv);
+				cipher = await engine.encrypt(plain, key, iv);
+				await engine.decrypt(cipher, key, iv);
 			}
 
 			const encTimes: number[] = [];
 			const decTimes: number[] = [];
 			for (let i = 0; i < runs; i++) {
 				encTimes.push(
-					timeIt(() => {
-						cipher = engine.encrypt(plain, key, iv);
+					await timeIt(async () => {
+						cipher = await engine.encrypt(plain, key, iv);
 					}),
 				);
 				let decrypted: Uint8Array = new Uint8Array(0);
 				decTimes.push(
-					timeIt(() => {
-						decrypted = engine.decrypt(cipher, key, iv);
+					await timeIt(async () => {
+						decrypted = await engine.decrypt(cipher, key, iv);
 					}),
 				);
 				if (toHex(decrypted) !== toHex(plain)) {

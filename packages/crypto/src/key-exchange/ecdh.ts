@@ -1,5 +1,5 @@
-import type { CryptoKeyHandle } from "./webcrypto-types.ts";
-import { toBufferSource } from "./bytes.ts";
+import type { CryptoKeyHandle } from "../common/webcrypto-types.ts";
+import { getSubtleCrypto, toBufferSource } from "../common/bytes.ts";
 import type {
 	ClientBeginResult,
 	KeyExchangeMethod,
@@ -12,6 +12,7 @@ const PUBLIC_KEY_BYTES = 65; // 0x04 || X (32 B) || Y (32 B)
 const SHARED_SECRET_BITS = 256;
 
 interface EcdhState {
+	readonly method: "ECDH";
 	privateKey: CryptoKeyHandle;
 }
 
@@ -19,7 +20,11 @@ function asState(state: unknown): EcdhState {
 	if (
 		typeof state !== "object" ||
 		state === null ||
-		!("privateKey" in state)
+		!("method" in state) ||
+		(state as { method?: unknown }).method !== "ECDH" ||
+		!("privateKey" in state) ||
+		typeof (state as { privateKey?: unknown }).privateKey !== "object" ||
+		(state as { privateKey?: unknown }).privateKey === null
 	) {
 		throw new Error("ECDH: geçersiz durum nesnesi");
 	}
@@ -27,10 +32,10 @@ function asState(state: unknown): EcdhState {
 }
 
 async function generatePair(): Promise<{ state: EcdhState; publicRaw: Uint8Array }> {
-	const subtle = globalThis.crypto.subtle;
+	const subtle = getSubtleCrypto();
 	const pair = await subtle.generateKey(CURVE, false, ["deriveBits"]);
 	const publicRaw = new Uint8Array(await subtle.exportKey("raw", pair.publicKey));
-	return { state: { privateKey: pair.privateKey }, publicRaw };
+	return { state: { method: "ECDH", privateKey: pair.privateKey }, publicRaw };
 }
 
 async function deriveShared(
@@ -40,7 +45,7 @@ async function deriveShared(
 	if (peerPublicRaw.length !== PUBLIC_KEY_BYTES || peerPublicRaw[0] !== 0x04) {
 		throw new Error("ECDH: karşı tarafın açık anahtarı 65 baytlık sıkıştırılmamış nokta olmalı");
 	}
-	const subtle = globalThis.crypto.subtle;
+	const subtle = getSubtleCrypto();
 	// importKey, noktanın eğri üzerinde olmadığı durumlarda hata fırlatır (geçersiz eğri saldırısına karşı).
 	const peerKey = await subtle.importKey("raw", toBufferSource(peerPublicRaw), CURVE, false, []);
 	const bits = await subtle.deriveBits(

@@ -6,12 +6,12 @@ import { benchmarkAes, compareOutputs, formatAesTable } from "./aes-benchmark.ts
 const RUNS = 10;
 const WARMUP = 2;
 
-const comparison = compareOutputs();
-const rows = benchmarkAes(undefined, RUNS, WARMUP);
+const comparison = await compareOutputs();
+const rows = await benchmarkAes(undefined, RUNS, WARMUP);
 
 const cpu = os.cpus()[0]?.model ?? "bilinmiyor";
 const markdown = [
-	"# Manuel AES-128-CBC ve Hazır (Node.js crypto) AES-128-CBC Karşılaştırması",
+	"# Manuel AES-128-CBC ve WebCrypto AES-128-CBC Karşılaştırması",
 	"",
 	`- Tarih: ${new Date().toISOString()}`,
 	`- Ölçüm sayısı: ${RUNS} (ısınma: ${WARMUP}, ölçüme dahil değil)`,
@@ -25,7 +25,7 @@ const markdown = [
 	`- Anahtar (hex): \`${comparison.keyHex}\``,
 	`- IV (hex): \`${comparison.ivHex}\``,
 	`- Manuel AES çıktısı (hex): \`${comparison.manualHex}\``,
-	`- Hazır AES çıktısı (hex): \`${comparison.libraryHex}\``,
+	`- WebCrypto AES çıktısı (hex): \`${comparison.libraryHex}\``,
 	`- Sonuç: ${comparison.identical ? "**BİREBİR AYNI**" : "**FARKLI**"}`,
 	"",
 	"## 2. Hız karşılaştırması",
@@ -38,8 +38,8 @@ const markdown = [
 
 console.log(markdown);
 
-const mdPath = fileURLToPath(new URL("../aes-benchmark-results.md", import.meta.url));
-const jsonPath = fileURLToPath(new URL("../aes-benchmark-results.json", import.meta.url));
+const mdPath = fileURLToPath(new URL("../reports/aes-benchmark-results.md", import.meta.url));
+const jsonPath = fileURLToPath(new URL("../reports/aes-benchmark-results.json", import.meta.url));
 writeFileSync(mdPath, markdown, "utf8");
 writeFileSync(jsonPath, `${JSON.stringify({ comparison, rows }, null, 2)}\n`, "utf8");
 console.log(`Yazıldı: ${mdPath}`);

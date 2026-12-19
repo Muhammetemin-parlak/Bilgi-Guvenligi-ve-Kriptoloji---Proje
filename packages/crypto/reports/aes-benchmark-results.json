@@ -12,61 +12,61 @@
       "mode": "MANUAL",
       "sizeBytes": 1024,
       "runs": 10,
-      "encryptMs": 0.9512899999999916,
-      "encryptStdMs": 0.1281304235708404,
-      "decryptMs": 1.7969700000000102,
-      "decryptStdMs": 0.1872365767329313,
-      "encryptMiBps": 1.0265665569910423
+      "encryptMs": 0.5964946000000012,
+      "encryptStdMs": 0.09638871236497189,
+      "decryptMs": 1.1415954000000013,
+      "decryptStdMs": 0.12733462693862865,
+      "encryptMiBps": 1.6371690540031678
     },
     {
       "mode": "MANUAL",
       "sizeBytes": 65536,
       "runs": 10,
-      "encryptMs": 48.94428000000003,
-      "encryptStdMs": 3.7358392148960955,
-      "decryptMs": 99.23229999999998,
-      "decryptStdMs": 6.71880437544924,
-      "encryptMiBps": 1.2769622926315387
+      "encryptMs": 29.49963239999999,
+      "encryptStdMs": 1.8033722004319512,
+      "decryptMs": 63.423110900000005,
+      "decryptStdMs": 2.9485333488647876,
+      "encryptMiBps": 2.1186704685852296
     },
     {
       "mode": "MANUAL",
       "sizeBytes": 1048576,
       "runs": 10,
-      "encryptMs": 874.2896499999999,
-      "encryptStdMs": 24.34431727251741,
-      "decryptMs": 1667.856330000001,
-      "decryptStdMs": 69.18117635486144,
-      "encryptMiBps": 1.1437857007686183
+      "encryptMs": 468.59683750000005,
+      "encryptStdMs": 20.911099226679298,
+      "decryptMs": 1010.4774273999996,
+      "decryptStdMs": 34.121095777021345,
+      "encryptMiBps": 2.1340306207252198
     },
     {
       "mode": "LIBRARY",
       "sizeBytes": 1024,
       "runs": 10,
-      "encryptMs": 0.023030000000289874,
-      "encryptStdMs": 0.010778584736436255,
-      "decryptMs": 0.031440000001020964,
-      "decryptStdMs": 0.03415774517615854,
-      "encryptMiBps": 42.403929656435444
+      "encryptMs": 0.010328999999910594,
+      "encryptStdMs": 0.006178221786588993,
+      "decryptMs": 0.007375699999465723,
+      "decryptStdMs": 0.0026376003000627615,
+      "encryptMiBps": 94.54569658325616
     },
     {
       "mode": "LIBRARY",
       "sizeBytes": 65536,
       "runs": 10,
-      "encryptMs": 0.10230000000083236,
-      "encryptStdMs": 0.019176026701426405,
-      "decryptMs": 0.1137300000002142,
-      "decryptStdMs": 0.015787129076038388,
-      "encryptMiBps": 610.9481915883819
+      "encryptMs": 0.05678480000060517,
+      "encryptStdMs": 0.009380308035793901,
+      "decryptMs": 0.053360600000451085,
+      "decryptStdMs": 0.0337859753749053,
+      "encryptMiBps": 1100.6466519092066
     },
     {
       "mode": "LIBRARY",
       "sizeBytes": 1048576,
       "runs": 10,
-      "encryptMs": 1.945089999999618,
-      "encryptStdMs": 0.5213693240975495,
-      "decryptMs": 1.4583299999991142,
-      "decryptStdMs": 0.6081504310418037,
-      "encryptMiBps": 514.1150280964872
+      "encryptMs": 0.8967801999991935,
+      "encryptStdMs": 0.37327469332207636,
+      "decryptMs": 0.40995630000034,
+      "decryptStdMs": 0.4907873734873622,
+      "encryptMiBps": 1115.1004449037785
     }
   ]
 }
