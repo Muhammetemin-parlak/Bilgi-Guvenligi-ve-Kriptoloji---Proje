@@ -3,7 +3,7 @@ import { z } from "zod";
 export const PROTOCOL_VERSION = 1 as const;
 
 export const FILE_CHUNK_SIZE_BYTES = 65_536; // 64 KiB
-export const MAX_FRAME_BYTES = 1_048_576; // 1 MiB (docs/protocol.md)
+export const MAX_FRAME_BYTES = 1_048_576; // 1 MiB
 
 export const ERROR_CODES = [
   "BAD_FRAME",
@@ -23,49 +23,8 @@ export const ERROR_CODES = [
   "MAC_MISMATCH",
   "AUTH_REQUIRED",
 ] as const;
-export type ErrorCode = (typeof ERROR_CODES)[number];
-
-export interface ReqEnvelope<TData = unknown> {
-  v: typeof PROTOCOL_VERSION;
-  kind: "req";
-  id: string;
-  type: string;
-  ts: number;
-  data: TData;
-}
-
-export interface ResSuccessEnvelope<TData = unknown> {
-  v: typeof PROTOCOL_VERSION;
-  kind: "res";
-  re: string;
-  ok: true;
-  data: TData;
-}
-
-export interface ResErrorEnvelope {
-  v: typeof PROTOCOL_VERSION;
-  kind: "res";
-  re: string;
-  ok: false;
-  error: {
-    code: ErrorCode;
-    message: string;
-  };
-}
-
-export type ResEnvelope<TData = unknown> =
-  | ResSuccessEnvelope<TData>
-  | ResErrorEnvelope;
-
-export interface PushEnvelope<TData = unknown> {
-  v: typeof PROTOCOL_VERSION;
-  kind: "push";
-  type: string;
-  ts: number;
-  data: TData;
-}
-
-export type Envelope = ReqEnvelope | ResEnvelope | PushEnvelope;
+export const errorCodeSchema = z.enum(ERROR_CODES);
+export type ErrorCode = z.infer<typeof errorCodeSchema>;
 
 export const reqEnvelopeSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),
@@ -90,7 +49,7 @@ export const resErrorEnvelopeSchema = z.object({
   re: z.string(),
   ok: z.literal(false),
   error: z.object({
-    code: z.enum(ERROR_CODES),
+    code: errorCodeSchema,
     message: z.string(),
   }),
 });
@@ -114,8 +73,31 @@ export const envelopeSchema = z.union([
   pushEnvelopeSchema,
 ]);
 
+export type ReqEnvelope<TData = unknown> = Omit<
+  z.infer<typeof reqEnvelopeSchema>,
+  "data"
+> & { data: TData };
+
+export type ResSuccessEnvelope<TData = unknown> = Omit<
+  z.infer<typeof resSuccessEnvelopeSchema>,
+  "data"
+> & { data: TData };
+
+export type ResErrorEnvelope = z.infer<typeof resErrorEnvelopeSchema>;
+
+export type ResEnvelope<TData = unknown> =
+  | ResSuccessEnvelope<TData>
+  | ResErrorEnvelope;
+
+export type PushEnvelope<TData = unknown> = Omit<
+  z.infer<typeof pushEnvelopeSchema>,
+  "data"
+> & { data: TData };
+
+export type Envelope = ReqEnvelope | ResEnvelope | PushEnvelope;
+
 const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 export type ParseRequestResult =
   | { ok: true; envelope: ReqEnvelope }
@@ -125,17 +107,28 @@ export type ParseRequestResult =
  * Parses and validates an incoming Envelope v1 request frame using browser-safe
  * TextEncoder/TextDecoder APIs (works identically for strings, Uint8Array, and Node Buffer).
  */
-export function parseRequest(raw: Uint8Array | string): ParseRequestResult {
+export function parseRequest(
+  raw: Uint8Array | string,
+  maxFrameBytes: number = MAX_FRAME_BYTES,
+): ParseRequestResult {
+  if (typeof raw === "string" && raw.length > maxFrameBytes) {
+    return {
+      ok: false,
+      code: "BAD_FRAME",
+      message: `Çerçeve boyutu üst sınırı (${maxFrameBytes} bayt) aşıldı.`,
+    };
+  }
+
   const rawBytes =
     typeof raw === "string"
       ? utf8Encoder.encode(raw).byteLength
       : raw.byteLength;
 
-  if (rawBytes > MAX_FRAME_BYTES) {
+  if (rawBytes > maxFrameBytes) {
     return {
       ok: false,
       code: "BAD_FRAME",
-      message: `Çerçeve boyutu üst sınırı (${MAX_FRAME_BYTES} bayt) aşıldı.`,
+      message: `Çerçeve boyutu üst sınırı (${maxFrameBytes} bayt) aşıldı.`,
     };
   }
 
@@ -160,7 +153,7 @@ export function parseRequest(raw: Uint8Array | string): ParseRequestResult {
     };
   }
 
-  return { ok: true, envelope: result.data as ReqEnvelope };
+  return { ok: true, envelope: result.data };
 }
 
 export function createResSuccess<TData>(

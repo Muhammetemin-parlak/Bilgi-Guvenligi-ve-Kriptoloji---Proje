@@ -41,7 +41,7 @@ import {
 } from "../index.ts";
 
 describe("@kripto/protocol", () => {
-  it("geçerli bir req zarfını başarıyla ayrıştırır", () => {
+  it("parses a valid req envelope", () => {
     const raw = JSON.stringify({
       v: PROTOCOL_VERSION,
       kind: "req",
@@ -72,7 +72,7 @@ describe("@kripto/protocol", () => {
     }
   });
 
-  it("bozuk JSON veya MAX_FRAME_BYTES üstü çerçeve geldiğinde BAD_FRAME döner", () => {
+  it("returns BAD_FRAME for malformed JSON or frames exceeding MAX_FRAME_BYTES", () => {
     const badJson = parseRequest("{bozuk-json");
     assert.equal(badJson.ok, false);
     if (!badJson.ok) {
@@ -94,13 +94,13 @@ describe("@kripto/protocol", () => {
     }
   });
 
-  it("setModeSchema yalnızca INSECURE ve SECURE modlarını kabul eder", () => {
+  it("setModeSchema accepts only INSECURE and SECURE modes", () => {
     assert.equal(setModeSchema.safeParse({ mode: "INSECURE" }).success, true);
     assert.equal(setModeSchema.safeParse({ mode: "SECURE" }).success, true);
     assert.equal(setModeSchema.safeParse({ mode: "PLAINTEXT" }).success, false);
   });
 
-  it("el sıkışma şemalarını yöntem kurallarına göre doğrular", () => {
+  it("validates handshake schemas against method-specific rules", () => {
     assert.equal(
       handshakeServerKeyPayloadSchema.safeParse({ method: "KYBER-768" }).success,
       true
@@ -126,7 +126,7 @@ describe("@kripto/protocol", () => {
     );
   });
 
-  it("message.send, msg.ack ve chat.history şemalarını doğrular", () => {
+  it("validates message.send, msg.ack, and chat.history schemas", () => {
     const validMsg = messageSendPayloadSchema.safeParse({
       messageId: "m-101",
       to: null,
@@ -169,7 +169,7 @@ describe("@kripto/protocol", () => {
     assert.equal(chatHistoryPayloadSchema.safeParse({ roomId: "" }).success, false);
   });
 
-  it("dosya başlatma, parça, bitiş, indirme ve iptal şemalarını doğrular", () => {
+  it("validates file start, chunk, end, download, and cancel schemas", () => {
     const invalidFile = fileStartPayloadSchema.safeParse({
       transferId: "f-1",
       fileName: "rapor.pdf",
@@ -238,7 +238,7 @@ describe("@kripto/protocol", () => {
     );
   });
 
-  it("oda, oturum profili ve güvenlik şemalarını doğrular", () => {
+  it("validates room, session profile, and security schemas", () => {
     assert.equal(
       sessionProfilePayloadSchema.safeParse({
         displayName: "Yiğit",
@@ -361,7 +361,7 @@ describe("@kripto/protocol", () => {
     assert.ok(ERROR_CODES.includes("MAC_MISMATCH"));
   });
 
-  it("createResSuccess, createResError, createRes ve createPush zarflarını doğru üretir", () => {
+  it("creates createResSuccess, createResError, createRes, and createPush envelopes", () => {
     const okRes = createResSuccess("r1", { accepted: true });
     assert.equal(okRes.kind, "res");
     assert.equal(okRes.ok, true);
@@ -397,5 +397,38 @@ describe("@kripto/protocol", () => {
     assert.equal(push.kind, "push");
     assert.equal(push.type, "clients.list");
     assert.equal(pushEnvelopeSchema.safeParse(push).success, true);
+  });
+
+  it("enforces SECURE/INSECURE IV consistency and parseRequest size/UTF-8 limits", () => {
+    assert.equal(
+      messageSendPayloadSchema.safeParse({
+        messageId: "m-sec-no-iv",
+        mode: "SECURE",
+        iv: null,
+        payload: "AAAA",
+      }).success,
+      false,
+    );
+    assert.equal(
+      messageSendPayloadSchema.safeParse({
+        messageId: "m-plain-with-iv",
+        mode: "INSECURE",
+        iv: "AAAAAAAAAAAAAAAAAAAAAA==",
+        payload: "Selam",
+      }).success,
+      false,
+    );
+
+    const invalidUtf8 = parseRequest(new Uint8Array([0xff, 0xfe, 0xfd]));
+    assert.equal(invalidUtf8.ok, false);
+    if (!invalidUtf8.ok) {
+      assert.equal(invalidUtf8.code, "BAD_FRAME");
+    }
+
+    const customLimit = parseRequest('{"a":"1234567890"}', 10);
+    assert.equal(customLimit.ok, false);
+    if (!customLimit.ok) {
+      assert.equal(customLimit.code, "BAD_FRAME");
+    }
   });
 });

@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  KEY_EXCHANGE_METHODS,
-  SECURITY_MODES,
-  type SecurityMode,
-} from "./session.ts";
+import { KEY_EXCHANGE_METHODS, SECURITY_MODES } from "./session.ts";
 
 export const ROOM_VISIBILITIES = ["public", "private"] as const;
 export type RoomVisibility = (typeof ROOM_VISIBILITIES)[number];
@@ -132,26 +128,28 @@ export const roomPreviewPayloadSchema = z.object({
 });
 export type RoomPreviewPayload = z.infer<typeof roomPreviewPayloadSchema>;
 
-export interface RoomPreviewSummary {
-  id: string;
-  name: string;
-  description?: string;
-  banner?: RoomBannerPreset;
-  bannerImageUrl?: string;
-  visibility: RoomVisibility;
-  mode: SecurityMode;
-  memberCount: number;
-  createdAt: number;
-}
+export const roomPreviewSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  banner: z.enum(ROOM_BANNER_PRESETS).optional(),
+  bannerImageUrl: z.string().optional(),
+  visibility: z.enum(ROOM_VISIBILITIES),
+  mode: z.enum(SECURITY_MODES),
+  memberCount: z.number().int().nonnegative(),
+  createdAt: z.number().int().nonnegative(),
+});
+export type RoomPreviewSummary = z.infer<typeof roomPreviewSummarySchema>;
 
-export interface RoomPreviewResult {
-  exists: boolean;
-  roomId: string;
-  visibility?: RoomVisibility;
-  requiresCode: boolean;
-  codeValid: boolean;
-  banned: boolean;
-  alreadyMember: boolean;
-  isOwner: boolean;
-  room?: RoomPreviewSummary;
-}
+export const roomPreviewResultSchema = z.object({
+  exists: z.boolean(),
+  roomId: z.string().min(1),
+  visibility: z.enum(ROOM_VISIBILITIES).optional(),
+  requiresCode: z.boolean(),
+  codeValid: z.boolean(),
+  banned: z.boolean(),
+  alreadyMember: z.boolean(),
+  isOwner: z.boolean(),
+  room: roomPreviewSummarySchema.optional(),
+});
+export type RoomPreviewResult = z.infer<typeof roomPreviewResultSchema>;
