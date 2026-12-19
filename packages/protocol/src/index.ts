@@ -1,4 +1,7 @@
 export * from "./envelope.ts";
+export * from "./domains/primitives.ts";
+export * from "./domains/aad.ts";
+export * from "./domains/file-signature.ts";
 export * from "./domains/session.ts";
 export * from "./domains/security.ts";
 export * from "./domains/handshake.ts";

@@ -32,5 +32,6 @@ export const clientSummarySchema = z.object({
   avatarUrl: z.string().optional(),
   secure: z.boolean(),
   method: z.enum(KEY_EXCHANGE_METHODS).nullable(),
+  publicKeyBase64: z.string().min(1).optional(),
 });
 export type ClientSummary = z.infer<typeof clientSummarySchema>;
