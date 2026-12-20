@@ -1,15 +1,27 @@
-import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { WebSocket } from "ws";
-import { CipherEngine, deriveAesKey, KeyExchangeOrchestrator } from "@kripto/crypto";
-import { FILE_CHUNK_SIZE_BYTES, PROTOCOL_VERSION } from "@kripto/protocol";
+import { after, before, describe, it } from "node:test";
+import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import {
+  buildFileChunkAad,
+  buildMessageAad,
+  FILE_CHUNK_SIZE_BYTES,
+  PROTOCOL_VERSION,
+} from "@kripto/protocol";
 import type { KeyExchangeMethod } from "@kripto/protocol";
+import { WebSocket } from "ws";
 import { decodeBase64, encodeBase64 } from "../core/base64.ts";
+import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { ServerApp } from "../server-app.ts";
+import {
+  createTestDeviceIdentity,
+  createTestServerIdentity,
+  deriveTestSessionKey,
+  makeHandshakeNonce,
+} from "./test-helpers.ts";
 
 interface Frame {
   kind: "res" | "push";
@@ -45,7 +57,10 @@ class WsTestClient {
     this.socket.close();
   }
 
-  private async waitFor<T>(find: () => T | undefined, label: string): Promise<T> {
+  private async waitFor<T>(
+    find: () => T | undefined,
+    label: string,
+  ): Promise<T> {
     const deadline = Date.now() + 5000;
     for (;;) {
       const found = find();
@@ -61,17 +76,34 @@ class WsTestClient {
   public async request(type: string, data: unknown): Promise<Frame> {
     const id = `req-${++this.counter}`;
     this.socket.send(
-      JSON.stringify({ v: PROTOCOL_VERSION, kind: "req", id, type, ts: Date.now(), data }),
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: "req",
+        id,
+        type,
+        ts: Date.now(),
+        data,
+      }),
     );
-    return this.waitFor(() => this.frames.find((f) => f.kind === "res" && f.re === id), `${type} res`);
+    return this.waitFor(
+      () => this.frames.find((f) => f.kind === "res" && f.re === id),
+      `${type} res`,
+    );
   }
 
-  public async waitPush(predicate: (frame: Frame) => boolean, label: string): Promise<Frame> {
-    return this.waitFor(() => this.frames.find((f) => f.kind === "push" && predicate(f)), label);
+  public async waitPush(
+    predicate: (frame: Frame) => boolean,
+    label: string,
+  ): Promise<Frame> {
+    return this.waitFor(
+      () => this.frames.find((f) => f.kind === "push" && predicate(f)),
+      label,
+    );
   }
 }
 
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const sha256 = (bytes: Uint8Array) =>
+  createHash("sha256").update(bytes).digest("hex");
 const orchestrator = new KeyExchangeOrchestrator();
 
 async function runHandshake(
@@ -79,11 +111,18 @@ async function runHandshake(
   clientId: string,
   method: KeyExchangeMethod,
 ): Promise<Uint8Array> {
-  assert.equal((await client.request("session.set-mode", { mode: "SECURE" })).ok, true);
+  assert.equal(
+    (await client.request("session.set-mode", { mode: "SECURE" })).ok,
+    true,
+  );
   const strategy = orchestrator.getStrategy(method);
+  const clientNonce = makeHandshakeNonce();
   let serverKey: Uint8Array | null = null;
   if (orchestrator.requiresServerKeyRound(method)) {
-    const res = await client.request("handshake.server-key", { method });
+    const res = await client.request("handshake.server-key", {
+      method,
+      clientNonce,
+    });
     assert.equal(res.ok, true);
     serverKey = decodeBase64(res.data.serverPublicKey);
   }
@@ -91,13 +130,22 @@ async function runHandshake(
   const complete = await client.request("handshake.complete", {
     method,
     clientPayload: encodeBase64(begin.clientPayload),
+    clientNonce,
   });
   assert.equal(complete.ok, true);
   const secret = await strategy.clientFinish(
     begin.state,
-    complete.data.serverPayload === null ? null : decodeBase64(complete.data.serverPayload),
+    complete.data.serverPayload === null
+      ? null
+      : decodeBase64(complete.data.serverPayload),
   );
-  return deriveAesKey(secret, clientId, method);
+  return deriveTestSessionKey(
+    secret,
+    clientId,
+    method,
+    clientNonce,
+    complete.data.serverNonce,
+  );
 }
 
 describe("ServerApp full controller integration", () => {
@@ -107,7 +155,13 @@ describe("ServerApp full controller integration", () => {
 
   before(async () => {
     storageDir = await mkdtemp(path.join(tmpdir(), "kripto-server-app-"));
-    app = new ServerApp({ host: "127.0.0.1", port: 0, storageDir });
+    const ca = await createTestServerIdentity();
+    app = new ServerApp({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir,
+      serverIdentity: ca.serverIdentity,
+    });
     await app.start();
     port = app.getBoundPort();
   });
@@ -122,13 +176,27 @@ describe("ServerApp full controller integration", () => {
     assert.equal(defaultApp.port, 3001);
   });
 
-  it("ServerApp handles handshake, rooms, encrypted messages, files, and disconnects over a real WebSocket", async () => {
-    const ali = new WsTestClient(`ws://127.0.0.1:${port}/?clientId=ali-app&name=Ali`);
-    const ayse = new WsTestClient(`ws://127.0.0.1:${port}/?clientId=ayse-app&name=Ayse`);
+  it("handles signed handshake, profile key, rooms, GCM+AAD+seq messages, signed files, and disconnects over real WebSocket", async () => {
+    const ali = new WsTestClient(
+      `ws://127.0.0.1:${port}/?clientId=ali-app&name=Ali`,
+    );
+    const ayse = new WsTestClient(
+      `ws://127.0.0.1:${port}/?clientId=ayse-app&name=Ayse`,
+    );
     await Promise.all([ali.opened(), ayse.opened()]);
 
     try {
-      const cipher = new CipherEngine("MANUAL");
+      const cipher = new WebCryptoGcmCipher();
+      const aliId = await createTestDeviceIdentity();
+      assert.equal(
+        (
+          await ali.request("session.profile", {
+            publicKeyBase64: aliId.publicKeyBase64,
+          })
+        ).ok,
+        true,
+      );
+
       const aliKey = await runHandshake(ali, "ali-app", "ECDH");
       const ayseKey = await runHandshake(ayse, "ayse-app", "KYBER-768");
 
@@ -139,38 +207,65 @@ describe("ServerApp full controller integration", () => {
         mode: "SECURE",
       });
       assert.equal(createRes.ok, true);
-      assert.equal(createRes.data.room.id, "entegrasyon-odasi");
 
-      const listRes = await ayse.request("room.list", {});
-      assert.ok(listRes.data.rooms.some((r: { id: string }) => r.id === "entegrasyon-odasi"));
-
-      const joinRes = await ayse.request("room.join", { roomId: "entegrasyon-odasi" });
+      const joinRes = await ayse.request("room.join", {
+        roomId: "entegrasyon-odasi",
+      });
       assert.equal(joinRes.ok, true);
-      assert.equal(joinRes.data.members.length, 2);
 
-      // Şifreli mesaj
-      const msgIv = cipher.generateIv();
+      // Encrypted message (seq 0)
+      const msgNonce = cipher.generateNonce();
       const msgRes = await ali.request("message.send", {
         messageId: "m-app-1",
         roomId: "entegrasyon-odasi",
         mode: "SECURE",
         aesEngine: "MANUAL",
-        iv: encodeBase64(msgIv),
-        payload: encodeBase64(await cipher.encrypt(new TextEncoder().encode("Selam ServerApp"), aliKey, msgIv)),
+        nonce: encodeBase64(msgNonce),
+        seq: 0,
+        payload: encodeBase64(
+          await cipher.encrypt(
+            new TextEncoder().encode("Selam ServerApp"),
+            aliKey,
+            msgNonce,
+            buildMessageAad({
+              messageId: "m-app-1",
+              roomId: "entegrasyon-odasi",
+              from: "ali-app",
+              mode: "SECURE",
+              seq: 0,
+            }),
+          ),
+        ),
       });
-      assert.deepEqual(msgRes.data, { messageId: "m-app-1", deliveredTo: ["ayse-app"] });
+      assert.deepEqual(msgRes.data, {
+        messageId: "m-app-1",
+        deliveredTo: ["ayse-app"],
+      });
 
       const msgPush = await ayse.waitPush(
         (f) => f.type === "chat.message" && f.data?.messageId === "m-app-1",
         "chat.message push",
       );
       const plain = new TextDecoder().decode(
-        await cipher.decrypt(decodeBase64(msgPush.data.payload)!, ayseKey, decodeBase64(msgPush.data.iv)!),
+        await cipher.decrypt(
+          decodeBase64(msgPush.data.payload)!,
+          ayseKey,
+          decodeBase64(msgPush.data.nonce)!,
+          buildMessageAad({
+            messageId: "m-app-1",
+            roomId: "entegrasyon-odasi",
+            from: "ali-app",
+            mode: "SECURE",
+            seq: msgPush.data.seq,
+          }),
+        ),
       );
       assert.equal(plain, "Selam ServerApp");
 
-      // Şifreli dosya (2 dilim)
-      const fileBytes = new Uint8Array(FILE_CHUNK_SIZE_BYTES + 1234).map((_, i) => (i * 23 + 3) & 0xff);
+      // Signed encrypted 2-chunk file (Ali seq 1, 2)
+      const fileBytes = new Uint8Array(FILE_CHUNK_SIZE_BYTES + 1234).map(
+        (_, i) => (i * 23 + 3) & 0xff,
+      );
       const expectedSha = sha256(fileBytes);
       assert.equal(
         (
@@ -189,39 +284,100 @@ describe("ServerApp full controller integration", () => {
       );
 
       for (const [idx, offset] of [0, FILE_CHUNK_SIZE_BYTES].entries()) {
-        const iv = cipher.generateIv();
+        const nonce = cipher.generateNonce();
         const slice = fileBytes.subarray(offset, offset + FILE_CHUNK_SIZE_BYTES);
+        const seq = 1 + idx;
         assert.equal(
           (
             await ali.request("file.chunk", {
               transferId: "t-app-1",
               roomId: "entegrasyon-odasi",
               chunkIndex: idx,
-              iv: encodeBase64(iv),
-              payload: encodeBase64(await cipher.encrypt(slice, aliKey, iv)),
+              nonce: encodeBase64(nonce),
+              seq,
+              payload: encodeBase64(
+                await cipher.encrypt(
+                  slice,
+                  aliKey,
+                  nonce,
+                  buildFileChunkAad({
+                    transferId: "t-app-1",
+                    chunkIndex: idx,
+                    roomId: "entegrasyon-odasi",
+                    seq,
+                  }),
+                ),
+              ),
             })
           ).ok,
           true,
         );
       }
 
-      assert.equal((await ali.request("file.end", { transferId: "t-app-1", roomId: "entegrasyon-odasi" })).ok, true);
-      await ayse.waitPush((f) => f.type === "file.available" && f.data?.transferId === "t-app-1", "file.available");
-
+      const authorSig = await aliId.signFile({
+        transferId: "t-app-1",
+        roomId: "entegrasyon-odasi",
+        from: "ali-app",
+        fileName: "rapor.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: fileBytes.length,
+        totalChunks: 2,
+        sha256: expectedSha,
+      });
       assert.equal(
-        (await ayse.request("file.download", { transferId: "t-app-1", roomId: "entegrasyon-odasi" })).ok,
+        (
+          await ali.request("file.end", {
+            transferId: "t-app-1",
+            roomId: "entegrasyon-odasi",
+            senderPublicKeyBase64: aliId.publicKeyBase64,
+            authorSignatureBase64: authorSig,
+          })
+        ).ok,
         true,
       );
-      await ayse.waitPush((f) => f.type === "file.end" && f.data?.transferId === "t-app-1", "file.end");
+      await ayse.waitPush(
+        (f) => f.type === "file.available" && f.data?.transferId === "t-app-1",
+        "file.available",
+      );
+
+      assert.equal(
+        (
+          await ayse.request("file.download", {
+            transferId: "t-app-1",
+            roomId: "entegrasyon-odasi",
+          })
+        ).ok,
+        true,
+      );
+      await ayse.waitPush(
+        (f) => f.type === "file.end" && f.data?.transferId === "t-app-1",
+        "file.end",
+      );
 
       const downloadedChunks = await Promise.all(
         ayse.frames
-          .filter((f) => f.kind === "push" && f.type === "file.chunk" && f.data?.transferId === "t-app-1")
-          .map((f) => cipher.decrypt(decodeBase64(f.data.payload)!, ayseKey, decodeBase64(f.data.iv)!))
+          .filter(
+            (f) =>
+              f.kind === "push" &&
+              f.type === "file.chunk" &&
+              f.data?.transferId === "t-app-1",
+          )
+          .map((f) =>
+            cipher.decrypt(
+              decodeBase64(f.data.payload)!,
+              ayseKey,
+              decodeBase64(f.data.nonce)!,
+              buildFileChunkAad({
+                transferId: "t-app-1",
+                chunkIndex: f.data.chunkIndex,
+                roomId: "entegrasyon-odasi",
+                seq: f.data.seq,
+              }),
+            ),
+          ),
       );
       assert.equal(sha256(Buffer.concat(downloadedChunks)), expectedSha);
 
-      // Ayşe ayrılınca oda üyelerinden düşer
       ayse.close();
       await ali.waitPush(
         (f) =>

@@ -34,6 +34,8 @@ export interface StoredRoomTransfer {
   sha256: string;
   mode: SecurityMode;
   aesEngine?: AesEngine;
+  senderPublicKeyBase64?: string;
+  authorSignatureBase64?: string;
   timestamp: number;
 }
 

@@ -1,24 +1,17 @@
+import { loadServerConfig } from "./core/config.ts";
 import { ServerApp } from "./server-app.ts";
 
-function parsePort(raw: string | undefined): number {
-  if (raw === undefined || raw.trim() === "") {
-    return 3001;
-  }
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
-    throw new Error(`Geçersiz PORT değeri: "${raw}" (0..65535 arası tam sayı olmalı)`);
-  }
-  return parsed;
-}
-
-const port = parsePort(process.env.PORT);
-const host = process.env.HOST ?? "0.0.0.0";
-const storageDir = process.env.STORAGE_DIR;
+const config = loadServerConfig(process.env);
 
 const app = new ServerApp({
-  port,
-  host,
-  ...(storageDir ? { storageDir } : {}),
+  port: config.port,
+  host: config.host,
+  ...(config.storageDir ? { storageDir: config.storageDir } : {}),
+  serverCertPath: config.serverCertPath,
+  serverPrivateKeyPath: config.serverPrivateKeyPath,
+  maxFileBytes: config.maxFileBytes,
+  maxTotalChunks: config.maxTotalChunks,
+  maxFrameBytes: config.maxFrameBytes,
 });
 
 async function main(): Promise<void> {

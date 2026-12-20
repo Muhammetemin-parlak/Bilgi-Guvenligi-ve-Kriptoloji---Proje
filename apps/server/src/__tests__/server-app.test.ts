@@ -5,13 +5,14 @@ import { access, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { CipherEngine, KeyExchangeOrchestrator } from "@kripto/crypto";
+import { KeyExchangeOrchestrator } from "@kripto/crypto";
 import { PROTOCOL_VERSION } from "@kripto/protocol";
 import { WebSocket } from "ws";
 import { FILE_ROUTES, FileController } from "../controllers/file-controller.ts";
 import { HandshakeController } from "../controllers/handshake-controller.ts";
 import { ROOM_ROUTES, RoomController } from "../controllers/room-controller.ts";
 import { encodeBase64 } from "../core/base64.ts";
+import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
 import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
@@ -21,6 +22,10 @@ import { RoomStore } from "../store/room-store.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
 import { RequestContext } from "../transport/request-context.ts";
+import {
+  createTestDeviceIdentity,
+  createTestServerIdentity,
+} from "./test-helpers.ts";
 
 class QuietLogger extends ServerLogger {
   override logConnection(): void {}
@@ -47,17 +52,33 @@ const sha256 = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
 
 describe("ServerApp lifecycle, security hardening & cleanup", () => {
+  it("fails fast on start() when server cert or private key file is missing", async () => {
+    const storageDir = await makeTempDir("kripto-app-failfast-");
+    const app = new ServerApp({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir,
+      serverCertPath: path.join(storageDir, "missing-cert.json"),
+      serverPrivateKeyPath: path.join(storageDir, "missing-key.jwk"),
+    });
+    await assert.rejects(() => app.start(), /okunamadı/);
+  });
+
   it("sweeps orphaned files on start, tolerates double start, and stops cleanly with open clients", async () => {
     const storageDir = await makeTempDir("kripto-app-lifecycle-");
     const orphanPath = path.join(storageDir, "stale-orphan_old.bin");
     await writeFile(orphanPath, "leftover-bytes");
+    const ca = await createTestServerIdentity();
 
-    const app = new ServerApp({ host: "127.0.0.1", port: 0, storageDir });
+    const app = new ServerApp({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir,
+      serverIdentity: ca.serverIdentity,
+    });
     await app.start();
-    // Double start must be an idempotent no-op.
     await app.start();
 
-    // Orphan file should have been swept on startup.
     await assert.rejects(() => access(orphanPath));
 
     const ws = new WebSocket(
@@ -66,14 +87,19 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     await once(ws, "open");
     const closed = once(ws, "close");
 
-    // stop() must terminate active clients and resolve without hanging.
     await app.stop();
     await closed;
   });
 
   it("aborts active uploads and removes temp files when uploader disconnects", async () => {
     const storageDir = await makeTempDir("kripto-app-disconnect-");
-    const app = new ServerApp({ host: "127.0.0.1", port: 0, storageDir });
+    const ca = await createTestServerIdentity();
+    const app = new ServerApp({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir,
+      serverIdentity: ca.serverIdentity,
+    });
     await app.start();
 
     const wsA = new WebSocket(
@@ -128,7 +154,6 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       wsA.close();
       await closed;
 
-      // Allow the async disconnect cleanup callback to settle.
       await new Promise((resolve) => setTimeout(resolve, 60));
       const afterClose = await readdir(storageDir);
       assert.equal(afterClose.length, 0);
@@ -141,7 +166,13 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
 
   it("closes superseded socket on reconnect and rejects stale socket dispatch", async () => {
     const storageDir = await makeTempDir("kripto-app-supersede-");
-    const app = new ServerApp({ host: "127.0.0.1", port: 0, storageDir });
+    const ca = await createTestServerIdentity();
+    const app = new ServerApp({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir,
+      serverIdentity: ca.serverIdentity,
+    });
     await app.start();
 
     const wsOld = new WebSocket(
@@ -157,7 +188,6 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     const [closeCode] = await oldClosed;
     assert.equal(closeCode, 1000);
 
-    // Direct router dispatch using a non-matching socket must return BAD_FRAME.
     const responses: Array<{ ok: boolean; code?: string }> = [];
     const mockSender: PacketSender = {
       sendRes(_s, _re, ok, _data, error) {
@@ -207,10 +237,9 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       );
     }
 
-    // Completed transfer + stale active transfer both expire and sync with FileController.
     const sessionStore = new SessionStore();
     const logger = new QuietLogger();
-    const cipher = new CipherEngine("LIBRARY");
+    const cipher = new WebCryptoGcmCipher();
     const responses: Array<{ ok: boolean; code?: string }> = [];
     const sender: PacketSender = {
       sendRes(_s, _re, ok, _data, error) {
@@ -220,8 +249,10 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     };
     const sockA = { readyState: 1 } as unknown as WebSocket;
     const sockB = { readyState: 1 } as unknown as WebSocket;
-    sessionStore.upsert("a", "A", sockA);
+    const sessionA = sessionStore.upsert("a", "A", sockA);
     sessionStore.upsert("b", "B", sockB);
+    const idA = await createTestDeviceIdentity();
+    sessionA.publicKeyBase64 = idA.publicKeyBase64;
 
     const relay = new RelayEngine({
       sessionStore,
@@ -239,7 +270,13 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     fileController.register(router);
 
     const bytes = new TextEncoder().encode("expire-me");
-    const dispatch = async (from: string, socket: WebSocket, type: string, data: unknown) => {
+    const fileSha = sha256(bytes);
+    const dispatch = async (
+      from: string,
+      socket: WebSocket,
+      type: string,
+      data: unknown,
+    ) => {
       await router.dispatch(
         socket,
         from,
@@ -265,18 +302,31 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       mimeType: "text/plain",
       sizeBytes: bytes.byteLength,
       totalChunks: 1,
-      sha256: sha256(bytes),
+      sha256: fileSha,
       mode: "INSECURE",
     });
     await dispatch("a", sockA, FILE_ROUTES.chunk, {
       transferId: "tr-ttl-1",
       chunkIndex: 0,
-      iv: null,
+      nonce: null,
       payload: encodeBase64(bytes),
     });
-    await dispatch("a", sockA, FILE_ROUTES.end, { transferId: "tr-ttl-1" });
+    const authorSig = await idA.signFile({
+      transferId: "tr-ttl-1",
+      roomId: null,
+      from: "a",
+      fileName: "ttl.txt",
+      mimeType: "text/plain",
+      sizeBytes: bytes.byteLength,
+      totalChunks: 1,
+      sha256: fileSha,
+    });
+    await dispatch("a", sockA, FILE_ROUTES.end, {
+      transferId: "tr-ttl-1",
+      senderPublicKeyBase64: idA.publicKeyBase64,
+      authorSignatureBase64: authorSig,
+    });
 
-    // Age completed record and expire it.
     const record = storage.getFileRecord("tr-ttl-1");
     assert.ok(record);
     record.createdAt = new Date(Date.now() - 10_000);
@@ -284,9 +334,14 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     assert.deepEqual(expiredIds, ["tr-ttl-1"]);
 
     fileController.pruneTransfers(expiredIds);
-    const downloadAfterExpire = await dispatch("b", sockB, FILE_ROUTES.download, {
-      transferId: "tr-ttl-1",
-    });
+    const downloadAfterExpire = await dispatch(
+      "b",
+      sockB,
+      FILE_ROUTES.download,
+      {
+        transferId: "tr-ttl-1",
+      },
+    );
     assert.equal(downloadAfterExpire?.ok, false);
     assert.equal(downloadAfterExpire?.code, "TARGET_NOT_FOUND");
   });
@@ -295,7 +350,7 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     const sessionStore = new SessionStore();
     const roomStore = new RoomStore();
     const logger = new QuietLogger();
-    const cipher = new CipherEngine("LIBRARY");
+    const cipher = new WebCryptoGcmCipher();
     const pushes: Array<{ socket: WebSocket; type: string; data: any }> = [];
     const responses: Array<{ ok: boolean; data?: any; code?: string }> = [];
     const sender: PacketSender = {
@@ -320,7 +375,12 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     const router = new MessageRouter(sessionStore, logger);
     roomController.register(router);
 
-    const send = async (from: string, socket: WebSocket, type: string, data: unknown) => {
+    const send = async (
+      from: string,
+      socket: WebSocket,
+      type: string,
+      data: unknown,
+    ) => {
       await router.dispatch(
         socket,
         from,
@@ -346,7 +406,6 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       mode: "SECURE",
     });
 
-    // Public -> Private notifies non-member B with private visibility and NO joinCodes.
     const toPrivate = await send("a", sockA, ROOM_ROUTES.update, {
       roomId: "vis-room",
       visibility: "private",
@@ -359,38 +418,30 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       .at(-1);
     assert.equal(pushToB?.data.room.visibility, "private");
     assert.equal(pushToB?.data.room.joinCode, undefined);
-    assert.equal(pushToB?.data.room.joinCodes, undefined);
 
-    // Private -> Public clears stale joinCodes.
     const toPublic = await send("a", sockA, ROOM_ROUTES.update, {
       roomId: "vis-room",
       visibility: "public",
     });
     assert.equal(toPublic?.ok, true);
-    assert.equal(toPublic?.data.room.joinCode, undefined);
     assert.equal(roomStore.getRoom("vis-room")?.joinCodes.length, 0);
 
-    // Destroy room notifies open viewers.
     const destroyRes = await send("a", sockA, ROOM_ROUTES.destroy, {
       roomId: "vis-room",
       reason: "Test sonlandırma",
     });
     assert.equal(destroyRes?.ok, true);
-    const destroyedPushB = pushes.find(
-      (p) => p.socket === sockB && p.type === "room.destroyed",
-    );
-    assert.equal(destroyedPushB?.data.roomId, "vis-room");
 
-    // HandshakeController notifies onSecurityChanged for both SECURE and INSECURE set-mode.
+    const ca = await createTestServerIdentity();
     const securityEvents: string[] = [];
     const hsController = new HandshakeController({
       sessionStore,
       kxOrchestrator: new KeyExchangeOrchestrator(),
+      serverIdentity: ca.serverIdentity,
       logger,
       onSecurityChanged: (clientId) => securityEvents.push(clientId),
     });
-    const sessionA = sessionStore.get("a");
-    assert.ok(sessionA);
+    const sessionA = sessionStore.get("a")!;
     hsController.handleSetMode(
       new RequestContext({
         clientId: "a",

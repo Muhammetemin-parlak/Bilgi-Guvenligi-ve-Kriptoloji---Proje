@@ -1,15 +1,28 @@
-import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import type { WebSocket } from "ws";
-import { deriveAesKey, KeyExchangeOrchestrator } from "@kripto/crypto";
-import { PROTOCOL_VERSION } from "@kripto/protocol";
+import { describe, it } from "node:test";
+import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import {
+  buildCertificateSigningBytes,
+  buildHandshakeTranscriptBytes,
+  PROTOCOL_VERSION,
+} from "@kripto/protocol";
 import type { KeyExchangeMethod } from "@kripto/protocol";
-import { HANDSHAKE_ROUTES, HandshakeController } from "../controllers/handshake-controller.ts";
+import type { WebSocket } from "ws";
+import {
+  HANDSHAKE_ROUTES,
+  HandshakeController,
+} from "../controllers/handshake-controller.ts";
+import { verifyP256Signature } from "../core/ecdsa.ts";
 import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketError, PacketSender } from "../transport/packet-sender.ts";
 import { RequestContext } from "../transport/request-context.ts";
+import {
+  createTestServerIdentity,
+  deriveTestSessionKey,
+  makeHandshakeNonce,
+} from "./test-helpers.ts";
 
 interface RecordedResponse {
   re: string;
@@ -22,13 +35,12 @@ const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const fromB64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
 
-// Test çıktısı gürültülü olmasın diye sessiz logger.
 class QuietLogger extends ServerLogger {
   override logHandshake(): void {}
   override logError(): void {}
 }
 
-function setup() {
+async function setup() {
   const responses: RecordedResponse[] = [];
   const sender: PacketSender = {
     sendRes(_socket, re, ok, data, error) {
@@ -40,9 +52,11 @@ function setup() {
   const sessionStore = new SessionStore();
   const session = sessionStore.upsert("client-1", "Ali", socket);
   const orchestrator = new KeyExchangeOrchestrator();
+  const ca = await createTestServerIdentity();
   const controller = new HandshakeController({
     sessionStore,
     kxOrchestrator: orchestrator,
+    serverIdentity: ca.serverIdentity,
     logger: new QuietLogger(),
   });
 
@@ -57,55 +71,130 @@ function setup() {
     });
   const last = () => responses[responses.length - 1] as RecordedResponse;
 
-  return { responses, last, sender, socket, sessionStore, session, orchestrator, controller, newCtx };
+  return {
+    responses,
+    last,
+    sender,
+    socket,
+    sessionStore,
+    session,
+    orchestrator,
+    ca,
+    controller,
+    newCtx,
+  };
 }
 
 const EXPECTED_PACKET_BYTES: Record<KeyExchangeMethod, number> = {
-  "ECDH": 65 + 65,
+  ECDH: 65 + 65,
   "DH-2048": 256 + 256,
   "RSA-2048": 294 + 256,
   "KYBER-768": 1184 + 1088,
 };
 
-const METHODS: KeyExchangeMethod[] = ["RSA-2048", "DH-2048", "ECDH", "KYBER-768"];
+const METHODS: KeyExchangeMethod[] = [
+  "RSA-2048",
+  "DH-2048",
+  "ECDH",
+  "KYBER-768",
+];
 
-/** İstemci tarafını simüle eder; sunucuyla aynı AES anahtarını bulup bulmadığını döndürür. */
-async function runClientHandshake(env: ReturnType<typeof setup>, method: KeyExchangeMethod) {
+async function runClientHandshake(
+  env: Awaited<ReturnType<typeof setup>>,
+  method: KeyExchangeMethod,
+) {
   const clientSide = env.orchestrator.getStrategy(method);
   const twoRound = env.orchestrator.requiresServerKeyRound(method);
+  const clientNonce = makeHandshakeNonce();
 
   let begin;
+  let serverPublicKeyBase64: string;
+  let round1ServerNonce: string | undefined;
+
   if (twoRound) {
-    await env.controller.handleServerInit(env.newCtx(), { method: method as "RSA-2048" | "KYBER-768" });
+    await env.controller.handleServerInit(env.newCtx(), {
+      method: method as "RSA-2048" | "KYBER-768",
+      clientNonce,
+    });
     assert.equal(env.last().ok, true, "server-key yanıtı başarılı olmalı");
-    begin = await clientSide.clientBegin(fromB64(env.last().data.serverPublicKey));
+    serverPublicKeyBase64 = env.last().data.serverPublicKey;
+    round1ServerNonce = env.last().data.serverNonce;
+    assert.equal(fromB64(round1ServerNonce as string).byteLength, 32);
+    assert.deepEqual(env.last().data.serverCert, env.ca.serverIdentity.cert);
+    begin = await clientSide.clientBegin(fromB64(serverPublicKeyBase64));
   } else {
     begin = await clientSide.clientBegin(null);
+    serverPublicKeyBase64 = "";
   }
 
+  const clientPayloadBase64 = b64(begin.clientPayload);
   await env.controller.handleKeyExchange(env.newCtx(), {
     method,
-    clientPayload: b64(begin.clientPayload),
+    clientPayload: clientPayloadBase64,
+    clientNonce,
   });
   const response = env.last();
 
-  let clientSecret: Uint8Array | undefined;
+  let clientKey: Uint8Array | undefined;
   if (response.ok) {
     const serverPayload = response.data.serverPayload;
-    clientSecret = await clientSide.clientFinish(
+    const serverNonce = response.data.serverNonce as string;
+    assert.equal(fromB64(serverNonce).byteLength, 32);
+    if (twoRound) {
+      assert.equal(serverNonce, round1ServerNonce);
+    } else {
+      serverPublicKeyBase64 = serverPayload;
+    }
+
+    // Verify serverCert against pinned Root CA
+    const { signatureBase64, ...certBody } = response.data.serverCert;
+    assert.equal(
+      await verifyP256Signature(
+        env.ca.rootCaPublicKeyBase64,
+        signatureBase64,
+        buildCertificateSigningBytes(certBody),
+      ),
+      true,
+    );
+
+    // Verify transcript signature against serverCert public key
+    const transcriptBytes = buildHandshakeTranscriptBytes({
+      method,
+      clientId: "client-1",
+      clientNonce,
+      serverNonce,
+      serverPublicKeyBase64,
+      clientPayloadBase64,
+      serverCertSignatureBase64: signatureBase64,
+    });
+    assert.equal(
+      await verifyP256Signature(
+        response.data.serverCert.publicKeyBase64,
+        response.data.transcriptSignature,
+        transcriptBytes,
+      ),
+      true,
+    );
+
+    const clientSecret = await clientSide.clientFinish(
       begin.state,
-      serverPayload === null ? null : fromB64(serverPayload)
+      serverPayload === null ? null : fromB64(serverPayload),
+    );
+    clientKey = await deriveTestSessionKey(
+      clientSecret,
+      "client-1",
+      method,
+      clientNonce,
+      serverNonce,
     );
   }
-  const clientKey =
-    clientSecret === undefined ? undefined : await deriveAesKey(clientSecret, "client-1", method);
-  return { response, clientKey, begin };
+  return { response, clientKey, begin, clientNonce };
 }
 
-describe("HandshakeController — end-to-end handshake with four methods", () => {
+describe("HandshakeController — signed end-to-end handshake with four methods", () => {
   for (const method of METHODS) {
-    it(`${method}: server and client derive the same AES key and the session becomes SECURE`, async () => {
-      const env = setup();
+    it(`${method}: derives identical nonce-bound HKDF AES-128-GCM key and verifies cert + transcript signature`, async () => {
+      const env = await setup();
       const { response, clientKey } = await runClientHandshake(env, method);
 
       assert.equal(response.ok, true);
@@ -115,7 +204,6 @@ describe("HandshakeController — end-to-end handshake with four methods", () =>
       assert.equal(typeof response.data.exchangeMs, "number");
       assert.ok(response.data.exchangeMs >= 0);
 
-      // RSA/Kyber: serverPayload null; ECDH/DH: Base64 sunucu açık değeri
       const twoRound = env.orchestrator.requiresServerKeyRound(method);
       assert.equal(response.data.serverPayload === null, twoRound);
 
@@ -123,98 +211,164 @@ describe("HandshakeController — end-to-end handshake with four methods", () =>
       assert.equal(env.session.kxMethod, method);
       assert.equal(env.session.isReady(), true);
       assert.equal(env.session.aesKey?.length, 16);
-      assert.equal(toHex(env.session.aesKey as Uint8Array), toHex(clientKey as Uint8Array));
+      assert.equal(env.session.sendSeq, 0);
+      assert.equal(env.session.recvSeq, 0);
+      assert.equal(
+        toHex(env.session.aesKey as Uint8Array),
+        toHex(clientKey as Uint8Array),
+      );
       assert.equal(env.session.pendingKxState, null);
     });
   }
 });
 
-describe("HandshakeController — error cases", () => {
-  it("RSA: returns HANDSHAKE_REQUIRED and does not establish a key when the server-key step is skipped", async () => {
-    const env = setup();
+describe("HandshakeController — error cases & rekey seq reset", () => {
+  it("RSA: returns HANDSHAKE_REQUIRED when server-key step is skipped", async () => {
+    const env = await setup();
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "RSA-2048",
       clientPayload: b64(new Uint8Array(256)),
+      clientNonce: makeHandshakeNonce(),
     });
     assert.equal(env.last().ok, false);
     assert.equal(env.last().error?.code, "HANDSHAKE_REQUIRED");
     assert.equal(env.session.aesKey, null);
   });
 
-  it("returns HANDSHAKE_REQUIRED when the server-key and complete methods differ", async () => {
-    const env = setup();
-    await env.controller.handleServerInit(env.newCtx(), { method: "KYBER-768" });
+  it("returns HANDSHAKE_REQUIRED when server-key and complete methods differ", async () => {
+    const env = await setup();
+    const clientNonce = makeHandshakeNonce();
+    await env.controller.handleServerInit(env.newCtx(), {
+      method: "KYBER-768",
+      clientNonce,
+    });
     assert.equal(env.last().ok, true);
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "RSA-2048",
       clientPayload: b64(new Uint8Array(256)),
+      clientNonce,
     });
     assert.equal(env.last().error?.code, "HANDSHAKE_REQUIRED");
     assert.equal(env.session.aesKey, null);
   });
 
+  it("rejects mismatched clientNonce between round 1 and round 2 with INVALID_PAYLOAD", async () => {
+    const env = await setup();
+    await env.controller.handleServerInit(env.newCtx(), {
+      method: "KYBER-768",
+      clientNonce: makeHandshakeNonce(),
+    });
+    assert.equal(env.last().ok, true);
+    const clientSide = env.orchestrator.getStrategy("KYBER-768");
+    const begin = await clientSide.clientBegin(
+      fromB64(env.last().data.serverPublicKey),
+    );
+    await env.controller.handleKeyExchange(env.newCtx(), {
+      method: "KYBER-768",
+      clientPayload: b64(begin.clientPayload),
+      clientNonce: makeHandshakeNonce(),
+    });
+    assert.equal(env.last().ok, false);
+    assert.equal(env.last().error?.code, "INVALID_PAYLOAD");
+    assert.equal(env.session.aesKey, null);
+    assert.equal(env.session.pendingKxState, null);
+  });
+
   it("rejects invalid Base64 with INVALID_PAYLOAD", async () => {
-    const env = setup();
+    const env = await setup();
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "ECDH",
       clientPayload: "bu base64 degil!!",
+      clientNonce: makeHandshakeNonce(),
     });
     assert.equal(env.last().error?.code, "INVALID_PAYLOAD");
     assert.equal(env.session.aesKey, null);
   });
 
   it("ECDH: rejects points not on the curve with INVALID_PAYLOAD", async () => {
-    const env = setup();
+    const env = await setup();
     const offCurve = new Uint8Array(65);
     offCurve[0] = 0x04;
     offCurve[64] = 1;
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "ECDH",
       clientPayload: b64(offCurve),
+      clientNonce: makeHandshakeNonce(),
     });
     assert.equal(env.last().ok, false);
     assert.equal(env.last().error?.code, "INVALID_PAYLOAD");
     assert.equal(env.session.aesKey, null);
   });
 
-  it("Kyber: a corrupted ciphertext does not throw but produces mismatched keys (implicit rejection)", async () => {
-    const env = setup();
-    await env.controller.handleServerInit(env.newCtx(), { method: "KYBER-768" });
+  it("Kyber: corrupted ciphertext produces mismatched keys (implicit rejection)", async () => {
+    const env = await setup();
+    const clientNonce = makeHandshakeNonce();
+    await env.controller.handleServerInit(env.newCtx(), {
+      method: "KYBER-768",
+      clientNonce,
+    });
+    const serverNonce = env.last().data.serverNonce as string;
     const clientSide = env.orchestrator.getStrategy("KYBER-768");
-    const begin = await clientSide.clientBegin(fromB64(env.last().data.serverPublicKey));
+    const begin = await clientSide.clientBegin(
+      fromB64(env.last().data.serverPublicKey),
+    );
 
     const tampered = new Uint8Array(begin.clientPayload);
     tampered[100] ^= 0xff;
     await env.controller.handleKeyExchange(env.newCtx(), {
       method: "KYBER-768",
       clientPayload: b64(tampered),
+      clientNonce,
     });
     assert.equal(env.last().ok, true);
 
-    const clientKey = await deriveAesKey(
+    const clientKey = await deriveTestSessionKey(
       await clientSide.clientFinish(begin.state, null),
       "client-1",
-      "KYBER-768"
+      "KYBER-768",
+      clientNonce,
+      serverNonce,
     );
     assert.notEqual(toHex(env.session.aesKey as Uint8Array), toHex(clientKey));
   });
 
-  it("replacing a key exchange removes the old key and activates the new one", async () => {
-    const env = setup();
+  it("rekeying zeroes the old key, installs the new key, and resets sendSeq/recvSeq to 0", async () => {
+    const env = await setup();
     await runClientHandshake(env, "ECDH");
     const firstKey = env.session.aesKey as Uint8Array;
     const firstKeyHex = toHex(firstKey);
+    env.session.sendSeq = 7;
+    env.session.recvSeq = 5;
 
     const second = await runClientHandshake(env, "ECDH");
-    assert.equal(toHex(env.session.aesKey as Uint8Array), toHex(second.clientKey as Uint8Array));
+    assert.equal(
+      toHex(env.session.aesKey as Uint8Array),
+      toHex(second.clientKey as Uint8Array),
+    );
     assert.notEqual(toHex(env.session.aesKey as Uint8Array), firstKeyHex);
-    assert.equal(firstKey.every((byte) => byte === 0), true, "eski anahtar sıfırlanmalı");
+    assert.equal(firstKey.every((byte) => byte === 0), true);
+    assert.equal(env.session.sendSeq, 0);
+    assert.equal(env.session.recvSeq, 0);
   });
 });
 
-describe("HandshakeController — mode selection", () => {
-  it("a SECURE session is not ready until a key is established, while an INSECURE session is ready", () => {
-    const env = setup();
+describe("HandshakeController — mode selection & router integration", () => {
+  function makeReq(id: string, type: string, data: unknown): Buffer {
+    return Buffer.from(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: "req",
+        id,
+        type,
+        ts: Date.now(),
+        data,
+      }),
+      "utf8",
+    );
+  }
+
+  it("a SECURE session is not ready until a key is established, while an INSECURE session is ready", async () => {
+    const env = await setup();
     env.controller.handleSetMode(env.newCtx(), { mode: "SECURE" });
     assert.equal(env.last().ok, true);
     assert.equal(env.session.mode, "SECURE");
@@ -224,38 +378,44 @@ describe("HandshakeController — mode selection", () => {
     assert.equal(env.session.mode, "INSECURE");
     assert.equal(env.session.isReady(), true);
   });
-});
 
-describe("HandshakeController — router integration", () => {
-  function makeReq(id: string, type: string, data: unknown): Buffer {
-    return Buffer.from(
-      JSON.stringify({ v: PROTOCOL_VERSION, kind: "req", id, type, ts: Date.now(), data }),
-      "utf8"
-    );
-  }
-
-  it("register() binds all three routes and runs the schema/controller chain", async () => {
-    const env = setup();
+  it("register() enforces clientNonce schema validation and completes handshake", async () => {
+    const env = await setup();
     const router = new MessageRouter(env.sessionStore, new QuietLogger());
     env.controller.register(router);
 
-    // server-key: geçerli
+    // Missing clientNonce must be rejected by schema
     await router.dispatch(
       env.socket,
       "client-1",
-      makeReq("a1", HANDSHAKE_ROUTES.serverKey, { method: "KYBER-768" }),
-      env.sender
+      makeReq("a0", HANDSHAKE_ROUTES.serverKey, { method: "KYBER-768" }),
+      env.sender,
+    );
+    assert.equal(env.last().error?.code, "INVALID_PAYLOAD");
+
+    // Valid server-key
+    await router.dispatch(
+      env.socket,
+      "client-1",
+      makeReq("a1", HANDSHAKE_ROUTES.serverKey, {
+        method: "KYBER-768",
+        clientNonce: makeHandshakeNonce(),
+      }),
+      env.sender,
     );
     assert.equal(env.last().re, "a1");
     assert.equal(env.last().ok, true);
     assert.equal(fromB64(env.last().data.serverPublicKey).length, 1184);
 
-    // server-key: ECDH'nin sunucu anahtarı turu yok -> şema reddeder
+    // ECDH does not have a server-key round
     await router.dispatch(
       env.socket,
       "client-1",
-      makeReq("a2", HANDSHAKE_ROUTES.serverKey, { method: "ECDH" }),
-      env.sender
+      makeReq("a2", HANDSHAKE_ROUTES.serverKey, {
+        method: "ECDH",
+        clientNonce: makeHandshakeNonce(),
+      }),
+      env.sender,
     );
     assert.equal(env.last().error?.code, "INVALID_PAYLOAD");
 
@@ -264,12 +424,12 @@ describe("HandshakeController — router integration", () => {
       env.socket,
       "client-1",
       makeReq("a3", HANDSHAKE_ROUTES.setMode, { mode: "SECURE" }),
-      env.sender
+      env.sender,
     );
     assert.equal(env.last().ok, true);
     assert.equal(env.session.mode, "SECURE");
 
-    // complete: ECDH tek turda
+    // complete: ECDH in one round
     const begin = await env.orchestrator.getStrategy("ECDH").clientBegin(null);
     await router.dispatch(
       env.socket,
@@ -277,8 +437,9 @@ describe("HandshakeController — router integration", () => {
       makeReq("a4", HANDSHAKE_ROUTES.complete, {
         method: "ECDH",
         clientPayload: b64(begin.clientPayload),
+        clientNonce: makeHandshakeNonce(),
       }),
-      env.sender
+      env.sender,
     );
     assert.equal(env.last().ok, true);
     assert.equal(env.session.isReady(), true);

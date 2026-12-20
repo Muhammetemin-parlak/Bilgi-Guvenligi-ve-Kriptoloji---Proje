@@ -81,6 +81,7 @@ export class SessionStore {
       ...(s.avatarUrl ? { avatarUrl: s.avatarUrl } : {}),
       secure: s.mode === "SECURE" && s.isReady(),
       method: s.kxMethod,
+      ...(s.publicKeyBase64 ? { publicKeyBase64: s.publicKeyBase64 } : {}),
     }));
   }
 }

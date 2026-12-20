@@ -1,5 +1,5 @@
-import type { CipherEngine } from "@kripto/crypto";
 import {
+  buildMessageAad,
   chatHistoryPayloadSchema,
   roomBanPayloadSchema,
   roomCodeCreatePayloadSchema,
@@ -30,7 +30,9 @@ import type {
   SessionProfilePayload,
 } from "@kripto/protocol";
 import { encodeBase64 } from "../core/base64.ts";
+import { isValidP256PublicKeyBase64 } from "../core/ecdsa.ts";
 import { RelayError } from "../core/errors.ts";
+import type { AeadCipher } from "../core/gcm-cipher.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { SessionStore } from "../store/session-store.ts";
@@ -59,7 +61,7 @@ export interface RoomControllerDeps {
   roomStore: RoomStore;
   sessionStore: SessionStore;
   sender: PacketSender;
-  cipherEngine: CipherEngine;
+  cipherEngine: AeadCipher;
   onBroadcastClientList?: () => void;
 }
 
@@ -71,7 +73,7 @@ export class RoomController {
   private readonly roomStore: RoomStore;
   private readonly sessionStore: SessionStore;
   private readonly sender: PacketSender;
-  private readonly cipherEngine: CipherEngine;
+  private readonly cipherEngine: AeadCipher;
   private readonly onBroadcastClientList?: () => void;
 
   constructor(deps: RoomControllerDeps) {
@@ -124,7 +126,30 @@ export class RoomController {
     );
   }
 
-  public handleProfile(ctx: RequestContext, data: SessionProfilePayload): void {
+  public async handleProfile(
+    ctx: RequestContext,
+    data: SessionProfilePayload,
+  ): Promise<void> {
+    if (data.publicKeyBase64 !== undefined) {
+      const validPoint = await isValidP256PublicKeyBase64(data.publicKeyBase64);
+      if (!validPoint) {
+        throw new RelayError(
+          "INVALID_PAYLOAD",
+          "Geçersiz ECDSA P-256 açık anahtar (65 bayt sıkıştırılmamış Base64 bekleniyor).",
+        );
+      }
+      if (
+        ctx.session.publicKeyBase64 !== null &&
+        ctx.session.publicKeyBase64 !== data.publicKeyBase64
+      ) {
+        throw new RelayError(
+          "FORBIDDEN",
+          "Aynı oturum içinde cihaz açık anahtarı değiştirilemez.",
+        );
+      }
+      ctx.session.publicKeyBase64 = data.publicKeyBase64;
+    }
+
     if (data.displayName !== undefined) {
       const trimmed = data.displayName.trim();
       if (trimmed.length > 0) {
@@ -141,6 +166,9 @@ export class RoomController {
     ctx.replyOk({
       displayName: ctx.session.name,
       avatarUrl: ctx.session.avatarUrl,
+      ...(ctx.session.publicKeyBase64
+        ? { publicKeyBase64: ctx.session.publicKeyBase64 }
+        : {}),
     });
   }
 
@@ -306,60 +334,106 @@ export class RoomController {
     }
 
     const result = this.roomStore.getHistory(data.roomId, data);
-    const messages: ChatHistoryWireMessage[] = [];
+    const hasSecureMessages = result.messages.some((msg) => msg.mode === "SECURE");
 
-    for (const msg of result.messages) {
-      if (msg.mode === "SECURE") {
-        if (!ctx.session.hasValidKey() || ctx.session.aesKey === null) {
-          throw new RelayError(
-            "HANDSHAKE_REQUIRED",
-            "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
-          );
-        }
-        const iv = this.cipherEngine.generateIv();
-        const plainBytes = utf8Encoder.encode(msg.text);
-        let cipherBytes: Uint8Array;
-        try {
-          cipherBytes = await this.cipherEngine.encrypt(
-            plainBytes,
-            ctx.session.aesKey,
-            iv,
-          );
-        } finally {
-          plainBytes.fill(0);
-        }
-        messages.push({
-          id: msg.id,
-          roomId: msg.roomId,
-          from: msg.from,
-          fromName: msg.fromName,
-          mode: msg.mode,
-          ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
-          iv: encodeBase64(iv),
-          payload: encodeBase64(cipherBytes),
-          timestamp: msg.timestamp,
-          status: msg.status,
-        });
-      } else {
-        messages.push({
-          id: msg.id,
-          roomId: msg.roomId,
-          from: msg.from,
-          fromName: msg.fromName,
-          mode: msg.mode,
-          ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
-          iv: null,
-          payload: msg.text,
-          timestamp: msg.timestamp,
-          status: msg.status,
-        });
-      }
+    if (!hasSecureMessages) {
+      const messages: ChatHistoryWireMessage[] = result.messages.map((msg) => ({
+        id: msg.id,
+        roomId: msg.roomId,
+        from: msg.from,
+        fromName: msg.fromName,
+        mode: msg.mode,
+        ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+        nonce: null,
+        seq: null,
+        payload: msg.text,
+        timestamp: msg.timestamp,
+        status: msg.status,
+      }));
+      ctx.replyOk({
+        messages,
+        hasMore: result.hasMore,
+        transfers: result.transfers,
+      });
+      return;
     }
 
-    ctx.replyOk({
-      messages,
-      hasMore: result.hasMore,
-      transfers: result.transfers,
+    if (!ctx.session.hasValidKey() || ctx.session.aesKey === null) {
+      throw new RelayError(
+        "HANDSHAKE_REQUIRED",
+        "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
+      );
+    }
+
+    const sessionKey = ctx.session.aesKey;
+    await ctx.session.enqueueSend(async () => {
+      if (ctx.session.aesKey !== sessionKey) {
+        throw new RelayError(
+          "HANDSHAKE_REQUIRED",
+          "Geçmiş şifrelenirken oturum anahtarı değişti.",
+        );
+      }
+
+      const messages: ChatHistoryWireMessage[] = [];
+      for (const msg of result.messages) {
+        if (msg.mode === "SECURE") {
+          const outSeq = ctx.session.sendSeq;
+          const nonceBytes = this.cipherEngine.generateNonce();
+          const aad = buildMessageAad({
+            messageId: msg.id,
+            roomId: msg.roomId,
+            from: msg.from,
+            mode: "SECURE",
+            seq: outSeq,
+          });
+          const plainBytes = utf8Encoder.encode(msg.text);
+          let cipherBytes: Uint8Array;
+          try {
+            cipherBytes = await this.cipherEngine.encrypt(
+              plainBytes,
+              sessionKey,
+              nonceBytes,
+              aad,
+            );
+          } finally {
+            plainBytes.fill(0);
+          }
+          ctx.session.sendSeq = outSeq + 1;
+          messages.push({
+            id: msg.id,
+            roomId: msg.roomId,
+            from: msg.from,
+            fromName: msg.fromName,
+            mode: msg.mode,
+            ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+            nonce: encodeBase64(nonceBytes),
+            seq: outSeq,
+            payload: encodeBase64(cipherBytes),
+            timestamp: msg.timestamp,
+            status: msg.status,
+          });
+        } else {
+          messages.push({
+            id: msg.id,
+            roomId: msg.roomId,
+            from: msg.from,
+            fromName: msg.fromName,
+            mode: msg.mode,
+            ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+            nonce: null,
+            seq: null,
+            payload: msg.text,
+            timestamp: msg.timestamp,
+            status: msg.status,
+          });
+        }
+      }
+
+      ctx.replyOk({
+        messages,
+        hasMore: result.hasMore,
+        transfers: result.transfers,
+      });
     });
   }
 

@@ -40,7 +40,8 @@ export class MessageController {
       to: data.to,
       mode: data.mode,
       aesEngine: data.aesEngine,
-      iv: data.iv,
+      nonce: data.nonce,
+      seq: data.seq,
       payload: data.payload,
     });
     ctx.replyOk({ messageId: data.messageId, deliveredTo });

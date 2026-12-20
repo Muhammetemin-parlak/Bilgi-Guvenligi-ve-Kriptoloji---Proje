@@ -1,5 +1,11 @@
+import {
+  AES_KEY_LENGTH_BYTES,
+  deriveHkdfBytes,
+  randomBytes,
+} from "@kripto/crypto";
 import type { KeyExchangeOrchestrator } from "@kripto/crypto";
 import {
+  buildHkdfInfo,
   handshakeCompletePayloadSchema,
   handshakeServerKeyPayloadSchema,
   setModeSchema,
@@ -10,6 +16,8 @@ import type {
   SetModePayload,
 } from "@kripto/protocol";
 import { decodeBase64, encodeBase64 } from "../core/base64.ts";
+import { concatBytes } from "../core/ecdsa.ts";
+import type { ServerIdentity } from "../core/server-identity.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { PendingKxState } from "../store/session.ts";
@@ -22,27 +30,36 @@ export const HANDSHAKE_ROUTES = {
   complete: "handshake.complete",
 } as const;
 
+export const HANDSHAKE_NONCE_BYTES = 32;
+
 export interface HandshakeControllerDeps {
   sessionStore: SessionStore;
   kxOrchestrator: KeyExchangeOrchestrator;
+  serverIdentity: ServerIdentity;
   logger: ServerLogger;
   onSecurityChanged?: (clientId: string) => void;
 }
 
 /**
- * Key-exchange handshake controller:
+ * Signed key-exchange handshake controller:
  * - RSA-2048 & KYBER-768 (2 rounds): `handshake.server-key` -> `handshake.complete`
  * - ECDH & DH-2048 (1 round): `handshake.complete`
+ *
+ * Returns the server's pinned-CA certificate, a fresh 32-byte serverNonce, and an
+ * ECDSA P-256 signature over the canonical handshake transcript. Derives the 16-byte
+ * AES-128-GCM key with HKDF-SHA256 using `salt = clientNonce || serverNonce` (64 bytes).
  */
 export class HandshakeController {
   private readonly sessionStore: SessionStore;
   private readonly kxOrchestrator: KeyExchangeOrchestrator;
+  private readonly serverIdentity: ServerIdentity;
   private readonly logger: ServerLogger;
   private readonly onSecurityChanged?: (clientId: string) => void;
 
   constructor(deps: HandshakeControllerDeps) {
     this.sessionStore = deps.sessionStore;
     this.kxOrchestrator = deps.kxOrchestrator;
+    this.serverIdentity = deps.serverIdentity;
     this.logger = deps.logger;
     this.onSecurityChanged = deps.onSecurityChanged;
   }
@@ -64,7 +81,7 @@ export class HandshakeController {
   }
 
   /**
-   * Selects session security mode and clears any prior session key.
+   * Selects session security mode and clears any prior session key and seq counters.
    * Notifies listeners on both INSECURE and SECURE resets so peers observe updated readiness.
    */
   public handleSetMode(ctx: RequestContext, data: SetModePayload): void {
@@ -73,7 +90,7 @@ export class HandshakeController {
     ctx.replyOk({ mode: data.mode });
   }
 
-  /** Round 1 (RSA-2048 / KYBER-768): generates and returns the server's ephemeral public key. */
+  /** Round 1 (RSA-2048 / KYBER-768): returns ephemeral server key, fresh 32-byte serverNonce, and serverCert. */
   public async handleServerInit(
     ctx: RequestContext,
     data: HandshakeServerKeyPayload,
@@ -87,31 +104,66 @@ export class HandshakeController {
       return;
     }
 
+    const clientNonceBytes = decodeBase64(data.clientNonce);
+    if (
+      clientNonceBytes === null ||
+      clientNonceBytes.byteLength !== HANDSHAKE_NONCE_BYTES
+    ) {
+      ctx.replyError(
+        "INVALID_PAYLOAD",
+        "clientNonce 32 baytlık geçerli Base64 olmalıdır.",
+      );
+      return;
+    }
+
     const started = performance.now();
     const init = await this.kxOrchestrator.initServer(method);
     const keyGenMs = performance.now() - started;
+
+    const serverPublicKeyBase64 = encodeBase64(init.serverPublicKey);
+    const serverNonce = encodeBase64(randomBytes(HANDSHAKE_NONCE_BYTES));
 
     const pending: PendingKxState = {
       method,
       state: init.state,
       keyGenMs,
       serverPublicKeyBytes: init.serverPublicKey.length,
+      serverPublicKeyBase64,
+      clientNonce: data.clientNonce,
+      serverNonce,
     };
     ctx.session.pendingKxState = pending;
 
     ctx.replyOk({
       method,
-      serverPublicKey: encodeBase64(init.serverPublicKey),
+      serverPublicKey: serverPublicKeyBase64,
       keyGenMs,
+      serverNonce,
+      serverCert: this.serverIdentity.cert,
     });
   }
 
-  /** Final round (all 4 methods): derives the 16-byte AES-128 key and installs it on the session. */
+  /**
+   * Final round (all 4 methods): verifies nonce consistency, derives the 16-byte AES-128-GCM key
+   * with 64-byte nonce-salt HKDF-SHA256, signs the canonical transcript, and resets seq counters.
+   */
   public async handleKeyExchange(
     ctx: RequestContext,
     data: HandshakeCompletePayload,
   ): Promise<void> {
     const method = data.method;
+
+    const clientNonceBytes = decodeBase64(data.clientNonce);
+    if (
+      clientNonceBytes === null ||
+      clientNonceBytes.byteLength !== HANDSHAKE_NONCE_BYTES
+    ) {
+      ctx.replyError(
+        "INVALID_PAYLOAD",
+        "clientNonce 32 baytlık geçerli Base64 olmalıdır.",
+      );
+      return;
+    }
 
     const clientPayload = decodeBase64(data.clientPayload);
     if (clientPayload === null) {
@@ -126,6 +178,8 @@ export class HandshakeController {
     let keyGenMs: number;
     let serverPayload: Uint8Array | null = null;
     let serverPublicKeyBytes: number;
+    let serverPublicKeyBase64: string;
+    let serverNonce: string;
 
     try {
       if (this.kxOrchestrator.requiresServerKeyRound(method)) {
@@ -137,9 +191,19 @@ export class HandshakeController {
           );
           return;
         }
+        if (pending.clientNonce !== data.clientNonce) {
+          ctx.session.pendingKxState = null;
+          ctx.replyError(
+            "INVALID_PAYLOAD",
+            "handshake.complete clientNonce değeri ilk tur ile eşleşmiyor.",
+          );
+          return;
+        }
         state = pending.state;
         keyGenMs = pending.keyGenMs;
         serverPublicKeyBytes = pending.serverPublicKeyBytes;
+        serverPublicKeyBase64 = pending.serverPublicKeyBase64;
+        serverNonce = pending.serverNonce;
       } else {
         const started = performance.now();
         const init = await this.kxOrchestrator.initServer(method);
@@ -147,6 +211,16 @@ export class HandshakeController {
         state = init.state;
         serverPayload = init.serverPublicKey;
         serverPublicKeyBytes = init.serverPublicKey.length;
+        serverPublicKeyBase64 = encodeBase64(init.serverPublicKey);
+        serverNonce = encodeBase64(randomBytes(HANDSHAKE_NONCE_BYTES));
+      }
+
+      const serverNonceBytes = decodeBase64(serverNonce);
+      if (
+        serverNonceBytes === null ||
+        serverNonceBytes.byteLength !== HANDSHAKE_NONCE_BYTES
+      ) {
+        throw new Error("Sunucu nonce üretimi geçersiz.");
       }
 
       const started = performance.now();
@@ -155,18 +229,32 @@ export class HandshakeController {
         clientPayload,
         state,
       );
+      const salt = concatBytes(clientNonceBytes, serverNonceBytes);
+      const info = buildHkdfInfo(method, ctx.clientId);
       let aesKey: Uint8Array;
       try {
-        aesKey = await this.kxOrchestrator.deriveAesKey(
+        aesKey = await deriveHkdfBytes(
           rawSecret,
-          ctx.clientId,
-          method,
+          salt,
+          info,
+          AES_KEY_LENGTH_BYTES,
         );
       } finally {
         rawSecret.fill(0);
       }
+
+      const transcriptSignature = await this.serverIdentity.signTranscript({
+        method,
+        clientId: ctx.clientId,
+        clientNonce: data.clientNonce,
+        serverNonce,
+        serverPublicKeyBase64,
+        clientPayloadBase64: data.clientPayload,
+        serverCertSignatureBase64: this.serverIdentity.cert.signatureBase64,
+      });
       const exchangeMs = performance.now() - started;
 
+      // Installs the new AES-128-GCM key and resets sendSeq/recvSeq to 0.
       this.sessionStore.setSecurityContext(
         ctx.clientId,
         "SECURE",
@@ -191,6 +279,9 @@ export class HandshakeController {
         keyGenMs,
         exchangeMs,
         packetBytes,
+        serverNonce,
+        serverCert: this.serverIdentity.cert,
+        transcriptSignature,
       });
     } catch (error) {
       ctx.session.pendingKxState = null;
