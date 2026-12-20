@@ -40,6 +40,19 @@ const plain2 = await engine.decrypt(sealed, key, nonce, aad);         // hata: A
 mesajı düz metin içermez. Doğrulama: NIST/McGrew-Viega test case 1-4, Node'un AES-GCM'i ile çapraz kontrol,
 şifreli verinin ve etiketin **her bitinin** çevrilmesi.
 
+**Bilinen sınırlamalar (bilerek böyle):**
+
+- `MANUAL` motor **eğitim amaçlıdır**. S-box tablosu veriye bağlı dizinle okunduğu için önbellek zamanlaması
+  (cache-timing) saldırılarına karşı sabit zamanlı DEĞİLDİR; etiket karşılaştırması ve GHASH çarpımı sabit zamanlıdır.
+  Gerçek veri koruması için `LIBRARY` (donanım destekli) motor kullanılmalıdır. Hız farkı da bundan gelir:
+  1 MiB için MANUAL ~650 ms, LIBRARY ~1 ms (`reports/aes-benchmark-results.md`).
+- Aynı (anahtar, nonce) çiftinin tekrar kullanılmaması **çağıranın sorumluluğundadır**: motor nonce sayacı tutmaz.
+  Bu yüzden her şifrelemede `generateNonce()` çağrılır ve sunucu/istemci `seq` sayaçlarını AAD'ye bağlar.
+- Motor adı yalnızca `"MANUAL"` ya da `"LIBRARY"` olabilir; başka bir değer `RangeError` verir (sessizce
+  LIBRARY'ye düşmez).
+- ECDSA imzaları biçimsel olarak değiştirilebilir (`s` ile `n-s` ikisi de geçerlidir). Protokol imzanın kendisini
+  kimlik olarak kullanmaz, yalnızca imzalanan baytları doğrular; bu yüzden bu durum bir açık oluşturmaz.
+
 ## 2. Oturum anahtarı: nonce bağlı HKDF
 
 ```ts

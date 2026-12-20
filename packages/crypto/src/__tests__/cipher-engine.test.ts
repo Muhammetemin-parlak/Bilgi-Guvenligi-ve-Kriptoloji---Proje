@@ -70,6 +70,23 @@ describe("CipherEngine (AES-128-GCM)", () => {
 		assert.equal(toHex(await engine.decrypt(viaManual, KEY, nonce, AAD, "LIBRARY")), toHex(plain));
 	});
 
+	it("bilinmeyen motor adı sessizce LIBRARY'ye düşmez, her yerde RangeError verir", async () => {
+		// `undefined` bilerek yok: varsayılan parametre devreye girer ve geçerli bir motor kullanılır.
+		const bogus = ["manual", "library", "AUTO", "", null, 1] as unknown as AesEngineMode[];
+		const engine = new CipherEngine("MANUAL");
+		const nonce = engine.generateNonce();
+		const sealed = await engine.encrypt(new Uint8Array(4), KEY, nonce, AAD);
+
+		for (const mode of bogus) {
+			assert.throws(() => new CipherEngine(mode), RangeError);
+			assert.throws(() => engine.setMode(mode), RangeError);
+			await assert.rejects(() => engine.encrypt(new Uint8Array(4), KEY, nonce, AAD, mode), RangeError);
+			await assert.rejects(() => engine.decrypt(sealed, KEY, nonce, AAD, mode), RangeError);
+		}
+		// Başarısız setMode önceki modu bozmaz.
+		assert.equal(engine.getMode(), "MANUAL");
+	});
+
 	it("sha256 bilinen yanıtı verir (FIPS 180-4: 'abc')", async () => {
 		const digest = await new CipherEngine().sha256(new TextEncoder().encode("abc"));
 		assert.equal(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

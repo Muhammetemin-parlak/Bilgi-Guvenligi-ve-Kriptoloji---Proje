@@ -11,6 +11,17 @@ import { AES_GCM_NONCE_LENGTH_BYTES, AES_KEY_LENGTH_BYTES } from "../common/cons
 export type AesEngineMode = "MANUAL" | "LIBRARY";
 
 /**
+ * Çalışma zamanı denetimi: TypeScript tipi ağdan ya da kullanıcı girdisinden gelen bir değeri korumaz.
+ * Bilinmeyen bir ad (örn. "manual", "AUTO") sessizce LIBRARY'ye düşseydi, kullanıcı MANUAL seçtiğini sanıp
+ * hazır kütüphaneyle şifreleme yapabilirdi; bu yüzden fail-closed davranıp hata veriyoruz.
+ */
+function assertEngineMode(mode: unknown): asserts mode is AesEngineMode {
+	if (mode !== "MANUAL" && mode !== "LIBRARY") {
+		throw new RangeError(`Bilinmeyen AES motoru: ${String(mode)} (MANUAL ya da LIBRARY olmalı)`);
+	}
+}
+
+/**
  * Symmetric AES-128-GCM (AEAD) cipher engine offering two byte-identical backends:
  *  - MANUAL : dependency-free TypeScript AES-128-GCM (CTR + GHASH, aes-gcm.ts)
  *  - LIBRARY: portable WebCrypto (`crypto.subtle`) AES-GCM with a 128-bit tag
@@ -26,6 +37,7 @@ export class CipherEngine {
 	private mode: AesEngineMode;
 
 	constructor(mode: AesEngineMode = "MANUAL") {
+		assertEngineMode(mode);
 		this.mode = mode;
 	}
 
@@ -34,6 +46,7 @@ export class CipherEngine {
 	}
 
 	setMode(mode: AesEngineMode): void {
+		assertEngineMode(mode);
 		this.mode = mode;
 	}
 
@@ -54,6 +67,7 @@ export class CipherEngine {
 		aad: Uint8Array,
 		mode: AesEngineMode = this.mode,
 	): Promise<Uint8Array> {
+		assertEngineMode(mode);
 		assertByteLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
 		assertByteLength(nonce, AES_GCM_NONCE_LENGTH_BYTES, "GCM nonce'u");
 
@@ -71,6 +85,7 @@ export class CipherEngine {
 		aad: Uint8Array,
 		mode: AesEngineMode = this.mode,
 	): Promise<Uint8Array> {
+		assertEngineMode(mode);
 		if (mode === "MANUAL") {
 			return aesGcmDecrypt(sealed, key, nonce, aad);
 		}
