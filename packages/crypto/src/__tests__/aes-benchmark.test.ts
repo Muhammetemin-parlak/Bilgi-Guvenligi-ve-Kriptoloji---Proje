@@ -1,12 +1,24 @@
 import assert from "node:assert/strict";
+import { createCipheriv } from "node:crypto";
 import { describe, it } from "node:test";
 import { AES_BENCHMARK_MODES, benchmarkAes, compareOutputs, formatAesTable } from "../../scripts/aes-benchmark.ts";
 
-describe("AES benchmark", () => {
-	it("manual and WebCrypto AES produce identical output for the same input", async () => {
+describe("AES-GCM benchmark", () => {
+	it("manual and WebCrypto AES-GCM produce identical output (ciphertext + tag) for the same input", async () => {
 		const result = await compareOutputs("Merhaba Dunya");
 		assert.equal(result.identical, true);
-		assert.equal(result.manualHex, "0594329e575bd4e85eaf5d28de10767b"); // protokol Vektör 2
+
+		// Bağımsız referans: Node'un kendi AES-GCM'i aynı bayt dizisini üretmeli.
+		const cipher = createCipheriv(
+			"aes-128-gcm",
+			Buffer.from(result.keyHex, "hex"),
+			Buffer.from(result.nonceHex, "hex"),
+		);
+		cipher.setAAD(Buffer.from(result.aadUtf8));
+		const body = Buffer.concat([cipher.update(result.plaintextUtf8, "utf8"), cipher.final()]);
+		const expected = Buffer.concat([body, cipher.getAuthTag()]).toString("hex");
+		assert.equal(result.manualHex, expected);
+		assert.equal(result.manualHex.length, ("Merhaba Dunya".length + 16) * 2);
 	});
 
 	it("produces a row for each engine and size with positive durations", async () => {

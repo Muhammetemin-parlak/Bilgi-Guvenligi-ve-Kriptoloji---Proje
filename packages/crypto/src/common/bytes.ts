@@ -99,6 +99,22 @@ export function toBufferSource(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 	return new Uint8Array(bytes);
 }
 
+/**
+ * Sabit zamanlı bayt karşılaştırması: eşit uzunluktaki iki dizide ilk farkta ERKEN ÇIKMAZ.
+ * GCM etiketi gibi gizli değerlerin karşılaştırılmasında zamanlama saldırısını önler.
+ * Uzunluklar farklıysa false döner (uzunluk gizli değildir).
+ */
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) {
+		return false;
+	}
+	let diff = 0;
+	for (let i = 0; i < a.length; i += 1) {
+		diff |= (a[i] as number) ^ (b[i] as number);
+	}
+	return diff === 0;
+}
+
 /** Lowercase hex encoder (browser & Node compatible, zero Buffer dependency). */
 export function bytesToHex(bytes: Uint8Array): string {
 	let hex = "";

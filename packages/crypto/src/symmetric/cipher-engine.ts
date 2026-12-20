@@ -1,28 +1,43 @@
-import { AesDecryptError, aesCbcDecrypt, aesCbcEncrypt } from "./aes-cbc.ts";
-import { assertByteLength, randomBytes } from "../common/bytes.ts";
-import { AES_IV_LENGTH_BYTES, AES_KEY_LENGTH_BYTES } from "../common/constants.ts";
+import { aesGcmDecrypt, aesGcmEncrypt } from "./aes-gcm.ts";
 import {
-	webCryptoAesCbcDecrypt,
-	webCryptoAesCbcEncrypt,
+	webCryptoAesGcmDecrypt,
+	webCryptoAesGcmEncrypt,
 	webCryptoSha256,
 } from "./webcrypto-aes.ts";
+import { assertByteLength, randomBytes } from "../common/bytes.ts";
+import { AES_GCM_NONCE_LENGTH_BYTES, AES_KEY_LENGTH_BYTES } from "../common/constants.ts";
 
-/** Selectable AES-128-CBC engine modes shared across client and server. */
+/** Selectable AES-128-GCM engine modes shared across client and server. */
 export type AesEngineMode = "MANUAL" | "LIBRARY";
 
 /**
- * Symmetric AES-128-CBC cipher engine offering two byte-identical backends:
- *  - MANUAL : dependency-free TypeScript AES-128-CBC (aes-cbc.ts)
- *  - LIBRARY: portable WebCrypto (`crypto.subtle`) via async APIs
+ * Çalışma zamanı denetimi: TypeScript tipi ağdan ya da kullanıcı girdisinden gelen bir değeri korumaz.
+ * Bilinmeyen bir ad (örn. "manual", "AUTO") sessizce LIBRARY'ye düşseydi, kullanıcı MANUAL seçtiğini sanıp
+ * hazır kütüphaneyle şifreleme yapabilirdi; bu yüzden fail-closed davranıp hata veriyoruz.
+ */
+function assertEngineMode(mode: unknown): asserts mode is AesEngineMode {
+	if (mode !== "MANUAL" && mode !== "LIBRARY") {
+		throw new RangeError(`Bilinmeyen AES motoru: ${String(mode)} (MANUAL ya da LIBRARY olmalı)`);
+	}
+}
+
+/**
+ * Symmetric AES-128-GCM (AEAD) cipher engine offering two byte-identical backends:
+ *  - MANUAL : dependency-free TypeScript AES-128-GCM (CTR + GHASH, aes-gcm.ts)
+ *  - LIBRARY: portable WebCrypto (`crypto.subtle`) AES-GCM with a 128-bit tag
  *
- * All operations are asynchronous so the shared layer never depends on
- * Node.js-only synchronous crypto primitives and behaves identically in
- * browsers and Node.js.
+ * Both return `ciphertext || 16-byte tag` for the same key, nonce, AAD and plaintext.
+ * The AAD (additional authenticated data) is authenticated but not encrypted; it binds the
+ * visible envelope metadata (messageId, from, roomId, seq ...) to the ciphertext.
+ *
+ * All operations are asynchronous so the shared layer never depends on Node.js-only
+ * synchronous primitives and behaves identically in browsers and Node.js.
  */
 export class CipherEngine {
 	private mode: AesEngineMode;
 
 	constructor(mode: AesEngineMode = "MANUAL") {
+		assertEngineMode(mode);
 		this.mode = mode;
 	}
 
@@ -31,52 +46,50 @@ export class CipherEngine {
 	}
 
 	setMode(mode: AesEngineMode): void {
+		assertEngineMode(mode);
 		this.mode = mode;
 	}
 
-	/** Generates a fresh 16-byte cryptographically random IV. */
-	generateIv(): Uint8Array {
-		return randomBytes(AES_IV_LENGTH_BYTES);
+	/**
+	 * Generates a fresh 12-byte cryptographically random GCM nonce.
+	 * Must be called for EVERY encryption: reusing a (key, nonce) pair breaks GCM completely.
+	 * (Not to be confused with the 32-byte handshake nonces.)
+	 */
+	generateNonce(): Uint8Array {
+		return randomBytes(AES_GCM_NONCE_LENGTH_BYTES);
 	}
 
-	/** Browser- and Node-portable async AES-128-CBC encryption via WebCrypto or Manual AES. */
+	/** Encrypts and authenticates; returns `ciphertext || tag`. */
 	async encrypt(
 		plain: Uint8Array,
 		key: Uint8Array,
-		iv: Uint8Array,
+		nonce: Uint8Array,
+		aad: Uint8Array,
 		mode: AesEngineMode = this.mode,
 	): Promise<Uint8Array> {
+		assertEngineMode(mode);
 		assertByteLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
-		assertByteLength(iv, AES_IV_LENGTH_BYTES, "IV");
+		assertByteLength(nonce, AES_GCM_NONCE_LENGTH_BYTES, "GCM nonce'u");
 
 		if (mode === "MANUAL") {
-			return aesCbcEncrypt(plain, key, iv);
+			return aesGcmEncrypt(plain, key, nonce, aad);
 		}
-		return webCryptoAesCbcEncrypt(plain, key, iv);
+		return webCryptoAesGcmEncrypt(plain, key, nonce, aad);
 	}
 
-	/** Browser- and Node-portable async AES-128-CBC decryption; throws `AesDecryptError` on failure. */
+	/** Verifies the tag and decrypts; throws `AesDecryptError` (DECRYPT_FAILED) on any failure. */
 	async decrypt(
-		cipher: Uint8Array,
+		sealed: Uint8Array,
 		key: Uint8Array,
-		iv: Uint8Array,
+		nonce: Uint8Array,
+		aad: Uint8Array,
 		mode: AesEngineMode = this.mode,
 	): Promise<Uint8Array> {
-		if (key.length !== AES_KEY_LENGTH_BYTES) {
-			throw new AesDecryptError(
-				`AES-128 anahtarı tam ${AES_KEY_LENGTH_BYTES} bayt olmalı (gelen: ${key.length})`,
-			);
-		}
-		if (iv.length !== AES_IV_LENGTH_BYTES) {
-			throw new AesDecryptError(
-				`IV tam ${AES_IV_LENGTH_BYTES} bayt olmalı (gelen: ${iv.length})`,
-			);
-		}
-
+		assertEngineMode(mode);
 		if (mode === "MANUAL") {
-			return aesCbcDecrypt(cipher, key, iv);
+			return aesGcmDecrypt(sealed, key, nonce, aad);
 		}
-		return webCryptoAesCbcDecrypt(cipher, key, iv);
+		return webCryptoAesGcmDecrypt(sealed, key, nonce, aad);
 	}
 
 	/** Browser- and Node-portable async SHA-256 lowercase hex digest via WebCrypto. */

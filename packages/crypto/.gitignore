@@ -1,0 +1,3 @@
+# trust:generate betiğinin ürettiği GİZLİ geliştirme anahtarları (Root CA ve sunucu özel anahtarı).
+# Bu klasör ASLA commit edilmez ve ASLA paylaşılan bir kanala (sohbet, e-posta, issue) yapıştırılmaz.
+.local/

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deriveAesKey } from "../key-exchange/hkdf.ts";
+import { TEST_SALT, testHkdfInfo } from "./test-helpers.ts";
 import { KyberKeyExchange } from "../key-exchange/kyber.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -18,8 +19,8 @@ describe("Kyber / ML-KEM-768", () => {
 		assert.equal(serverSecret.length, 32);
 		assert.equal(toHex(serverSecret), toHex(clientSecret));
 
-		const serverKey = await deriveAesKey(serverSecret, "client-1", kx.method);
-		const clientKey = await deriveAesKey(clientSecret, "client-1", kx.method);
+		const serverKey = await deriveAesKey(serverSecret, TEST_SALT, testHkdfInfo(kx.method));
+		const clientKey = await deriveAesKey(clientSecret, TEST_SALT, testHkdfInfo(kx.method));
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
 
