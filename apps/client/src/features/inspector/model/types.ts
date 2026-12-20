@@ -11,13 +11,10 @@ export type StreamFilter = "all" | "secure" | "insecure" | "handshake";
 export type PacketKind = "handshake" | "message" | "transfer";
 export type PacketDirection = "outbound" | "inbound";
 
-export interface CbcBlockInfo {
-	index: number;
-	dataBytes: number;
-	paddingBytes: number;
-	paddingHexByte: string | null;
-	cipherHexPreview: string;
-	isExtraPaddingBlock: boolean;
+export interface GcmParts {
+	nonceBytes: number;
+	ciphertextBytes: number;
+	tagBytes: number;
 }
 
 export interface InspectorPacket {
@@ -35,17 +32,19 @@ export interface InspectorPacket {
 	aesEngine: AesEngine | null;
 	wireBytes: number;
 	plaintextBytes: number;
-	paddingBytes: number;
-	paddingHexByte: string | null;
 	ciphertextBytes: number;
-	ivHex: string | null;
-	ivBase64: string | null;
+	nonceHex: string | null;
+	nonceBase64: string | null;
+	seq: number | null;
+	tagHex: string | null;
+	tagBase64: string | null;
+	aadJson: string | null;
+	gcmParts: GcmParts | null;
 	ciphertextHex: string | null;
 	ciphertextBase64: string | null;
 	plaintextPreview: string;
 	wirePreview: string;
 	envelopeJson: string;
-	cbcBlocks: CbcBlockInfo[];
 	fileMeta?: {
 		fileName: string;
 		mimeType: string;
@@ -70,7 +69,9 @@ export interface TamperSimulationResult {
 	tamperedByteHex: string;
 	tamperedCiphertextHex: string;
 	tamperedCiphertextBase64: string;
-	affectedBlockIndex: number;
+	originalTagHex: string;
+	tamperedTagHex: string;
+	affectedPart: "tag" | "ciphertext";
 	errorCode: ErrorCode;
 	explanation: string;
 }

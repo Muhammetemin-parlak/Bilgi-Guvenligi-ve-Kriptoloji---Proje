@@ -1,4 +1,12 @@
-import { Download, Info, Radar, RotateCw, X } from "lucide-react";
+import {
+	Download,
+	Info,
+	Radar,
+	RotateCw,
+	ShieldAlert,
+	ShieldCheck,
+	X,
+} from "lucide-react";
 import { memo, useState } from "react";
 import { DetailsPopoverContent } from "@/components/DetailsPopoverContent";
 import { ErrorStatusTrigger } from "@/components/ErrorHoverCard";
@@ -10,9 +18,14 @@ import {
 	PopoverTrigger,
 	Progress,
 } from "@/components/ui";
+import { allowMissingFileSignature } from "@/lib/app-config";
 import { formatTransferSecurityMode } from "@/lib/crypto-labels";
 import { getFileIconVisual } from "@/lib/file-visuals";
-import { formatFileSize, formatTime } from "@/lib/formatters";
+import {
+	formatFileSize,
+	formatFingerprintGroups,
+	formatTime,
+} from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import type { FileTransferItem } from "@/types/domain";
 import {
@@ -53,8 +66,16 @@ export const FileTransferCard = memo(function FileTransferCard({
 	const isFailed = item.status === "failed";
 	const previewUrl = useTransferPreviewUrl(item.transferId);
 	const hasLocalBlob = useHasTransferBlob(item.transferId);
+	const authorVerification = item.authorVerification;
+	const authorBlocked =
+		!isOwn &&
+		(authorVerification === "invalid" ||
+			(authorVerification === "missing" && !allowMissingFileSignature()) ||
+			authorVerification === "pending");
 	const canDownload =
-		Boolean(onDownload) && (!isOwn || Boolean(canSaveLocal || hasLocalBlob));
+		Boolean(onDownload) &&
+		!authorBlocked &&
+		(!isOwn || Boolean(canSaveLocal || hasLocalBlob));
 
 	const modeLabel = isSecure ? "AES-128" : "Düz Metin";
 	const subtitle = embedded
@@ -295,6 +316,47 @@ export const FileTransferCard = memo(function FileTransferCard({
 					{subtitle}
 				</p>
 			)}
+
+			{authorVerification && !isTransferring ? (
+				<div className="mt-1">
+					{authorVerification === "verified" ? (
+						<p
+							className="inline-flex items-center gap-1 text-[12px] font-medium text-success"
+							title={item.senderFingerprintHex ?? undefined}
+						>
+							<ShieldCheck className="h-3.5 w-3.5" />
+							Yazar imzası doğrulandı
+							{item.senderFingerprintHex
+								? ` · ${formatFingerprintGroups(item.senderFingerprintHex.slice(0, 16))}`
+								: ""}
+						</p>
+					) : authorVerification === "invalid" ? (
+						<p className="inline-flex items-center gap-1 text-[12px] font-medium text-danger">
+							<ShieldAlert className="h-3.5 w-3.5" />
+							Yazar imzası geçersiz — indirme engellendi
+						</p>
+					) : authorVerification === "missing" ? (
+						<p
+							className={cn(
+								"inline-flex items-center gap-1 text-[12px] font-medium",
+								allowMissingFileSignature()
+									? "text-warning"
+									: "text-muted-foreground",
+							)}
+						>
+							<ShieldAlert className="h-3.5 w-3.5" />
+							Yazar imzası yok
+							{allowMissingFileSignature()
+								? " — indirme uyarıyla açık"
+								: " — indirme engellendi"}
+						</p>
+					) : (
+						<p className="text-[12px] text-muted-foreground">
+							Yazar imzası doğrulanıyor…
+						</p>
+					)}
+				</div>
+			) : null}
 		</TransferCardFrame>
 	);
 });

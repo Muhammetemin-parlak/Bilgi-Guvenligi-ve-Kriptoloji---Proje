@@ -7,44 +7,28 @@ import {
 	buildTransferPacket,
 	bytesToBase64,
 	bytesToHex,
-	computePkcs7Padding,
 	computeStreamStats,
 	filterPackets,
 	getWiresharkFilterFromWsUrl,
-	simulateCiphertextTamper,
+	simulateGcmTamper,
+	splitGcmPayload,
 } from "../features/inspector/model/packet-model.ts";
 import type { ChatMessage, FileTransferItem } from "../types/domain.ts";
 
 describe("inspector packet-model", () => {
-	it("computes PKCS#7 padding for 13-byte, 16-byte exact, and UTF-8 multibyte inputs", () => {
-		// Vector 2: 13 bytes -> 3 bytes pad (0x03) -> 16 bytes -> 1 block
-		const pad13 = computePkcs7Padding(13);
-		assert.deepEqual(pad13, {
-			paddingBytes: 3,
-			paddingHexByte: "0x03",
-			ciphertextBytes: 16,
-			blockCount: 1,
-		});
-
-		// Vector 3: 16 bytes exact -> full 16-byte extra block (0x10) -> 32 bytes -> 2 blocks
-		const pad16 = computePkcs7Padding(16);
-		assert.deepEqual(pad16, {
-			paddingBytes: 16,
-			paddingHexByte: "0x10",
-			ciphertextBytes: 32,
-			blockCount: 2,
-		});
-
-		// Turkish UTF-8 multibyte text ("Şifre" = 6 bytes in UTF-8)
-		const utf8Bytes = new TextEncoder().encode("Şifre").length;
-		assert.equal(utf8Bytes, 6);
-		const padUtf8 = computePkcs7Padding(utf8Bytes);
-		assert.equal(padUtf8.paddingBytes, 10);
-		assert.equal(padUtf8.paddingHexByte, "0x0a");
-		assert.equal(padUtf8.ciphertextBytes, 16);
+	it("splits GCM combined payload into ciphertext and 16-byte tag", () => {
+		const combined = new Uint8Array(32);
+		for (let i = 0; i < combined.length; i += 1) combined[i] = i;
+		const split = splitGcmPayload(combined);
+		assert.ok(split);
+		assert.equal(split.ciphertext.byteLength, 16);
+		assert.equal(split.tag.byteLength, 16);
+		assert.equal(split.ciphertext[0], 0);
+		assert.equal(split.tag[0], 16);
+		assert.equal(splitGcmPayload(new Uint8Array(15)), null);
 	});
 
-	it("encodes bytes to RFC 4648 Base64 and lowercase hex matching Vector 2 IV", () => {
+	it("encodes bytes to RFC 4648 Base64 and lowercase hex", () => {
 		const ivBytes = new Uint8Array([
 			0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb,
 			0xcc, 0xdd, 0xee, 0xff,
@@ -78,23 +62,25 @@ describe("inspector packet-model", () => {
 		assert.equal(pktOut.envelopeType, "message.send");
 		assert.equal(pktOut.aesEngine, "MANUAL");
 		assert.equal(pktOut.plaintextBytes, 13);
-		assert.equal(pktOut.paddingBytes, 3);
-		assert.equal(pktOut.ciphertextBytes, 16);
-		assert.equal(pktOut.ivHex?.length, 32);
-		assert.equal(pktOut.cbcBlocks.length, 1);
-		assert.equal(pktOut.cbcBlocks[0]?.paddingHexByte, "0x03");
+		assert.equal(pktOut.ciphertextBytes, 13);
+		assert.equal(pktOut.nonceHex?.length, 24);
+		assert.equal(pktOut.seq, 0);
+		assert.equal(pktOut.gcmParts?.nonceBytes, 12);
+		assert.equal(pktOut.gcmParts?.tagBytes, 16);
+		assert.ok(pktOut.aadJson?.includes('"kripto-aad-v1"'));
 
 		const parsedOut = JSON.parse(pktOut.envelopeJson) as {
 			v: number;
 			kind: string;
 			type: string;
-			data: { mode: string; iv: string; payload: string };
+			data: { mode: string; nonce: string; seq: number; payload: string };
 		};
 		assert.equal(parsedOut.v, 1);
 		assert.equal(parsedOut.kind, "req");
 		assert.equal(parsedOut.type, "message.send");
 		assert.equal(parsedOut.data.mode, "SECURE");
-		assert.equal(parsedOut.data.iv, pktOut.ivBase64);
+		assert.equal(parsedOut.data.nonce, pktOut.nonceBase64);
+		assert.equal(parsedOut.data.seq, 0);
 
 		const insecureInbound: ChatMessage = {
 			id: "m-insec-1",
@@ -116,10 +102,10 @@ describe("inspector packet-model", () => {
 		assert.equal(pktIn.direction, "inbound");
 		assert.equal(pktIn.envelopeKind, "push");
 		assert.equal(pktIn.envelopeType, "chat.message");
-		assert.equal(pktIn.ivHex, null);
-		assert.equal(pktIn.ivBase64, null);
-		assert.equal(pktIn.paddingBytes, 0);
-		assert.equal(pktIn.cbcBlocks.length, 0);
+		assert.equal(pktIn.nonceHex, null);
+		assert.equal(pktIn.nonceBase64, null);
+		assert.equal(pktIn.seq, null);
+		assert.equal(pktIn.gcmParts, null);
 		assert.equal(pktIn.wirePreview, "Duz metin test");
 	});
 
@@ -194,7 +180,7 @@ describe("inspector packet-model", () => {
 		assert.equal(kyberPackets[0]?.handshakeMeta?.rounds, 2);
 	});
 
-	it("simulates 1-bit ciphertext tamper for SECURE packets and returns null for INSECURE", () => {
+	it("simulates 1-bit GCM tag tamper for SECURE packets and returns null for INSECURE", () => {
 		const secureMsg: ChatMessage = {
 			id: "m-tamper-1",
 			roomId: "genel",
@@ -211,10 +197,11 @@ describe("inspector packet-model", () => {
 			roomId: "genel",
 		});
 
-		const tamper = simulateCiphertextTamper(securePkt);
+		const tamper = simulateGcmTamper(securePkt);
 		assert.ok(tamper);
 		assert.equal(tamper.errorCode, "DECRYPT_FAILED");
-		assert.equal(tamper.affectedBlockIndex, 1);
+		assert.equal(tamper.affectedPart, "tag");
+		assert.equal(tamper.originalTagHex.length, 32);
 		assert.notEqual(tamper.originalByteHex, tamper.tamperedByteHex);
 		assert.notEqual(tamper.tamperedCiphertextHex, securePkt.ciphertextHex);
 		assert.notEqual(
@@ -226,7 +213,7 @@ describe("inspector packet-model", () => {
 			{ ...secureMsg, id: "m-tamper-2", mode: "INSECURE" },
 			{ method: "ECDH", defaultAesEngine: "LIBRARY", roomId: "genel" },
 		);
-		assert.equal(simulateCiphertextTamper(insecurePkt), null);
+		assert.equal(simulateGcmTamper(insecurePkt), null);
 	});
 
 	it("filters packet stream, computes stats, and derives Wireshark filter", () => {

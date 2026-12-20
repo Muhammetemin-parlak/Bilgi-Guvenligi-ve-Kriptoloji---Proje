@@ -26,17 +26,25 @@ describe("createPassthroughCryptoBridge", () => {
 			plaintext: "merhaba kriptoloji",
 			mode: "INSECURE",
 			aesEngine: "LIBRARY",
+			messageId: "m-1",
+			roomId: "oda-1",
+			from: "client-a",
 		});
 		assert.deepEqual(encrypted, {
-			iv: null,
+			nonce: null,
+			seq: null,
 			payload: "merhaba kriptoloji",
 		});
 
 		const decrypted = await bridge.messages.decryptMessage({
-			iv: encrypted.iv,
+			nonce: encrypted.nonce,
+			seq: encrypted.seq,
 			payload: encrypted.payload,
 			mode: "INSECURE",
 			aesEngine: "LIBRARY",
+			messageId: "m-1",
+			roomId: "oda-1",
+			from: "client-a",
 		});
 		assert.equal(decrypted, "merhaba kriptoloji");
 	});
@@ -49,15 +57,23 @@ describe("createPassthroughCryptoBridge", () => {
 			chunk: bytes,
 			mode: "INSECURE",
 			aesEngine: "MANUAL",
+			transferId: "tr-1",
+			chunkIndex: 0,
+			roomId: "oda-1",
 		});
-		assert.equal(encrypted.iv, null);
+		assert.equal(encrypted.nonce, null);
+		assert.equal(encrypted.seq, null);
 		assert.equal(encrypted.payloadBase64, bytesToBase64(bytes));
 
 		const decrypted = await bridge.files.decryptChunk({
-			iv: encrypted.iv,
+			nonce: encrypted.nonce,
+			seq: encrypted.seq,
 			payloadBase64: encrypted.payloadBase64,
 			mode: "INSECURE",
 			aesEngine: "MANUAL",
+			transferId: "tr-1",
+			chunkIndex: 0,
+			roomId: "oda-1",
 		});
 		assert.deepEqual(decrypted, bytes);
 		assert.deepEqual(base64ToBytes(bytesToBase64(bytes)), bytes);
@@ -71,6 +87,9 @@ describe("createPassthroughCryptoBridge", () => {
 				plaintext: "gizli",
 				mode: "SECURE",
 				aesEngine: "LIBRARY",
+				messageId: "m-2",
+				roomId: null,
+				from: "client-a",
 			}),
 			(error: unknown) => {
 				assert.ok(error instanceof Error);
@@ -81,10 +100,14 @@ describe("createPassthroughCryptoBridge", () => {
 
 		await assert.rejects(
 			bridge.messages.decryptMessage({
-				iv: "00112233",
+				nonce: "00112233",
+				seq: 0,
 				payload: "ZmFrZQ==",
 				mode: "SECURE",
 				aesEngine: "LIBRARY",
+				messageId: "m-2",
+				roomId: "",
+				from: "client-a",
 			}),
 			CRYPTO_BRIDGE_REQUIRED,
 		);
@@ -98,16 +121,23 @@ describe("createPassthroughCryptoBridge", () => {
 				chunk: createBytes(16),
 				mode: "SECURE",
 				aesEngine: "LIBRARY",
+				transferId: "tr-2",
+				chunkIndex: 0,
+				roomId: null,
 			}),
 			CRYPTO_BRIDGE_REQUIRED,
 		);
 
 		await assert.rejects(
 			bridge.files.decryptChunk({
-				iv: null,
+				nonce: null,
+				seq: null,
 				payloadBase64: bytesToBase64(createBytes(16)),
 				mode: "SECURE",
 				aesEngine: "LIBRARY",
+				transferId: "tr-2",
+				chunkIndex: 0,
+				roomId: "",
 			}),
 			CRYPTO_BRIDGE_REQUIRED,
 		);
@@ -120,6 +150,26 @@ describe("createPassthroughCryptoBridge", () => {
 		await assert.rejects(
 			bridge.handshake.rekey({ method: "KYBER-768", rpc }),
 			CRYPTO_BRIDGE_REQUIRED,
+		);
+	});
+
+	it("rejects identity/signing in passthrough mode and fails verification closed", async () => {
+		const bridge = createPassthroughCryptoBridge();
+		await assert.rejects(
+			bridge.identity.getPublicKeyBase64(),
+			CRYPTO_BRIDGE_REQUIRED,
+		);
+		await assert.rejects(
+			bridge.signatures.signBytes(new Uint8Array([1, 2, 3])),
+			CRYPTO_BRIDGE_REQUIRED,
+		);
+		assert.equal(
+			await bridge.signatures.verifyBytes(
+				"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+				new Uint8Array([1]),
+				"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+			),
+			false,
 		);
 	});
 

@@ -110,10 +110,10 @@ export function JoinCryptoSettings({
 
 							<div className="space-y-2">
 								<p className="text-[13px] font-medium text-foreground">
-									AES-128-CBC Motoru
+									AES-128-GCM Motoru
 								</p>
 								<SegmentedControl
-									label="AES-128-CBC Motoru"
+									label="AES-128-GCM Motoru"
 									fullWidth
 									value={aesEngine}
 									onValueChange={(next) => {

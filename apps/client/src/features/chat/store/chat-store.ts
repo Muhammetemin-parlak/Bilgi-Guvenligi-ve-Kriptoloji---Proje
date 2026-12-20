@@ -9,6 +9,7 @@ import {
 } from "@/features/files";
 import { roomStore } from "@/features/rooms";
 import { sessionStore } from "@/features/session";
+import { allowMissingFileSignature } from "@/lib/app-config";
 import { computeFileSha256, createFallbackSha256 } from "@/lib/encoding";
 import {
 	AUTO_DOWNLOAD_IMAGE_MAX_BYTES,
@@ -941,6 +942,20 @@ async function runFileDownload(
 }
 
 export function startFileDownload(roomId: string, transferId: string): void {
+	const target = (chatStore.state.transfersByRoom[roomId] ?? []).find(
+		(item) => item.transferId === transferId,
+	);
+	if (target) {
+		if (target.authorVerification === "invalid") {
+			return;
+		}
+		if (
+			target.authorVerification === "missing" &&
+			!allowMissingFileSignature()
+		) {
+			return;
+		}
+	}
 	void runFileDownload(roomId, transferId);
 }
 
@@ -1226,6 +1241,40 @@ export function failIncomingTransfer(
 									...item,
 									status: "failed",
 									errorReason,
+								}
+							: item,
+					),
+				},
+			};
+		}
+		return prev;
+	});
+}
+
+export function setTransferAuthorVerification(
+	transferId: string,
+	status: "verified" | "invalid" | "missing",
+	errorReason?: string,
+	senderFingerprintHex?: string,
+): void {
+	chatStore.setState((prev) => {
+		for (const [roomId, transfers] of Object.entries(prev.transfersByRoom)) {
+			if (!transfers.some((item) => item.transferId === transferId)) {
+				continue;
+			}
+			return {
+				...prev,
+				transfersByRoom: {
+					...prev.transfersByRoom,
+					[roomId]: transfers.map((item) =>
+						item.transferId === transferId
+							? {
+									...item,
+									authorVerification: status,
+									...(senderFingerprintHex ? { senderFingerprintHex } : {}),
+									...(status === "invalid" && errorReason
+										? { errorReason }
+										: {}),
 								}
 							: item,
 					),

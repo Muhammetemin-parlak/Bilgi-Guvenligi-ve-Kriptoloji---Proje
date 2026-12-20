@@ -1,19 +1,17 @@
 import { KeyRound } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
 	Avatar,
 	Button,
+	CopyButton,
 	Dialog,
 	DialogClose,
 	DialogContent,
 } from "@/components/ui";
+import { computePublicKeyFingerprintHex } from "@/lib/client-identity";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
-import { fnv1aHash } from "@/lib/formatters";
+import { formatFingerprintGroups } from "@/lib/formatters";
 import type { RoomMember } from "@/types/domain";
-
-function buildMockFingerprint(clientId: string): string {
-	const hex = fnv1aHash(clientId).toString(16).toUpperCase().padStart(8, "0");
-	return `${hex.slice(0, 4)} · ${hex.slice(4, 8)} · A9F2 · 4C1E`;
-}
 
 export interface MemberProfileDialogProps {
 	member: RoomMember | null;
@@ -24,6 +22,37 @@ export function MemberProfileDialog({
 	member,
 	onOpenChange,
 }: MemberProfileDialogProps) {
+	const [fingerprintHex, setFingerprintHex] = useState<string | null>(null);
+	const [fingerprintState, setFingerprintState] = useState<
+		"idle" | "loading" | "error"
+	>("idle");
+	const publicKeyBase64 = member?.publicKeyBase64;
+
+	useEffect(() => {
+		setFingerprintHex(null);
+		if (!publicKeyBase64) {
+			setFingerprintState("idle");
+			return;
+		}
+		let cancelled = false;
+		setFingerprintState("loading");
+		computePublicKeyFingerprintHex(publicKeyBase64)
+			.then((hex) => {
+				if (!cancelled) {
+					setFingerprintHex(hex);
+					setFingerprintState("idle");
+				}
+			})
+			.catch(() => {
+				if (!cancelled) {
+					setFingerprintState("error");
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [publicKeyBase64]);
+
 	return (
 		<Dialog open={Boolean(member)} onOpenChange={onOpenChange}>
 			{member ? (
@@ -60,15 +89,49 @@ export function MemberProfileDialog({
 										: "Yok (Düz metin)"}
 								</span>
 							</div>
-							<div className="flex items-center justify-between">
+							<div className="flex items-center justify-between gap-2">
 								<span className="inline-flex items-center gap-1.5 text-muted-foreground">
 									<KeyRound className="h-3.5 w-3.5" />
-									<span>Parmak İzi</span>
+									<span>Parmak İzi (SHA-256)</span>
 								</span>
-								<span className="font-medium text-foreground">
-									{member.secure ? buildMockFingerprint(member.clientId) : "—"}
-								</span>
+								{publicKeyBase64 ? (
+									<span className="inline-flex min-w-0 items-center gap-1">
+										<span
+											className="truncate font-mono text-[11px] font-medium text-foreground"
+											title={fingerprintHex ?? undefined}
+										>
+											{fingerprintState === "loading"
+												? "Hesaplanıyor…"
+												: fingerprintHex
+													? formatFingerprintGroups(fingerprintHex)
+													: fingerprintState === "error"
+														? "Hesaplanamadı"
+														: "—"}
+										</span>
+										{fingerprintHex ? (
+											<CopyButton
+												value={fingerprintHex}
+												label="Parmak izini kopyala"
+												iconOnly
+												variant="plain"
+												className="h-6 w-6 shrink-0"
+											/>
+										) : null}
+									</span>
+								) : (
+									<span className="font-medium text-muted-foreground">
+										Kimlik anahtarı paylaşılmadı
+									</span>
+								)}
 							</div>
+							{publicKeyBase64 ? (
+								<div className="flex items-center justify-between">
+									<span className="text-muted-foreground">Anahtar Türü</span>
+									<span className="font-medium text-foreground">
+										ECDSA P-256 (65 B)
+									</span>
+								</div>
+							) : null}
 						</div>
 
 						<div className="flex justify-end">

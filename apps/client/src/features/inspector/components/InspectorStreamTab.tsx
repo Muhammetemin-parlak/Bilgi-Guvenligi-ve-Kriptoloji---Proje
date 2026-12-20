@@ -85,7 +85,7 @@ const InspectorPacketRow = memo(function InspectorPacketRow({
 						</span>
 						{isSecure ? (
 							<span
-								title="Şifreli (AES-128-CBC)"
+								title="Şifreli (AES-128-GCM)"
 								className="inline-flex text-success"
 							>
 								<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />

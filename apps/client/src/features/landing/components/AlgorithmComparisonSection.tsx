@@ -87,7 +87,7 @@ export function AlgorithmComparisonSection() {
 					<TabsTrigger value="asymmetric">
 						Asimetrik (Anahtar Değişimi)
 					</TabsTrigger>
-					<TabsTrigger value="symmetric">Simetrik (AES-128-CBC)</TabsTrigger>
+					<TabsTrigger value="symmetric">Simetrik (AES-128-GCM)</TabsTrigger>
 				</TabsList>
 
 				<TabsContent value="asymmetric" className="mt-6">
@@ -104,7 +104,7 @@ export function AlgorithmComparisonSection() {
 					<ComparisonTable
 						className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0"
 						title=""
-						description="Aynı anahtar ve başlangıç değeri (IV) ile bayt düzeyinde özdeş çıktı üreten iki AES-128-CBC motoru."
+						description="Aynı anahtar, nonce ve AAD ile bayt düzeyinde özdeş çıktı üreten iki AES-128-GCM motoru."
 						columns={SYMMETRIC_COMPARISON_COLUMNS}
 						sections={SYMMETRIC_COMPARISON_SECTIONS}
 					/>

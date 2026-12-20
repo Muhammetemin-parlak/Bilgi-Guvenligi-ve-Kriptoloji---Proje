@@ -69,6 +69,12 @@ export interface ChatMessage {
 	systemTone?: SystemMessageTone;
 }
 
+export type TransferAuthorVerification =
+	| "pending"
+	| "verified"
+	| "invalid"
+	| "missing";
+
 export interface FileTransferItem {
 	transferId: string;
 	roomId: string;
@@ -86,6 +92,16 @@ export interface FileTransferItem {
 	errorReason?: string;
 	progress: number;
 	timestamp: number;
+	/** Author public key carried by `file.end` / `file.available` / history transfers. */
+	senderPublicKeyBase64?: string | null;
+	/** File authorship signature (64-byte P1363, Base64). */
+	authorSignatureBase64?: string | null;
+	/** SHA-256 fingerprint of `senderPublicKeyBase64`, when computed. */
+	senderFingerprintHex?: string | null;
+	/** Raw wire `roomId` used for signature/AAD binding ("" for direct transfers). */
+	wireRoomId?: string;
+	totalChunks?: number;
+	authorVerification?: TransferAuthorVerification;
 }
 
 export type TimelineEntry =

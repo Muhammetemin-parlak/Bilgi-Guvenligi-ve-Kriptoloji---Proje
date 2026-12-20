@@ -10,7 +10,13 @@ import {
 	assertBrowserCryptoSupport,
 	checkBrowserCryptoCapabilities,
 } from "@/lib/browser-capabilities";
+import {
+	getClientFingerprintHex,
+	getClientIdentity,
+	getClientPublicKeyBase64,
+} from "@/lib/client-identity";
 import { getRelayAdapter, isRelayConnected, syncRelay } from "@/transport";
+import type { ServerTrustInfo } from "@/transport/crypto-bridge";
 import type { HandshakeMetrics, SessionStatus } from "@/types/domain";
 import {
 	readSetupComplete,
@@ -145,6 +151,10 @@ export interface SessionState {
 	metrics: HandshakeMetrics | null;
 	handshakeCount: number;
 	lastHandshakeAt: number;
+	serverTrust: ServerTrustInfo | null;
+	handshakeError: string | null;
+	publicKeyBase64: string | null;
+	keyFingerprintHex: string | null;
 }
 
 const initialPrefs = loadSessionPrefs();
@@ -161,6 +171,10 @@ export const sessionStore = new Store<SessionState>({
 	metrics: null,
 	handshakeCount: 0,
 	lastHandshakeAt: 0,
+	serverTrust: null,
+	handshakeError: null,
+	publicKeyBase64: null,
+	keyFingerprintHex: null,
 });
 
 if (typeof window !== "undefined") {
@@ -226,7 +240,11 @@ export function setAvatarUrl(avatarUrl: string): void {
 }
 
 export function setSessionStatus(status: SessionStatus): void {
-	sessionStore.setState((prev) => ({ ...prev, status }));
+	sessionStore.setState((prev) => ({
+		...prev,
+		status,
+		...(status === "disconnected" ? { serverTrust: null } : {}),
+	}));
 }
 
 export function applySessionPreferences(prefs: {
@@ -255,7 +273,9 @@ export function setSecurityMode(mode: SecurityMode): void {
 	sessionStore.setState((prev) => ({
 		...prev,
 		mode,
-		...(mode === "INSECURE" ? { sessionKeyHex: null } : {}),
+		...(mode === "INSECURE"
+			? { sessionKeyHex: null, serverTrust: null, handshakeError: null }
+			: {}),
 	}));
 	if (mode === "SECURE" && previousMode === "INSECURE" && isRelayConnected()) {
 		// A method picked while INSECURE is only stored locally, so derive the
@@ -270,12 +290,14 @@ export function setSecurityMode(mode: SecurityMode): void {
 			if (mode === "SECURE") {
 				const metrics = adapter.getHandshakeMetrics?.() ?? null;
 				const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
+				const serverTrust = adapter.getServerTrust?.() ?? null;
 				sessionStore.setState((prev) => ({
 					...prev,
 					...(metrics
 						? { metrics, handshakeCount: prev.handshakeCount + 1 }
 						: {}),
 					...(sessionKeyHex !== null ? { sessionKeyHex } : {}),
+					...(serverTrust ? { serverTrust, handshakeError: null } : {}),
 					lastHandshakeAt: Date.now(),
 				}));
 			}
@@ -314,6 +336,7 @@ function startConnectFlow(skipHandshake: boolean): Promise<void> {
 	let active: Promise<void> | null = null;
 	active = (async () => {
 		try {
+			await ensureClientIdentityLoaded().catch(() => undefined);
 			await adapter.connect({
 				clientId: state.clientId,
 				displayName: state.displayName,
@@ -330,10 +353,12 @@ function startConnectFlow(skipHandshake: boolean): Promise<void> {
 			await adapter.setAesEngine(sessionStore.state.aesEngine);
 			const metrics = adapter.getHandshakeMetrics?.() ?? null;
 			const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
+			const serverTrust = adapter.getServerTrust?.() ?? null;
 			sessionStore.setState((prev) => ({
 				...prev,
 				status: "connected",
 				sessionKeyHex,
+				...(serverTrust ? { serverTrust, handshakeError: null } : {}),
 				...(metrics
 					? {
 							metrics,
@@ -349,6 +374,9 @@ function startConnectFlow(skipHandshake: boolean): Promise<void> {
 					...prev,
 					status: "error",
 					sessionKeyHex: null,
+					serverTrust: null,
+					handshakeError:
+						error instanceof Error ? error.message : "Bağlantı kurulamadı.",
 				}));
 			}
 			throw error;
@@ -406,12 +434,14 @@ export async function ensureSessionHandshake(
 		}
 		const metrics = await adapter.ensureHandshake(targetMethod);
 		const sessionKeyHex = adapter.getSessionKeyHex?.() ?? null;
+		const serverTrust = adapter.getServerTrust?.() ?? null;
 		sessionStore.setState((prev) => ({
 			...prev,
 			status: "connected",
 			method: targetMethod,
 			metrics,
 			sessionKeyHex,
+			...(serverTrust ? { serverTrust, handshakeError: null } : {}),
 			...(!hadSameKey
 				? {
 						handshakeCount: prev.handshakeCount + 1,
@@ -501,17 +531,19 @@ export function requestKeyExchange(
 				return;
 			}
 			handshakeAbortController = null;
+			const serverTrust = adapter.getServerTrust?.() ?? null;
 			sessionStore.setState((prev) => ({
 				...prev,
 				status: "connected",
 				metrics,
 				sessionKeyHex: adapter.getSessionKeyHex?.() ?? null,
+				...(serverTrust ? { serverTrust, handshakeError: null } : {}),
 				handshakeCount: prev.handshakeCount + 1,
 				lastHandshakeAt: Date.now(),
 			}));
 			onSuccess?.();
 		})
-		.catch(() => {
+		.catch((error) => {
 			if (handshakeAbortController !== controller) {
 				return;
 			}
@@ -519,6 +551,23 @@ export function requestKeyExchange(
 			sessionStore.setState((prev) => ({
 				...prev,
 				status: "error",
+				serverTrust: null,
+				handshakeError:
+					error instanceof Error ? error.message : "El sıkışma başarısız oldu.",
 			}));
 		});
+}
+
+/** Loads (or creates) the persistent IndexedDB device identity into session state. */
+export async function ensureClientIdentityLoaded(): Promise<void> {
+	const identity = await getClientIdentity();
+	const [publicKeyBase64, keyFingerprintHex] = await Promise.all([
+		getClientPublicKeyBase64(),
+		getClientFingerprintHex(),
+	]);
+	sessionStore.setState((prev) => ({
+		...prev,
+		publicKeyBase64,
+		keyFingerprintHex: keyFingerprintHex || identity.fingerprintHex,
+	}));
 }

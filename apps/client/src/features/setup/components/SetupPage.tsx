@@ -129,10 +129,10 @@ export function SetupPage() {
 										</div>
 										<div className="space-y-3">
 											<h3 className="text-sm font-medium">
-												AES-128-CBC Motoru
+												AES-128-GCM Motoru
 											</h3>
 											<SegmentedControl
-												label="AES-128-CBC Motoru"
+												label="AES-128-GCM Motoru"
 												fullWidth
 												value={aesEngine}
 												onValueChange={(next) => {

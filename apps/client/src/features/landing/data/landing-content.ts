@@ -22,17 +22,16 @@ export const LANDING_STATS: Stat[] = [
 	{
 		value: 128,
 		suffix: " bit",
-		label: "AES-CBC Simetrik Anahtar",
+		label: "AES-GCM Simetrik Anahtar",
 		detail: "Kütüphanesiz Manuel AES + WebCrypto",
-		context:
-			"16 bayt blok tamamlama (PKCS#7) ve her pakette rastgele başlangıç değeri (IV)",
+		context: "12 baytlık nonce ve 16 baytlık kimlik doğrulama etiketi (AEAD)",
 	},
 	{
 		value: 64,
 		suffix: " KB",
 		label: "Parçalı Dosya Dilimi",
 		detail: "Tüm dosya türleri için SHA-256 parmak izi doğrulama",
-		context: "Her parça ayrı başlangıç değeri (IV) ile şifrelenerek aktarılır",
+		context: "Her parça ayrı nonce ve AAD etiketiyle şifrelenerek aktarılır",
 	},
 	{
 		value: HANDSHAKE_BENCHMARKS["KYBER-768"].exchangeMs,
@@ -50,38 +49,38 @@ export const FAQ_ITEMS: FaqItem[] = [
 		question:
 			"Herkese açık / özel oda ile Güvenli / Üye Seçimli mod farkı nedir?",
 		answer:
-			"Görünürlük ve şifreleme politikası birbirinden bağımsızdır. Özel odalar 6 haneli katılım kodu isterken herkese açık odalara doğrudan girilebilir; Güvenli mod odadaki tüm gönderimleri AES-128-CBC'ye zorlar, Üye Seçimli modda ise her üye mesaj bazında Manuel AES, Kütüphane AES veya Şifresiz seçimini kendisi yapar.",
+			"Görünürlük ve şifreleme politikası birbirinden bağımsızdır. Özel odalar 6 haneli katılım kodu isterken herkese açık odalara doğrudan girilebilir; Güvenli mod odadaki tüm gönderimleri AES-128-GCM'e zorlar, Üye Seçimli modda ise her üye mesaj bazında Manuel AES, Kütüphane AES veya Şifresiz seçimini kendisi yapar.",
 	},
 	{
 		id: "ws-plain",
 		question: "Neden TLS (wss://) yerine düz WebSocket (ws://) kullanılıyor?",
 		answer:
-			"Taşıma katmanı TLS ile şifrelendiğinde Wireshark üzerinde Şifresiz ve Güvenli mod farkı gözlemlenemez. Uygulama katmanındaki AES-128-CBC şifrelemesini ve her pakette yenilenen 16 baytlık IV değerlerini ağ trafiğinde doğrudan kanıtlamak için bilinçli olarak düz WebSocket kullanılır.",
+			"Taşıma katmanı TLS ile şifrelendiğinde Wireshark üzerinde Şifresiz ve Güvenli mod farkı gözlemlenemez. Uygulama katmanındaki AES-128-GCM şifrelemesini ve her pakette yenilenen 12 baytlık nonce değerlerini ağ trafiğinde doğrudan kanıtlamak için bilinçli olarak düz WebSocket kullanılır.",
 	},
 	{
 		id: "hop-by-hop",
 		question:
 			"Hop-by-Hop şifreleme ile uçtan uca (E2EE) arasındaki fark nedir?",
 		answer:
-			"Hop-by-Hop mimaride her istemci merkezi aktarım sunucusuyla kendine özgü bir 128-bit oturum anahtarı kurar. Sunucu gelen paketi göndericinin anahtarıyla çözüp doğrular, ardından alıcının oturum anahtarı ve taze bir 16 baytlık IV ile yeniden şifreleyerek iletir.",
+			"Hop-by-Hop mimaride her istemci merkezi aktarım sunucusuyla kendine özgü bir 128-bit oturum anahtarı kurar. Sunucu gelen paketi göndericinin anahtarıyla çözüp doğrular, ardından alıcının oturum anahtarı ve taze bir 12 baytlık nonce ile yeniden şifreleyerek iletir.",
 	},
 	{
 		id: "manual-aes",
-		question: "Manuel AES-128-CBC ile Kütüphane AES aynı çıktıyı üretir mi?",
+		question: "Manuel AES-128-GCM ile Kütüphane AES aynı çıktıyı üretir mi?",
 		answer:
-			"Evet. Sıfırdan yazılan Manuel AES-128-CBC motoru (PKCS#7 dolgulama dahil), aynı anahtar ve IV ile WebCrypto/Node kütüphanesiyle bayt düzeyinde özdeş çıktı üretir ve paketleri çapraz olarak çözebilir.",
+			"Evet. Sıfırdan yazılan Manuel AES-128-GCM motoru (CTR + GHASH), aynı anahtar, nonce ve AAD ile WebCrypto/Node kütüphanesiyle bayt düzeyinde özdeş çıktı üretir ve paketleri çapraz olarak çözebilir.",
 	},
 	{
 		id: "inspector-panel",
 		question: "İnceleyici (Inspector) paneli ne işe yarar?",
 		answer:
-			"Oda içindeki İnceleyici paneli, gönderilen ve alınan tüm WebSocket mesaj çerçevelerini canlı izlemenizi sağlar. Şifreli metin çıktısını, 16 baytlık başlangıç değerini (IV), blok yapısını ve canlı el sıkışma sürelerini doğrudan arayüzden görebilirsiniz.",
+			"Oda içindeki İnceleyici paneli, gönderilen ve alınan tüm WebSocket mesaj çerçevelerini canlı izlemenizi sağlar. Şifreli metin çıktısını, 12 baytlık nonce değerini, 16 baytlık kimlik doğrulama etiketini, AAD bağlamını ve canlı el sıkışma sürelerini doğrudan arayüzden görebilirsiniz.",
 	},
 	{
 		id: "chunked-files",
 		question: "Dosya aktarımı nasıl çalışır ve hangi türler desteklenir?",
 		answer:
-			"PDF, görsel, arşiv veya metin fark etmeksizin 100 MB'a kadar tüm dosya türleri 64 KB'lık dilimlere bölünerek aktarılır. Güvenli modda her dilim ayrı bir 16 baytlık IV ile şifrelenir ve aktarım sonunda SHA-256 özetiyle veri bütünlüğü doğrulanır.",
+			"PDF, görsel, arşiv veya metin fark etmeksizin 100 MB'a kadar tüm dosya türleri 64 KB'lık dilimlere bölünerek aktarılır. Güvenli modda her dilim ayrı bir 12 baytlık nonce ile şifrelenir ve aktarım sonunda SHA-256 özetiyle veri bütünlüğü doğrulanır.",
 	},
 ];
 
@@ -295,7 +294,7 @@ export const SYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 			{
 				id: "byte-identical",
 				feature: "Bayt Düzeyinde Özdeş Çıktı",
-				hint: "Aynı anahtar + IV ile çapraz çözme",
+				hint: "Aynı anahtar + nonce + AAD ile çapraz çözme",
 				values: {
 					library: true,
 					manual: true,
@@ -303,8 +302,8 @@ export const SYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 			},
 			{
 				id: "pkcs7",
-				feature: "AES-128-CBC + PKCS#7 Dolgu",
-				hint: "Kısa verileri 16 baytlık bloklara tamamlar",
+				feature: "AES-128-GCM + AAD (AEAD)",
+				hint: "Açık üst veriyi etikete bağlar, dolgu kullanmaz",
 				values: {
 					library: true,
 					manual: true,
@@ -353,7 +352,7 @@ export const FOOTER_COLUMNS: SiteFooterColumn[] = [
 		title: "Kriptografi",
 		links: [
 			{ label: "Anahtar Yöntemleri", href: "#yontemler" },
-			{ label: "AES-128-CBC", href: "#yontemler" },
+			{ label: "AES-128-GCM", href: "#yontemler" },
 			{ label: "Sıkça Sorulanlar", href: "#sss" },
 		],
 	},

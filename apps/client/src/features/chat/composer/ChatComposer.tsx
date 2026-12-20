@@ -65,12 +65,12 @@ const ENCRYPTION_OPTIONS: Array<{
 	{
 		value: "LIBRARY",
 		label: AES_ENGINE_LABELS.LIBRARY,
-		description: "WebCrypto AES-128-CBC",
+		description: "WebCrypto AES-128-GCM",
 	},
 	{
 		value: "MANUAL",
 		label: AES_ENGINE_LABELS.MANUAL,
-		description: "Özel AES-128-CBC",
+		description: "Özel AES-128-GCM",
 	},
 	{
 		value: "NONE",

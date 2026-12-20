@@ -91,6 +91,7 @@ export function useInspectorPackets(roomId: string) {
 				roomId,
 				method,
 				aesEngine,
+				clientId,
 			}),
 		);
 		const capturedEntryIds = new Set<string>();
@@ -118,7 +119,7 @@ export function useInspectorPackets(roomId: string) {
 		return [...mappedWirePackets, ...remainingRoomPackets].sort(
 			(a, b) => b.timestamp - a.timestamp,
 		);
-	}, [wireFrames, roomPackets, roomId, method, aesEngine]);
+	}, [wireFrames, roomPackets, roomId, method, aesEngine, clientId]);
 
 	useEffect(() => {
 		if (

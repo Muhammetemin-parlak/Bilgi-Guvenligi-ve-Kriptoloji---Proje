@@ -148,6 +148,11 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 		typeof record.avatarUrl === "string" && record.avatarUrl.length > 0
 			? record.avatarUrl
 			: undefined;
+	const publicKeyBase64 =
+		typeof record.publicKeyBase64 === "string" &&
+		record.publicKeyBase64.length > 0
+			? record.publicKeyBase64
+			: undefined;
 	return {
 		clientId,
 		name: asString(record.name, clientId),
@@ -155,6 +160,7 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
 		online: asBoolean(record.online, true),
+		...(publicKeyBase64 ? { publicKeyBase64 } : {}),
 	};
 }
 
@@ -168,6 +174,9 @@ export function parseClientPresence(
 			name: strict.data.name,
 			secure: strict.data.secure,
 			method: strict.data.method,
+			...(strict.data.publicKeyBase64
+				? { publicKeyBase64: strict.data.publicKeyBase64 }
+				: {}),
 		};
 	}
 	const record = asRecord(value);
@@ -178,11 +187,17 @@ export function parseClientPresence(
 	if (!clientId) {
 		return null;
 	}
+	const publicKeyBase64 =
+		typeof record.publicKeyBase64 === "string" &&
+		record.publicKeyBase64.length > 0
+			? record.publicKeyBase64
+			: undefined;
 	return {
 		clientId,
 		name: asString(record.name, clientId),
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
+		...(publicKeyBase64 ? { publicKeyBase64 } : {}),
 	};
 }
 
@@ -193,7 +208,8 @@ export interface RawHistoryMessage {
 	fromName: string;
 	mode: SecurityMode;
 	aesEngine: AesEngine;
-	iv: string | null;
+	nonce: string | null;
+	seq: number | null;
 	payload: string;
 	text?: string;
 	timestamp: number;
@@ -228,7 +244,13 @@ export function parseRawHistory(
 			fromName: asString(item.fromName, asString(item.from, "Bilinmeyen")),
 			mode,
 			aesEngine: asAesEngine(item.aesEngine, defaults.aesEngine),
-			iv: typeof item.iv === "string" ? item.iv : null,
+			nonce: typeof item.nonce === "string" ? item.nonce : null,
+			seq:
+				typeof item.seq === "number" &&
+				Number.isSafeInteger(item.seq) &&
+				item.seq >= 0
+					? item.seq
+					: null,
 			payload: asString(item.payload),
 			...(typeof item.text === "string" ? { text: item.text } : {}),
 			timestamp: asNumber(item.timestamp, Date.now()),
@@ -353,11 +375,14 @@ export interface ChatMessageDefaults {
 export interface ParsedChatMessage {
 	messageId: string;
 	roomId: string;
+	/** Raw wire roomId for AAD binding; "" when absent (never the UI active room). */
+	aadRoomId: string;
 	from: string;
 	fromName: string;
 	mode: SecurityMode;
 	aesEngine: AesEngine;
-	iv: string | null;
+	nonce: string | null;
+	seq: number | null;
 	payload: string;
 	timestamp: number;
 }
@@ -372,11 +397,18 @@ export function parseChatMessage(
 	return {
 		messageId: asString(record.messageId, createId("incoming")),
 		roomId: asString(record.roomId, defaults.roomId),
+		aadRoomId: typeof record.roomId === "string" ? record.roomId : "",
 		from: asString(record.from, "unknown"),
 		fromName: asString(record.fromName, asString(record.from, "Bilinmeyen")),
 		mode,
 		aesEngine: asAesEngine(record.aesEngine, defaults.aesEngine),
-		iv: typeof record.iv === "string" ? record.iv : null,
+		nonce: typeof record.nonce === "string" ? record.nonce : null,
+		seq:
+			typeof record.seq === "number" &&
+			Number.isSafeInteger(record.seq) &&
+			record.seq >= 0
+				? record.seq
+				: null,
 		payload: asString(record.payload),
 		timestamp: asNumber(record.timestamp, asNumber(record.ts, Date.now())),
 	};
@@ -398,10 +430,27 @@ export function parseFileTransferItem(
 	const aesEngine = asAesEngine(data.aesEngine, defaults.aesEngine);
 	const description =
 		typeof data.description === "string" ? data.description : undefined;
+	const senderPublicKeyBase64 =
+		typeof data.senderPublicKeyBase64 === "string" &&
+		data.senderPublicKeyBase64.length > 0
+			? data.senderPublicKeyBase64
+			: null;
+	const authorSignatureBase64 =
+		typeof data.authorSignatureBase64 === "string" &&
+		data.authorSignatureBase64.length > 0
+			? data.authorSignatureBase64
+			: null;
+	const totalChunks =
+		typeof data.totalChunks === "number" &&
+		Number.isSafeInteger(data.totalChunks) &&
+		data.totalChunks > 0
+			? data.totalChunks
+			: undefined;
 
 	return {
 		transferId: asString(data.transferId, createId("transfer")),
 		roomId: asString(data.roomId, defaults.roomId),
+		wireRoomId: typeof data.roomId === "string" ? data.roomId : "",
 		from: asString(data.from, "unknown"),
 		fromName: asString(data.fromName, asString(data.from, "Bilinmeyen")),
 		fileName: asString(data.fileName, "dosya"),
@@ -411,6 +460,10 @@ export function parseFileTransferItem(
 		sha256: asString(data.sha256, ""),
 		mode,
 		...(mode === "SECURE" ? { aesEngine } : {}),
+		...(senderPublicKeyBase64 ? { senderPublicKeyBase64 } : {}),
+		...(authorSignatureBase64 ? { authorSignatureBase64 } : {}),
+		...(totalChunks !== undefined ? { totalChunks } : {}),
+		authorVerification: "pending",
 		direction: "download",
 		status: "transferring",
 		progress: 0,

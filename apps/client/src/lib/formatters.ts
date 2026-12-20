@@ -184,8 +184,14 @@ export function formatHexGroups(hex: string, groupSize = 4): string {
 	return groups.join(" ");
 }
 
+/** Groups a lowercase/uppercase hex fingerprint into 4-character blocks. */
+export function formatFingerprintGroups(hex: string, groupSize = 4): string {
+	return formatHexGroups(hex, groupSize);
+}
+
 /** Unsigned 32-bit FNV-1a hash. */
-// not cryptographically secure, just for generating mock fingerprints
+// Not cryptographically secure; only for deterministic Inspector mock frames.
+// Security fingerprints are SHA-256 of the raw public key, never this hash.
 export function fnv1aHash(input: string): number {
 	let hash = 0x811c9dc5;
 	for (let index = 0; index < input.length; index += 1) {

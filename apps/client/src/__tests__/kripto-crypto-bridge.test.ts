@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
 import { describe, it } from "node:test";
 import {
 	bytesToHex,
@@ -8,6 +8,11 @@ import {
 } from "@kripto/crypto";
 import {
 	type AesEngine,
+	buildCertificateSigningBytes,
+	buildFileAuthorshipSigningBytes,
+	buildFileChunkAad,
+	buildHandshakeTranscriptBytes,
+	buildHkdfInfo,
 	KEY_EXCHANGE_METHODS,
 	type KeyExchangeMethod,
 	PROTOCOL_VERSION,
@@ -18,20 +23,97 @@ import type { RelayPushEvent } from "../transport/relay-adapter.ts";
 import { RpcSocket, type WebSocketLike } from "../transport/rpc-socket.ts";
 import { WsRelayAdapter } from "../transport/ws-relay-adapter.ts";
 
+async function generateTestKeyPair(): Promise<{
+	publicKey: CryptoKey;
+	privateKey: CryptoKey;
+	publicKeyBase64: string;
+}> {
+	const keyPair = (await crypto.subtle.generateKey(
+		{ name: "ECDSA", namedCurve: "P-256" },
+		true,
+		["sign", "verify"],
+	)) as CryptoKeyPair;
+	const raw = new Uint8Array(
+		await crypto.subtle.exportKey("raw", keyPair.publicKey),
+	);
+	return {
+		publicKey: keyPair.publicKey,
+		privateKey: keyPair.privateKey,
+		publicKeyBase64: bytesToBase64(raw),
+	};
+}
+
+async function signBase64(
+	privateKey: CryptoKey,
+	bytes: Uint8Array,
+): Promise<string> {
+	const sig = await crypto.subtle.sign(
+		{ name: "ECDSA", hash: "SHA-256" },
+		privateKey,
+		bytes as BufferSource,
+	);
+	return bytesToBase64(new Uint8Array(sig));
+}
+
+interface TestTrustMaterial {
+	caPublicKeyBase64: string;
+	certificate: {
+		version: 1;
+		subjectId: string;
+		role: "server";
+		publicKeyBase64: string;
+		issuedAt: number;
+		expiresAt: number;
+		issuer: string;
+		signatureBase64: string;
+	};
+	serverPrivateKey: CryptoKey;
+}
+
+async function createTestTrustMaterial(): Promise<TestTrustMaterial> {
+	const ca = await generateTestKeyPair();
+	const server = await generateTestKeyPair();
+	const body = {
+		version: 1 as const,
+		subjectId: "kripto-server-dev-1",
+		role: "server" as const,
+		publicKeyBase64: server.publicKeyBase64,
+		issuedAt: 1_767_225_600_000,
+		expiresAt: 2_082_758_400_000,
+		issuer: "Kripto Dev Root CA",
+	};
+	const signatureBase64 = await signBase64(
+		ca.privateKey,
+		buildCertificateSigningBytes(body),
+	);
+	return {
+		caPublicKeyBase64: ca.publicKeyBase64,
+		certificate: { ...body, signatureBase64 },
+		serverPrivateKey: server.privateKey,
+	};
+}
+
 class HandshakeMockSocket implements WebSocketLike {
 	public readyState = 0;
 	private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
 	private readonly orchestrator = new KeyExchangeOrchestrator();
+	public readonly trustPromise: Promise<TestTrustMaterial>;
 	private pendingServerState: unknown = null;
 	private pendingMethod: KeyExchangeMethod | null = null;
 	private pendingKeyGenMs = 0;
 	private pendingServerPubBytes = 0;
+	private pendingClientNonce: string | null = null;
+	private pendingServerNonce: string | null = null;
+	private pendingServerPublicKeyBase64: string | null = null;
 	public serverSessionKey: Uint8Array | null = null;
 	public readonly clientId: string;
+	/** Set false to simulate a corrupted transcript signature. */
+	public corruptTranscript = false;
 
-	constructor(url: string) {
+	constructor(url: string, trustPromise?: Promise<TestTrustMaterial>) {
 		const parsed = new URL(url);
 		this.clientId = parsed.searchParams.get("clientId") ?? "client";
+		this.trustPromise = trustPromise ?? createTestTrustMaterial();
 	}
 
 	public send(raw: string): void {
@@ -48,8 +130,17 @@ class HandshakeMockSocket implements WebSocketLike {
 		type: string;
 		data: Record<string, unknown>;
 	}): Promise<void> {
+		const trust = await this.trustPromise;
 		let data: unknown = { ok: true };
-		if (req.type === "session.set-mode") {
+		if (req.type === "session.profile") {
+			data = {
+				displayName: req.data.displayName,
+				avatarUrl: req.data.avatarUrl ?? "",
+				...(typeof req.data.publicKeyBase64 === "string"
+					? { publicKeyBase64: req.data.publicKeyBase64 }
+					: {}),
+			};
+		} else if (req.type === "session.set-mode") {
 			data = { mode: req.data.mode };
 		} else if (req.type === "handshake.server-key") {
 			const method = req.data.method as KeyExchangeMethod;
@@ -58,19 +149,30 @@ class HandshakeMockSocket implements WebSocketLike {
 			this.pendingKeyGenMs = performance.now() - started;
 			this.pendingServerState = init.state;
 			this.pendingMethod = method;
-			this.pendingServerPubBytes = init.serverPublicKey.byteLength;
+			this.pendingServerPubBytes = init.serverPublicKey.length;
+			this.pendingClientNonce = String(req.data.clientNonce);
+			this.pendingServerNonce = bytesToBase64(nodeRandomBytes(32));
+			this.pendingServerPublicKeyBase64 = bytesToBase64(init.serverPublicKey);
 			data = {
 				method,
-				serverPublicKey: bytesToBase64(init.serverPublicKey),
+				serverPublicKey: this.pendingServerPublicKeyBase64,
 				keyGenMs: this.pendingKeyGenMs,
+				serverNonce: this.pendingServerNonce,
+				serverCert: trust.certificate,
 			};
 		} else if (req.type === "handshake.complete") {
 			const method = req.data.method as KeyExchangeMethod;
-			const clientPayload = base64ToBytes(String(req.data.clientPayload));
+			const clientNonce = String(req.data.clientNonce);
+			const clientPayloadBase64 = bytesToBase64(
+				base64ToBytes(String(req.data.clientPayload)),
+			);
+			const clientPayload = base64ToBytes(clientPayloadBase64);
 			let state = this.pendingServerState;
 			let keyGenMs = this.pendingKeyGenMs;
 			let serverPayload: Uint8Array | null = null;
 			let serverPubBytes = this.pendingServerPubBytes;
+			let serverNonce = this.pendingServerNonce;
+			let serverPublicKeyBase64 = this.pendingServerPublicKeyBase64;
 
 			if (!this.orchestrator.requiresServerKeyRound(method)) {
 				const started = performance.now();
@@ -78,10 +180,16 @@ class HandshakeMockSocket implements WebSocketLike {
 				keyGenMs = performance.now() - started;
 				state = init.state;
 				serverPayload = init.serverPublicKey;
-				serverPubBytes = init.serverPublicKey.byteLength;
+				serverPubBytes = init.serverPublicKey.length;
+				serverNonce = bytesToBase64(nodeRandomBytes(32));
+				serverPublicKeyBase64 = bytesToBase64(init.serverPublicKey);
 			} else if (this.pendingMethod !== method) {
 				throw new Error("Unexpected server-key state mismatch");
 			}
+			if (this.orchestrator.requiresServerKeyRound(method)) {
+				assert.equal(clientNonce, this.pendingClientNonce);
+			}
+			assert.ok(serverNonce && serverPublicKeyBase64);
 
 			const started = performance.now();
 			const rawSecret = await this.orchestrator.completeServer(
@@ -89,12 +197,34 @@ class HandshakeMockSocket implements WebSocketLike {
 				clientPayload,
 				state,
 			);
+			const salt = new Uint8Array(64);
+			salt.set(base64ToBytes(clientNonce), 0);
+			salt.set(base64ToBytes(serverNonce), 32);
 			this.serverSessionKey = await this.orchestrator.deriveAesKey(
 				rawSecret,
-				this.clientId,
-				method,
+				salt,
+				buildHkdfInfo(method, this.clientId),
 			);
 			const exchangeMs = performance.now() - started;
+
+			const transcriptBytes = buildHandshakeTranscriptBytes({
+				method,
+				clientId: this.clientId,
+				clientNonce,
+				serverNonce,
+				serverPublicKeyBase64,
+				clientPayloadBase64,
+				serverCertSignatureBase64: trust.certificate.signatureBase64,
+			});
+			let transcriptSignature = await signBase64(
+				trust.serverPrivateKey,
+				transcriptBytes,
+			);
+			if (this.corruptTranscript) {
+				const corrupted = base64ToBytes(transcriptSignature);
+				corrupted[0] = (corrupted[0] ?? 0) ^ 0xff;
+				transcriptSignature = bytesToBase64(corrupted);
+			}
 			data = {
 				method,
 				serverPayload:
@@ -102,6 +232,9 @@ class HandshakeMockSocket implements WebSocketLike {
 				keyGenMs,
 				exchangeMs,
 				packetBytes: serverPubBytes + clientPayload.byteLength,
+				serverNonce,
+				serverCert: trust.certificate,
+				transcriptSignature,
 			};
 		}
 
@@ -168,7 +301,7 @@ class HandshakeMockSocket implements WebSocketLike {
 
 describe("createKriptoCryptoBridge", () => {
 	for (const method of KEY_EXCHANGE_METHODS) {
-		it(`completes ${method} handshake and derives identical 16-byte AES key`, async () => {
+		it(`completes ${method} signed handshake and derives identical 16-byte AES key`, async () => {
 			let latestSocket: HandshakeMockSocket | null = null;
 			class TrackedSocket extends HandshakeMockSocket {
 				constructor(url: string) {
@@ -187,7 +320,10 @@ describe("createKriptoCryptoBridge", () => {
 			socket.simulateOpen();
 			await connectPromise;
 
-			const bridge = createKriptoCryptoBridge();
+			const trust = await socket.trustPromise;
+			const bridge = createKriptoCryptoBridge({
+				trustedRootPublicKeyBase64: trust.caPublicKeyBase64,
+			});
 			const result = await bridge.handshake.startHandshake({
 				method,
 				rpc,
@@ -198,22 +334,34 @@ describe("createKriptoCryptoBridge", () => {
 			assert.equal(result.sessionKeyHex, bytesToHex(socket.serverSessionKey));
 			assert.equal(result.metrics.method, method);
 			assert.ok(result.metrics.packetBytes > 0);
+			assert.equal(result.trust.subjectId, "kripto-server-dev-1");
+			assert.equal(result.trust.issuer, "Kripto Dev Root CA");
+			assert.match(result.trust.fingerprintHex, /^[0-9a-f]{64}$/);
 
 			// Round-trip messages & chunks across MANUAL and LIBRARY engines (including cross-engine)
 			const engines: AesEngine[] = ["MANUAL", "LIBRARY"];
 			for (const encEngine of engines) {
 				for (const decEngine of engines) {
+					const messageId = `m-${method}-${encEngine}-${decEngine}`;
 					const encryptedMsg = await bridge.messages.encryptMessage({
 						plaintext: `Türkçe şifreli mesaj (${method} / ${encEngine}->${decEngine})`,
 						mode: "SECURE",
 						aesEngine: encEngine,
+						messageId,
+						roomId: "oda-1",
+						from: socket.clientId,
 					});
-					assert.ok(encryptedMsg.iv);
+					assert.ok(encryptedMsg.nonce);
+					assert.equal(typeof encryptedMsg.seq, "number");
 					const decryptedMsg = await bridge.messages.decryptMessage({
-						iv: encryptedMsg.iv,
+						nonce: encryptedMsg.nonce,
+						seq: encryptedMsg.seq,
 						payload: encryptedMsg.payload,
 						mode: "SECURE",
 						aesEngine: decEngine,
+						messageId,
+						roomId: "oda-1",
+						from: socket.clientId,
 					});
 					assert.equal(
 						decryptedMsg,
@@ -221,42 +369,106 @@ describe("createKriptoCryptoBridge", () => {
 					);
 
 					const chunk = new Uint8Array(1024).map((_, i) => (i * 17 + 9) & 0xff);
+					const chunkIndex =
+						encEngine === "MANUAL" && decEngine === "MANUAL" ? 0 : 1;
 					const encChunk = await bridge.files.encryptChunk({
 						chunk,
 						mode: "SECURE",
 						aesEngine: encEngine,
+						transferId: `tr-${method}`,
+						chunkIndex,
+						roomId: "oda-1",
 					});
 					const decChunk = await bridge.files.decryptChunk({
-						iv: encChunk.iv,
+						nonce: encChunk.nonce,
+						seq: encChunk.seq,
 						payloadBase64: encChunk.payloadBase64,
 						mode: "SECURE",
 						aesEngine: decEngine,
+						transferId: `tr-${method}`,
+						chunkIndex,
+						roomId: "oda-1",
 					});
 					assert.deepEqual(decChunk, chunk);
 				}
 			}
 
-			// Corrupt ciphertext / IV must throw
+			// Corrupt nonce must throw DECRYPT_FAILED
 			const validMsg = await bridge.messages.encryptMessage({
 				plaintext: "tamper test",
 				mode: "SECURE",
 				aesEngine: "LIBRARY",
+				messageId: "m-tamper",
+				roomId: null,
+				from: socket.clientId,
 			});
-			assert.ok(validMsg.iv);
-			const tamperedIv = base64ToBytes(validMsg.iv);
-			tamperedIv[15] = (tamperedIv[15] ?? 0) ^ 0xff;
+			assert.ok(validMsg.nonce);
+			const tamperedNonce = base64ToBytes(validMsg.nonce);
+			tamperedNonce[11] = (tamperedNonce[11] ?? 0) ^ 0xff;
 			await assert.rejects(() =>
 				bridge.messages.decryptMessage({
-					iv: bytesToBase64(tamperedIv),
+					nonce: bytesToBase64(tamperedNonce),
+					seq: validMsg.seq,
 					payload: validMsg.payload,
 					mode: "SECURE",
 					aesEngine: "LIBRARY",
+					messageId: "m-tamper",
+					roomId: "",
+					from: socket.clientId,
 				}),
 			);
 
 			rpc.disconnect();
 		});
 	}
+
+	it("rejects a corrupted transcript signature without installing a key", async () => {
+		let latestSocket: HandshakeMockSocket | null = null;
+		class TrackedSocket extends HandshakeMockSocket {
+			constructor(url: string) {
+				super(url);
+				latestSocket = this;
+				this.corruptTranscript = true;
+			}
+		}
+		const rpc = new RpcSocket({ WebSocketImpl: TrackedSocket });
+		const connectPromise = rpc.connect(
+			"ws://relay.test/?clientId=client-corrupt",
+		);
+		assert.ok(latestSocket);
+		const socket = latestSocket as HandshakeMockSocket;
+		socket.simulateOpen();
+		await connectPromise;
+
+		const trust = await socket.trustPromise;
+		const bridge = createKriptoCryptoBridge({
+			trustedRootPublicKeyBase64: trust.caPublicKeyBase64,
+		});
+		await assert.rejects(
+			bridge.handshake.startHandshake({
+				method: "ECDH",
+				rpc,
+				clientId: socket.clientId,
+			}),
+			(error: unknown) => {
+				assert.ok(error instanceof Error);
+				assert.equal((error as { code?: string }).code, "INVALID_SIGNATURE");
+				return true;
+			},
+		);
+		await assert.rejects(
+			bridge.messages.encryptMessage({
+				plaintext: "x",
+				mode: "SECURE",
+				aesEngine: "LIBRARY",
+				messageId: "m-after-fail",
+				roomId: null,
+				from: socket.clientId,
+			}),
+			/el sıkışma tamamlanmalıdır/,
+		);
+		rpc.disconnect();
+	});
 
 	it("computes real SHA-256 digest via CipherEngine WebCrypto", async () => {
 		const bridge = createKriptoCryptoBridge();
@@ -270,44 +482,94 @@ describe("createKriptoCryptoBridge", () => {
 
 describe("FileTransferService active SHA-256 verification and file.available status", () => {
 	it("marks file.available as pending, verifies matching SHA-256, and rejects mismatched SHA-256", async () => {
+		const trustMaterial = await createTestTrustMaterial();
+		const trustPromise = Promise.resolve(trustMaterial);
 		let latestSocket: HandshakeMockSocket | null = null;
 		class TrackedSocket extends HandshakeMockSocket {
 			constructor(url: string) {
-				super(url);
+				super(url, trustPromise);
 				latestSocket = this;
 			}
 		}
-		const bridge = createKriptoCryptoBridge();
-		const adapter = new WsRelayAdapter({
-			cryptoBridge: bridge,
+		const bridge2 = createKriptoCryptoBridge({
+			trustedRootPublicKeyBase64: trustMaterial.caPublicKeyBase64,
+		});
+		const adapter2 = new WsRelayAdapter({
+			cryptoBridge: bridge2,
 			webSocketUrl: "ws://relay.test/",
 			WebSocketImpl: TrackedSocket,
 		});
+		const events2: RelayPushEvent[] = [];
+		adapter2.onEvent((e) => events2.push(e));
+		const senderIdentity = await generateTestKeyPair();
 
-		const events: RelayPushEvent[] = [];
-		adapter.onEvent((e) => events.push(e));
-
-		const connectPromise = adapter.connect({
+		const connect2 = adapter2.connect({
 			clientId: "receiver-1",
 			displayName: "Alıcı",
 			mode: "SECURE",
 			method: "ECDH",
 		});
 		assert.ok(latestSocket);
-		const socket = latestSocket as HandshakeMockSocket;
-		socket.simulateOpen();
-		await connectPromise;
+		const socket2 = latestSocket as HandshakeMockSocket;
+		socket2.simulateOpen();
+		await connect2;
+		assert.ok(socket2.serverSessionKey);
+		const serverKey = socket2.serverSessionKey;
 
-		assert.ok(socket.serverSessionKey);
 		const serverCipher = new CipherEngine("MANUAL");
 		const fileBytes = new Uint8Array(2048).map((_, i) => (i * 7 + 1) & 0xff);
 		const realSha = createHash("sha256").update(fileBytes).digest("hex");
 
+		async function signedFields(transferId: string, fileName: string) {
+			const authorSignatureBase64 = await signBase64(
+				senderIdentity.privateKey,
+				buildFileAuthorshipSigningBytes({
+					transferId,
+					roomId: "room-1",
+					from: "sender-1",
+					fileName,
+					mimeType: "application/pdf",
+					sizeBytes: fileBytes.length,
+					totalChunks: 1,
+					sha256: realSha,
+				}),
+			);
+			return {
+				from: "sender-1",
+				senderPublicKeyBase64: senderIdentity.publicKeyBase64,
+				authorSignatureBase64,
+			};
+		}
+
+		let serverSeq = 0;
+		async function encryptServerChunk(plain: Uint8Array, transferId: string) {
+			const nonce = serverCipher.generateNonce();
+			const aad = buildFileChunkAad({
+				transferId,
+				chunkIndex: 0,
+				roomId: "room-1",
+				seq: serverSeq,
+			});
+			const combined = await serverCipher.encrypt(
+				plain,
+				serverKey as Uint8Array,
+				nonce,
+				aad,
+				"LIBRARY",
+			);
+			const seq = serverSeq;
+			serverSeq += 1;
+			return {
+				nonce: bytesToBase64(nonce),
+				seq,
+				payload: bytesToBase64(combined),
+			};
+		}
+
 		// 1. file.available emits status: "pending"
-		socket.simulatePush("file.available", {
+		socket2.simulatePush("file.available", {
 			transferId: "tf-ok",
 			roomId: "room-1",
-			from: "sender-1",
 			fromName: "Gönderen",
 			fileName: "dokuman.pdf",
 			mimeType: "application/pdf",
@@ -315,20 +577,16 @@ describe("FileTransferService active SHA-256 verification and file.available sta
 			totalChunks: 1,
 			sha256: realSha,
 			mode: "SECURE",
+			...(await signedFields("tf-ok", "dokuman.pdf")),
 		});
-		const avail = events.find((e) => e.type === "file.available");
+		const avail = events2.find((e) => e.type === "file.available");
 		assert.ok(avail && avail.type === "file.available");
 		assert.equal(avail.transfer.status, "pending");
 
 		// 2. Matching download succeeds
-		const okDownload = adapter.downloadFile("room-1", "tf-ok");
-		const ivOk = serverCipher.generateIv();
-		const encOk = await serverCipher.encrypt(
-			fileBytes,
-			socket.serverSessionKey,
-			ivOk,
-		);
-		socket.simulatePush("file.start", {
+		const okDownload = adapter2.downloadFile("room-1", "tf-ok");
+		const encOk = await encryptServerChunk(fileBytes, "tf-ok");
+		socket2.simulatePush("file.start", {
 			transferId: "tf-ok",
 			roomId: "room-1",
 			fileName: "dokuman.pdf",
@@ -337,30 +595,28 @@ describe("FileTransferService active SHA-256 verification and file.available sta
 			totalChunks: 1,
 			sha256: realSha,
 			mode: "SECURE",
+			...(await signedFields("tf-ok", "dokuman.pdf")),
 		});
-		socket.simulatePush("file.chunk", {
+		socket2.simulatePush("file.chunk", {
 			transferId: "tf-ok",
+			roomId: "room-1",
 			chunkIndex: 0,
-			iv: bytesToBase64(ivOk),
-			payload: bytesToBase64(encOk),
+			nonce: encOk.nonce,
+			seq: encOk.seq,
+			payload: encOk.payload,
 		});
-		socket.simulatePush("file.end", { transferId: "tf-ok", sha256: realSha });
+		socket2.simulatePush("file.end", { transferId: "tf-ok", sha256: realSha });
 
 		const blob = await okDownload;
 		assert.ok(blob);
 		assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), fileBytes);
 
 		// 3. Tampered payload / wrong SHA-256 rejects download with null Blob + errorReason
-		const badDownload = adapter.downloadFile("room-1", "tf-bad");
-		const ivBad = serverCipher.generateIv();
+		const badDownload = adapter2.downloadFile("room-1", "tf-bad");
 		const wrongBytes = new Uint8Array(fileBytes);
 		wrongBytes[0] = (wrongBytes[0] ?? 0) ^ 0xff;
-		const encBad = await serverCipher.encrypt(
-			wrongBytes,
-			socket.serverSessionKey,
-			ivBad,
-		);
-		socket.simulatePush("file.start", {
+		const encBad = await encryptServerChunk(wrongBytes, "tf-bad");
+		socket2.simulatePush("file.start", {
 			transferId: "tf-bad",
 			roomId: "room-1",
 			fileName: "bozuk.pdf",
@@ -369,24 +625,49 @@ describe("FileTransferService active SHA-256 verification and file.available sta
 			totalChunks: 1,
 			sha256: realSha,
 			mode: "SECURE",
+			...(await signedFields("tf-bad", "bozuk.pdf")),
 		});
-		socket.simulatePush("file.chunk", {
+		socket2.simulatePush("file.chunk", {
 			transferId: "tf-bad",
+			roomId: "room-1",
 			chunkIndex: 0,
-			iv: bytesToBase64(ivBad),
-			payload: bytesToBase64(encBad),
+			nonce: encBad.nonce,
+			seq: encBad.seq,
+			payload: encBad.payload,
 		});
-		socket.simulatePush("file.end", { transferId: "tf-bad", sha256: realSha });
+		socket2.simulatePush("file.end", { transferId: "tf-bad", sha256: realSha });
 
 		const badBlob = await badDownload;
 		assert.equal(badBlob, null);
-		const failEvent = events.find(
+		const failEvent = events2.find(
 			(e) => e.type === "file.complete" && e.transferId === "tf-bad",
 		);
 		assert.ok(failEvent && failEvent.type === "file.complete");
 		assert.equal(failEvent.blob, null);
 		assert.match(failEvent.errorReason ?? "", /SHA-256/);
 
-		await adapter.disconnect();
+		// 4. Missing authorship signature blocks the download by default
+		const missingDownload = adapter2.downloadFile("room-1", "tf-missing");
+		socket2.simulatePush("file.start", {
+			transferId: "tf-missing",
+			roomId: "room-1",
+			from: "sender-1",
+			fromName: "Gönderen",
+			fileName: "imzasiz.pdf",
+			mimeType: "application/pdf",
+			sizeBytes: fileBytes.length,
+			totalChunks: 1,
+			sha256: realSha,
+			mode: "SECURE",
+		});
+		assert.equal(await missingDownload, null);
+		const missingEvent = events2.find(
+			(e) =>
+				e.type === "file.author-verification" && e.transferId === "tf-missing",
+		);
+		assert.ok(missingEvent && missingEvent.type === "file.author-verification");
+		assert.equal(missingEvent.status, "missing");
+
+		await adapter2.disconnect();
 	});
 });

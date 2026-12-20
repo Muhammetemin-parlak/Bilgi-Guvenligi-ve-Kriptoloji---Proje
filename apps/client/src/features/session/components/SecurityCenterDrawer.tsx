@@ -4,7 +4,15 @@ import type {
 	SecurityMode,
 } from "@kripto/protocol";
 import { useSelector } from "@tanstack/react-store";
-import { AlertTriangle, Eye, EyeOff, RefreshCw } from "lucide-react";
+import {
+	AlertTriangle,
+	Eye,
+	EyeOff,
+	KeyRound,
+	RefreshCw,
+	ShieldAlert,
+	ShieldCheck,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import {
 	setSecurityCenterOpen,
@@ -25,7 +33,11 @@ import {
 	KEY_EXCHANGE_SPECS,
 	SECURITY_MODE_SHORT_LABELS,
 } from "@/lib/crypto-labels";
-import { formatHexGroups, formatTime } from "@/lib/formatters";
+import {
+	formatFingerprintGroups,
+	formatHexGroups,
+	formatTime,
+} from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import {
 	requestKeyExchange,
@@ -84,6 +96,19 @@ export function SecurityCenterDrawer({
 	const sessionKeyHex = useSelector(
 		sessionStore,
 		(state) => state.sessionKeyHex,
+	);
+	const serverTrust = useSelector(sessionStore, (state) => state.serverTrust);
+	const handshakeError = useSelector(
+		sessionStore,
+		(state) => state.handshakeError,
+	);
+	const keyFingerprintHex = useSelector(
+		sessionStore,
+		(state) => state.keyFingerprintHex,
+	);
+	const publicKeyBase64 = useSelector(
+		sessionStore,
+		(state) => state.publicKeyBase64,
 	);
 
 	const activeRoomId = useActiveRoomId();
@@ -300,6 +325,105 @@ export function SecurityCenterDrawer({
 							/>
 						</dl>
 					</div>
+
+					<section className="space-y-3 border-t border-border pt-5">
+						<h3 className="text-sm font-medium text-foreground">
+							Sunucu Kimliği
+						</h3>
+						{serverTrust ? (
+							<div className="space-y-2.5 rounded-xl border border-border bg-surface-2/60 p-3 text-[13px]">
+								<p className="inline-flex items-center gap-1.5 font-medium text-success">
+									<ShieldCheck className="h-4 w-4" />
+									Sertifika: Doğrulandı
+								</p>
+								<dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5">
+									<StatRow label="Veren" value={serverTrust.issuer} />
+									<StatRow label="Konu" value={serverTrust.subjectId} />
+									<StatRow
+										label="Geçerlilik Bitişi"
+										value={new Date(serverTrust.expiresAt).toLocaleDateString(
+											"tr-TR",
+										)}
+									/>
+								</dl>
+								<div className="flex items-start justify-between gap-2">
+									<p
+										className="font-mono text-[11px] break-all text-muted-foreground"
+										title={serverTrust.fingerprintHex}
+									>
+										{formatFingerprintGroups(serverTrust.fingerprintHex)}
+									</p>
+									<CopyButton
+										value={serverTrust.fingerprintHex}
+										label="Sunucu parmak izini kopyala"
+										iconOnly
+										variant="plain"
+										className="h-6 w-6 shrink-0"
+									/>
+								</div>
+								<p className="text-muted-foreground">
+									Sertifika ve el sıkışma imzası ECDSA P-256 ile doğrulandı.
+								</p>
+							</div>
+						) : handshakeError ? (
+							<div className="space-y-1.5 rounded-xl border border-danger/40 bg-danger/10 p-3 text-[13px]">
+								<p className="inline-flex items-center gap-1.5 font-medium text-danger">
+									<ShieldAlert className="h-4 w-4" />
+									Güvenli el sıkışma doğrulanamadı
+								</p>
+								<p className="text-foreground/90">{handshakeError}</p>
+								<p className="text-muted-foreground">
+									Bu oturumda trafik şifrelenmedi; bağlantı kapatıldı.
+								</p>
+							</div>
+						) : (
+							<p className="text-[13px] text-muted-foreground">
+								Sunucu kimliği yalnızca güvenli el sıkışmada doğrulanır.
+							</p>
+						)}
+					</section>
+
+					<section className="space-y-3 border-t border-border pt-5">
+						<h3 className="text-sm font-medium text-foreground">
+							Cihaz Kimliğim
+						</h3>
+						<div className="space-y-2.5 rounded-xl border border-border bg-surface-2/60 p-3 text-[13px]">
+							<p className="inline-flex items-center gap-1.5 text-muted-foreground">
+								<KeyRound className="h-3.5 w-3.5" />
+								ECDSA P-256 · kalıcı cihaz kimliği
+							</p>
+							{keyFingerprintHex ? (
+								<div className="flex items-start justify-between gap-2">
+									<p
+										className="font-mono text-[11px] break-all text-foreground"
+										title={keyFingerprintHex}
+									>
+										{formatFingerprintGroups(keyFingerprintHex)}
+									</p>
+									<CopyButton
+										value={keyFingerprintHex}
+										label="Cihaz parmak izini kopyala"
+										iconOnly
+										variant="plain"
+										className="h-6 w-6 shrink-0"
+									/>
+								</div>
+							) : (
+								<p className="text-muted-foreground">
+									Cihaz kimliği bağlantı sırasında oluşturulur.
+								</p>
+							)}
+							<p className="text-muted-foreground">
+								{publicKeyBase64
+									? "Açık anahtarınız sunucuya kayıtlıdır; dosya yazar imzalarınız bu kimlikle üretilir."
+									: "Açık anahtarınız bağlantıda sunucuya kaydedilir."}
+							</p>
+							<p className="text-muted-foreground">
+								Özel anahtar tarayıcıda dışa aktarılamaz biçimde saklanır. Site
+								verisi temizlenirse yeni bir cihaz kimliği oluşur.
+							</p>
+						</div>
+					</section>
 				</div>
 			</DrawerContent>
 		</Drawer>

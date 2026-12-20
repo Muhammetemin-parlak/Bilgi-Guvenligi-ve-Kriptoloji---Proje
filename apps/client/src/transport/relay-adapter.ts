@@ -39,6 +39,7 @@ export interface RelayClientPresence {
 	name: string;
 	secure: boolean;
 	method: KeyExchangeMethod | null;
+	publicKeyBase64?: string;
 }
 
 export interface HistoryCursor {
@@ -81,8 +82,16 @@ export type RelayPushEvent =
 			type: "file.chunk";
 			transferId: string;
 			chunkIndex: number;
-			iv: string | null;
+			nonce: string | null;
+			seq: number | null;
 			chunk: Uint8Array;
+	  }
+	| {
+			type: "file.author-verification";
+			transferId: string;
+			status: "verified" | "invalid" | "missing";
+			errorReason?: string;
+			senderFingerprintHex?: string;
 	  }
 	| {
 			type: "file.complete";
@@ -104,6 +113,8 @@ export interface RelayClientAdapter {
 	getStatus(): SessionStatus;
 	getHandshakeMetrics?(): HandshakeMetrics | null;
 	getSessionKeyHex?(): string | null;
+	getServerTrust?(): import("./crypto-bridge.ts").ServerTrustInfo | null;
+	getClientPublicKeyBase64?(): string | null;
 	hasSessionKey?(): boolean;
 	connect(params: RelayConnectParams): Promise<void>;
 	disconnect(): Promise<void>;
