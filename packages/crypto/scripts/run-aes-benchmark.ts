@@ -11,7 +11,7 @@ const rows = await benchmarkAes(undefined, RUNS, WARMUP);
 
 const cpu = os.cpus()[0]?.model ?? "bilinmiyor";
 const markdown = [
-	"# Manuel AES-128-CBC ve WebCrypto AES-128-CBC Karşılaştırması",
+	"# Manuel AES-128-GCM ve WebCrypto AES-128-GCM Karşılaştırması",
 	"",
 	`- Tarih: ${new Date().toISOString()}`,
 	`- Ölçüm sayısı: ${RUNS} (ısınma: ${WARMUP}, ölçüme dahil değil)`,
@@ -23,14 +23,16 @@ const markdown = [
 	"",
 	`- Açık metin: \`${comparison.plaintextUtf8}\``,
 	`- Anahtar (hex): \`${comparison.keyHex}\``,
-	`- IV (hex): \`${comparison.ivHex}\``,
-	`- Manuel AES çıktısı (hex): \`${comparison.manualHex}\``,
-	`- WebCrypto AES çıktısı (hex): \`${comparison.libraryHex}\``,
+	`- Nonce (hex, 12 bayt): \`${comparison.nonceHex}\``,
+	`- AAD: \`${comparison.aadUtf8}\``,
+	`- Manuel AES-GCM çıktısı (şifreli veri + 16 bayt etiket, hex): \`${comparison.manualHex}\``,
+	`- WebCrypto AES-GCM çıktısı (şifreli veri + 16 bayt etiket, hex): \`${comparison.libraryHex}\``,
 	`- Sonuç: ${comparison.identical ? "**BİREBİR AYNI**" : "**FARKLI**"}`,
 	"",
 	"## 2. Hız karşılaştırması",
 	"",
 	"Değerler `ortalama ± standart sapma` biçimindedir. 64 KiB, protokoldeki dosya parça boyutudur.",
+	"Şifreleme süresi etiket üretimini (GHASH), çözme süresi etiket doğrulamasını da içerir.",
 	"",
 	formatAesTable(rows),
 	"",

@@ -11,6 +11,7 @@
     "test": "node --test --experimental-strip-types \"src/**/__tests__/*.test.ts\"",
     "benchmark": "node --experimental-strip-types scripts/run-benchmark.ts",
     "benchmark:aes": "node --experimental-strip-types scripts/run-aes-benchmark.ts",
+    "trust:generate": "node --experimental-strip-types scripts/run-trust-generate.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

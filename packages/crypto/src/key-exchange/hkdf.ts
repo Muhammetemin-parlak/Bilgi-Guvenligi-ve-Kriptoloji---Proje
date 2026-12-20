@@ -1,8 +1,13 @@
 import { getSubtleCrypto, toBufferSource, utf8 } from "../common/bytes.ts";
-import { AES_KEY_LENGTH_BYTES, HKDF_INFO_PREFIX } from "../common/constants.ts";
-import type { KeyExchangeMethod } from "./types.ts";
+import {
+	AES_KEY_LENGTH_BYTES,
+	HANDSHAKE_NONCE_LENGTH_BYTES,
+} from "../common/constants.ts";
 
 const MAX_HKDF_SHA256_BYTES = 255 * 32;
+
+/** Oturum anahtarının tuzu: clientNonce (32 B) || serverNonce (32 B) = 64 bayt. */
+export const SESSION_KEY_SALT_LENGTH_BYTES = HANDSHAKE_NONCE_LENGTH_BYTES * 2;
 
 /**
  * Generic HKDF-SHA256 derivation (RFC 5869) accepting arbitrary salt, domain-separation
@@ -41,22 +46,30 @@ export async function deriveHkdfBytes(
 }
 
 /**
- * Ham ortak sırdan (rawSecret) 16 baytlık AES-128 anahtarı türetir (HKDF-SHA256, RFC 5869).
+ * Ham ortak sırdan (rawSecret) 16 baytlık AES-128-GCM oturum anahtarı türetir (HKDF-SHA256, RFC 5869).
  *
  *   IKM  = rawSecret
- *   Salt = UTF-8(saltOrClientId)
- *   Info = UTF-8("secure-chat-v1:" + method)
+ *   Salt = clientNonce (32 B) || serverNonce (32 B)      -- ham bayt, 64 bayt
+ *   Info = protokolün buildHkdfInfo(method, clientId) çıktısı,
+ *          örn. "kripto-v1:enc:ECDH:client-1"            -- yöntem ve oturumu etikete bağlar
  *   L    = 16 bayt
+ *
+ * Tuz her oturumda iki tarafın da KATKI yaptığı taze rastgele değerdir; böylece aynı ortak sır
+ * (örn. sabit bir RSA/DH değeri) farklı oturumlarda farklı anahtar verir ve tek taraf anahtarı
+ * tek başına belirleyemez. Eski "secure-chat-v1:" öneki ve clientId tuzu kaldırıldı.
  */
 export async function deriveAesKey(
 	rawSecret: Uint8Array,
-	saltOrClientId: string | Uint8Array,
-	method: KeyExchangeMethod,
+	salt: Uint8Array,
+	info: string | Uint8Array,
 ): Promise<Uint8Array> {
-	return deriveHkdfBytes(
-		rawSecret,
-		saltOrClientId,
-		`${HKDF_INFO_PREFIX}${method}`,
-		AES_KEY_LENGTH_BYTES,
-	);
+	if (!(salt instanceof Uint8Array) || salt.length !== SESSION_KEY_SALT_LENGTH_BYTES) {
+		throw new RangeError(
+			`HKDF tuzu clientNonce||serverNonce olmalı: tam ${SESSION_KEY_SALT_LENGTH_BYTES} ham bayt`,
+		);
+	}
+	if (info.length === 0) {
+		throw new RangeError("HKDF info alanı boş olamaz (alan ayrımı için gereklidir)");
+	}
+	return deriveHkdfBytes(rawSecret, salt, info, AES_KEY_LENGTH_BYTES);
 }

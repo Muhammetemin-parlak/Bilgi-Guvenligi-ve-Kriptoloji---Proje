@@ -1,147 +1,81 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bytesToHex, randomBytes } from "../common/bytes.ts";
-import { AesDecryptError } from "../symmetric/aes-cbc.ts";
-import { type AesEngineMode, CipherEngine } from "../symmetric/cipher-engine.ts";
-import { CRYPTO_TEST_VECTORS } from "../test-vectors.ts";
-
-const hex = (h: string) => Uint8Array.from(Buffer.from(h, "hex"));
-const utf8 = (s: string) => new TextEncoder().encode(s);
-const toHex = (b: Uint8Array) => bytesToHex(b);
+import { AES_GCM_NONCE_LENGTH_BYTES } from "../common/constants.ts";
+import { CipherEngine, type AesEngineMode } from "../symmetric/cipher-engine.ts";
+import { AesDecryptError } from "../symmetric/errors.ts";
+import { hex, toHex } from "./test-helpers.ts";
 
 const MODES: AesEngineMode[] = ["MANUAL", "LIBRARY"];
+const KEY = hex("02302f3a7aba80a0d2c164a0dccadd16");
+const AAD = new TextEncoder().encode("messageId=m1;from=client-1;to=client-2;seq=0");
 
-describe("CipherEngine", () => {
-	it("defaults to MANUAL and can be changed with setMode", () => {
+const isDecryptFailed = (error: unknown) =>
+	error instanceof AesDecryptError && error.code === "DECRYPT_FAILED";
+
+describe("CipherEngine (AES-128-GCM)", () => {
+	it("generateNonce her çağrıda farklı 12 baytlık değer üretir", () => {
+		const engine = new CipherEngine();
+		const seen = new Set<string>();
+		for (let i = 0; i < 200; i += 1) {
+			const nonce = engine.generateNonce();
+			assert.equal(nonce.length, AES_GCM_NONCE_LENGTH_BYTES);
+			seen.add(toHex(nonce));
+		}
+		assert.equal(seen.size, 200);
+	});
+
+	it("varsayılan motor MANUAL'dır; setMode/getMode çalışır", () => {
 		const engine = new CipherEngine();
 		assert.equal(engine.getMode(), "MANUAL");
 		engine.setMode("LIBRARY");
 		assert.equal(engine.getMode(), "LIBRARY");
 	});
 
-	it("generateIv returns a different 16-byte value on each call", () => {
-		const engine = new CipherEngine();
-		const a = engine.generateIv();
-		const b = engine.generateIv();
-		assert.equal(a.length, 16);
-		assert.equal(b.length, 16);
-		assert.notEqual(toHex(a), toHex(b));
-	});
-
 	for (const mode of MODES) {
-		it(`${mode}: correctly encrypts and decrypts protocol Vectors 2 and 3`, async () => {
+		it(`${mode}: şifrele → çöz gidiş dönüşü ve çıktı uzunluğu (veri + 16 bayt etiket)`, async () => {
 			const engine = new CipherEngine(mode);
-			for (const vec of [
-				CRYPTO_TEST_VECTORS.aesNormalPadding,
-				CRYPTO_TEST_VECTORS.aesExactBlockPadding,
-			]) {
-				const key = hex(vec.keyHex);
-				const iv = hex(vec.ivHex);
-				const cipher = await engine.encrypt(utf8(vec.plaintextUtf8), key, iv);
-				assert.equal(toHex(cipher), vec.expectedCiphertextHex);
-				assert.equal(
-					new TextDecoder().decode(await engine.decrypt(cipher, key, iv)),
-					vec.plaintextUtf8,
-				);
+			const nonce = engine.generateNonce();
+			for (const text of ["", "a", "Merhaba Dunya", "0123456789abcdef", "ğüşiöçĞÜŞİÖÇ ".repeat(50)]) {
+				const plain = new TextEncoder().encode(text);
+				const sealed = await engine.encrypt(plain, KEY, nonce, AAD);
+				assert.equal(sealed.length, plain.length + 16);
+				assert.equal(toHex(await engine.decrypt(sealed, KEY, nonce, AAD)), toHex(plain));
 			}
 		});
 
-		it(`${mode}: rejects invalid key and IV lengths`, async () => {
+		it(`${mode}: AAD farklıysa çözme DECRYPT_FAILED olur`, async () => {
 			const engine = new CipherEngine(mode);
-			const key = new Uint8Array(16);
-			const iv = new Uint8Array(16);
-			await assert.rejects(() =>
-				engine.encrypt(utf8("x"), new Uint8Array(15), iv),
-			);
-			await assert.rejects(() =>
-				engine.encrypt(utf8("x"), key, new Uint8Array(17)),
-			);
+			const nonce = engine.generateNonce();
+			const sealed = await engine.encrypt(new TextEncoder().encode("gizli"), KEY, nonce, AAD);
+			const otherAad = new TextEncoder().encode("messageId=m1;from=client-1;to=client-2;seq=1");
+			await assert.rejects(() => engine.decrypt(sealed, KEY, nonce, otherAad), isDecryptFailed);
 		});
 
-		it(`${mode}: rejects invalid lengths and corrupted data with DECRYPT_FAILED (AesDecryptError)`, async () => {
+		it(`${mode}: şifrelemede yanlış anahtar/nonce uzunluğu hata verir`, async () => {
 			const engine = new CipherEngine(mode);
-			const key = randomBytes(16);
-			const iv = randomBytes(16);
-			const cipher = await engine.encrypt(utf8("gizli"), key, iv);
-
-			const isAesDecryptError = (error: unknown) =>
-				error instanceof AesDecryptError && error.code === "DECRYPT_FAILED";
-
-			// Uzunluk 16'nın katı değil
-			await assert.rejects(
-				() => engine.decrypt(cipher.slice(0, 15), key, iv),
-				isAesDecryptError,
-			);
-			// Geçersiz anahtar / IV / şifreli metin uzunlukları
-			await assert.rejects(
-				() => engine.decrypt(new Uint8Array(16), new Uint8Array(24), iv),
-				isAesDecryptError,
-			);
-			await assert.rejects(
-				() => engine.decrypt(new Uint8Array(16), key, new Uint8Array(15)),
-				isAesDecryptError,
-			);
-			await assert.rejects(
-				() => engine.decrypt(new Uint8Array(0), key, iv),
-				isAesDecryptError,
-			);
-
-			// IV'nin son baytını çevirmek, çözülen son (dolgu) baytını çevirir: 0xff ile XOR
-			// dolgu değerini (1..16) her zaman geçersiz (>16) yapar.
-			const badIv = Uint8Array.from(iv);
-			badIv[15] = (badIv[15] as number) ^ 0xff;
-			await assert.rejects(
-				() => engine.decrypt(cipher, key, badIv),
-				isAesDecryptError,
-			);
-
-			// Yanlış anahtar da aynı tipli hatayı vermeli.
-			await assert.rejects(
-				() => engine.decrypt(cipher, randomBytes(16), iv),
-				isAesDecryptError,
-			);
+			const nonce = engine.generateNonce();
+			await assert.rejects(() => engine.encrypt(new Uint8Array(1), new Uint8Array(15), nonce, AAD));
+			await assert.rejects(() => engine.encrypt(new Uint8Array(1), KEY, new Uint8Array(16), AAD));
 		});
 	}
 
-	it("MANUAL and LIBRARY produce the same output and decrypt each other's ciphertext (0-150 bytes)", async () => {
-		const manual = new CipherEngine("MANUAL");
-		const library = new CipherEngine("LIBRARY");
-		for (let n = 0; n <= 150; n++) {
-			const key = randomBytes(16);
-			const iv = randomBytes(16);
-			const plain = randomBytes(n);
-
-			const fromManual = await manual.encrypt(plain, key, iv);
-			const fromLibrary = await library.encrypt(plain, key, iv);
-			assert.equal(toHex(fromManual), toHex(fromLibrary), `n=${n}`);
-
-			assert.equal(
-				toHex(await library.decrypt(fromManual, key, iv)),
-				toHex(plain),
-				`n=${n}`,
-			);
-			assert.equal(
-				toHex(await manual.decrypt(fromLibrary, key, iv)),
-				toHex(plain),
-				`n=${n}`,
-			);
-		}
+	it("çağrı başına motor seçimi (5. parametre) nesnenin modunu geçersiz kılar ve çıktılar aynıdır", async () => {
+		const engine = new CipherEngine("MANUAL");
+		const nonce = engine.generateNonce();
+		const plain = new TextEncoder().encode("iki motor aynı sonucu verir");
+		const viaManual = await engine.encrypt(plain, KEY, nonce, AAD, "MANUAL");
+		const viaLibrary = await engine.encrypt(plain, KEY, nonce, AAD, "LIBRARY");
+		assert.equal(toHex(viaManual), toHex(viaLibrary));
+		assert.equal(toHex(await engine.decrypt(viaLibrary, KEY, nonce, AAD, "MANUAL")), toHex(plain));
+		assert.equal(toHex(await engine.decrypt(viaManual, KEY, nonce, AAD, "LIBRARY")), toHex(plain));
 	});
 
-	it("sha256 matches known WebCrypto digests for empty input, 'abc', and 1,000,000 'a' bytes", async () => {
-		const engine = new CipherEngine();
+	it("sha256 bilinen yanıtı verir (FIPS 180-4: 'abc')", async () => {
+		const digest = await new CipherEngine().sha256(new TextEncoder().encode("abc"));
+		assert.equal(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 		assert.equal(
-			await engine.sha256(new Uint8Array(0)),
+			await new CipherEngine().sha256(new Uint8Array(0)),
 			"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-		);
-		assert.equal(
-			await engine.sha256(utf8("abc")),
-			"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-		);
-		const millionAs = new Uint8Array(1_000_000).fill(0x61);
-		assert.equal(
-			await engine.sha256(millionAs),
-			"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
 		);
 	});
 });

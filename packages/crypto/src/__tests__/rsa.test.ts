@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { randomBytes, toBufferSource } from "../common/bytes.ts";
 import { deriveAesKey } from "../key-exchange/hkdf.ts";
+import { TEST_SALT, testHkdfInfo } from "./test-helpers.ts";
 import { RsaKeyExchange } from "../key-exchange/rsa.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -20,8 +21,8 @@ describe("RSA-2048 (OAEP, SHA-256)", () => {
 		assert.equal(serverSecret.length, 32);
 		assert.equal(toHex(serverSecret), toHex(clientSecret));
 
-		const serverKey = await deriveAesKey(serverSecret, "client-1", kx.method);
-		const clientKey = await deriveAesKey(clientSecret, "client-1", kx.method);
+		const serverKey = await deriveAesKey(serverSecret, TEST_SALT, testHkdfInfo(kx.method));
+		const clientKey = await deriveAesKey(clientSecret, TEST_SALT, testHkdfInfo(kx.method));
 		assert.equal(serverKey.length, 16);
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
