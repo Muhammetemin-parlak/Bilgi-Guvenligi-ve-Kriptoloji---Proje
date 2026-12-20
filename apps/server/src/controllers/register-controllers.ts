@@ -1,5 +1,8 @@
-import { CipherEngine, KeyExchangeOrchestrator } from "@kripto/crypto";
+import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import type { AeadCipher } from "../core/gcm-cipher.ts";
+import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
+import type { ServerIdentity } from "../core/server-identity.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { FileStorageService } from "../store/file-storage-service.ts";
@@ -16,11 +19,13 @@ export interface CryptoRoutesDeps {
   fileStorage: FileStorageService;
   sender: PacketSender;
   logger: ServerLogger;
+  serverIdentity: ServerIdentity;
   roomStore?: RoomStore;
   onSecurityChanged?: (clientId: string) => void;
-  /** Defaults to WebCrypto-backed `LIBRARY` AES-128-CBC when omitted. */
-  cipherEngine?: CipherEngine;
+  /** Defaults to WebCrypto-backed AES-128-GCM when omitted. */
+  cipherEngine?: AeadCipher;
   kxOrchestrator?: KeyExchangeOrchestrator;
+  maxTotalChunks?: number;
 }
 
 export interface RegisteredCryptoControllers {
@@ -34,7 +39,7 @@ export interface RegisteredCryptoControllers {
 export function registerCryptoRoutes(
   deps: CryptoRoutesDeps,
 ): RegisteredCryptoControllers {
-  const cipherEngine = deps.cipherEngine ?? new CipherEngine("LIBRARY");
+  const cipherEngine = deps.cipherEngine ?? new WebCryptoGcmCipher();
   const kxOrchestrator = deps.kxOrchestrator ?? new KeyExchangeOrchestrator();
 
   const relayEngine = new RelayEngine({
@@ -48,6 +53,7 @@ export function registerCryptoRoutes(
   const handshakeController = new HandshakeController({
     sessionStore: deps.sessionStore,
     kxOrchestrator,
+    serverIdentity: deps.serverIdentity,
     logger: deps.logger,
     onSecurityChanged: deps.onSecurityChanged,
   });
@@ -57,6 +63,7 @@ export function registerCryptoRoutes(
     cipherEngine,
     relayEngine,
     logger: deps.logger,
+    maxTotalChunks: deps.maxTotalChunks,
   });
 
   handshakeController.register(deps.router);

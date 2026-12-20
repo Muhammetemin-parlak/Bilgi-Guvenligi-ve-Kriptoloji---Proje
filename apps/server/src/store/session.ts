@@ -10,29 +10,49 @@ export interface PendingKxState {
   state: unknown;
   keyGenMs: number;
   serverPublicKeyBytes: number;
+  serverPublicKeyBase64: string;
+  clientNonce: string;
+  serverNonce: string;
 }
 
 export class Session {
   public readonly clientId: string;
   public name: string;
   public avatarUrl: string;
+  public publicKeyBase64: string | null;
   public socket: WebSocket;
   public mode: SecurityMode;
   public kxMethod: KeyExchangeMethod | null;
   public aesKey: Uint8Array | null;
+  public sendSeq: number;
+  public recvSeq: number;
   public pendingKxState: PendingKxState | null;
   public readonly connectedAt: Date;
+  private sendQueue: Promise<void> = Promise.resolve();
 
   constructor(clientId: string, name: string, socket: WebSocket) {
     this.clientId = clientId;
     this.name = name || clientId;
     this.avatarUrl = "";
+    this.publicKeyBase64 = null;
     this.socket = socket;
     this.mode = "INSECURE";
     this.kxMethod = null;
     this.aesKey = null;
+    this.sendSeq = 0;
+    this.recvSeq = 0;
     this.pendingKxState = null;
     this.connectedAt = new Date();
+  }
+
+  /** Serializes outbound async encryption and wire send operations so `sendSeq` stays strictly ordered. */
+  public enqueueSend<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.sendQueue.then(task, task);
+    this.sendQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
   }
 
   /** Returns whether the underlying WebSocket connection is currently open. */
@@ -56,12 +76,14 @@ export class Session {
     return this.hasValidKey();
   }
 
-  /** Zeroes and clears the in-memory AES key and any pending handshake state. */
+  /** Zeroes and clears the in-memory AES key, resets directional seq counters, and clears pending handshake state. */
   public clearKey(): void {
     if (this.aesKey) {
       this.aesKey.fill(0);
       this.aesKey = null;
     }
+    this.sendSeq = 0;
+    this.recvSeq = 0;
     this.pendingKxState = null;
   }
 }

@@ -17,16 +17,19 @@ export class SocketGateway implements PacketSender {
   private readonly sessionStore: SessionStore;
   private readonly router: MessageRouter;
   private readonly logger: ServerLogger;
+  private readonly maxFrameBytes: number;
   private onDisconnectHandler: ((clientId: string) => void) | null = null;
 
   constructor(
     sessionStore: SessionStore,
     router: MessageRouter,
     logger: ServerLogger,
+    maxFrameBytes: number = MAX_FRAME_BYTES,
   ) {
     this.sessionStore = sessionStore;
     this.router = router;
     this.logger = logger;
+    this.maxFrameBytes = maxFrameBytes;
   }
 
   public setOnDisconnect(handler: ((clientId: string) => void) | null): void {
@@ -50,7 +53,7 @@ export class SocketGateway implements PacketSender {
       const wss = new WebSocketServer({
         port,
         host,
-        maxPayload: MAX_FRAME_BYTES,
+        maxPayload: this.maxFrameBytes,
       });
 
       this.wss = wss;

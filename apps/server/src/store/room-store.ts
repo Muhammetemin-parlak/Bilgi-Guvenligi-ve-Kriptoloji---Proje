@@ -455,6 +455,9 @@ export class RoomStore {
         secure,
         method,
         online,
+        ...(session?.publicKeyBase64
+          ? { publicKeyBase64: session.publicKeyBase64 }
+          : {}),
       });
     }
     return members;
