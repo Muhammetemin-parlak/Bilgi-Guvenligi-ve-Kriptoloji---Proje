@@ -40,6 +40,11 @@ import {
   type ServerCipher,
 } from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
+import {
+  MediaAssetError,
+  type MediaAssetKind,
+  MediaAssetStore,
+} from "../store/media-asset-store.ts";
 import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
@@ -68,7 +73,9 @@ export interface RoomControllerDeps {
   sessionStore: SessionStore;
   sender: PacketSender;
   cipherEngine: ServerCipher;
+  mediaAssets?: MediaAssetStore;
   onBroadcastClientList?: () => void;
+  onRoomRemoved?: (roomId: string) => void;
 }
 
 /**
@@ -80,14 +87,32 @@ export class RoomController {
   private readonly sessionStore: SessionStore;
   private readonly sender: PacketSender;
   private readonly cipherEngine: ServerCipher;
+  private readonly mediaAssets: MediaAssetStore;
   private readonly onBroadcastClientList?: () => void;
+  private readonly onRoomRemoved?: (roomId: string) => void;
 
   constructor(deps: RoomControllerDeps) {
     this.roomStore = deps.roomStore;
     this.sessionStore = deps.sessionStore;
     this.sender = deps.sender;
     this.cipherEngine = deps.cipherEngine;
+    this.mediaAssets = deps.mediaAssets ?? new MediaAssetStore();
     this.onBroadcastClientList = deps.onBroadcastClientList;
+    this.onRoomRemoved = deps.onRoomRemoved;
+  }
+
+  private async ingestMediaAsset(
+    kind: MediaAssetKind,
+    rawUrl: string,
+  ): Promise<string> {
+    try {
+      return await this.mediaAssets.ingestUrl(kind, rawUrl);
+    } catch (error) {
+      if (error instanceof MediaAssetError) {
+        throw new RelayError("INVALID_PAYLOAD", error.message);
+      }
+      throw error;
+    }
   }
 
   public register(router: MessageRouter): void {
@@ -174,11 +199,11 @@ export class RoomController {
       }
     }
     if (data.avatarUrl !== undefined) {
-      ctx.session.avatarUrl = data.avatarUrl.trim();
+      ctx.session.avatarUrl = await this.ingestMediaAsset(
+        "avatars",
+        data.avatarUrl,
+      );
     }
-
-    this.onBroadcastClientList?.();
-    this.broadcastMemberSecurityUpdate(ctx.clientId);
 
     ctx.replyOk({
       displayName: ctx.session.name,
@@ -187,6 +212,9 @@ export class RoomController {
         ? { publicKeyBase64: ctx.session.publicKeyBase64 }
         : {}),
     });
+
+    this.onBroadcastClientList?.();
+    this.broadcastMemberSecurityUpdate(ctx.clientId);
   }
 
   public handleList(ctx: RequestContext): void {
@@ -203,21 +231,54 @@ export class RoomController {
     ctx.replyOk(preview);
   }
 
-  public handleCreate(ctx: RequestContext, data: RoomCreatePayload): void {
+  public async handleCreate(
+    ctx: RequestContext,
+    data: RoomCreatePayload,
+  ): Promise<void> {
+    const normalizedInput: RoomCreatePayload =
+      data.bannerImageUrl !== undefined
+        ? {
+            ...data,
+            bannerImageUrl: await this.ingestMediaAsset(
+              "banners",
+              data.bannerImageUrl,
+            ),
+          }
+        : data;
     const previousRoomIds = this.roomStore.getClientRoomIds(ctx.clientId);
-    const room = this.roomStore.createRoom(ctx.session, data);
+    const room = this.roomStore.createRoom(ctx.session, normalizedInput);
     const summaryForOwner = this.roomStore.toRoomSummary(room, ctx.clientId);
 
+    ctx.replyOk({ room: summaryForOwner });
     this.notifyLeftRooms(previousRoomIds, room.id);
     this.broadcastRoomUpdated(room);
     this.broadcastRoomMembers(room.id);
-
-    ctx.replyOk({ room: summaryForOwner });
   }
 
-  public handleUpdate(ctx: RequestContext, data: RoomUpdatePayload): void {
+  public async handleUpdate(
+    ctx: RequestContext,
+    data: RoomUpdatePayload,
+  ): Promise<void> {
+    const normalizedInput: RoomUpdatePayload =
+      typeof data.bannerImageUrl === "string"
+        ? {
+            ...data,
+            bannerImageUrl: await this.ingestMediaAsset(
+              "banners",
+              data.bannerImageUrl,
+            ),
+          }
+        : data;
     const previousVisibility = this.roomStore.getRoom(data.roomId)?.visibility;
-    const room = this.roomStore.updateRoom(data.roomId, ctx.clientId, data);
+    const room = this.roomStore.updateRoom(
+      data.roomId,
+      ctx.clientId,
+      normalizedInput,
+    );
+
+    ctx.replyOk({
+      room: this.roomStore.toRoomSummary(room, ctx.clientId),
+    });
 
     if (previousVisibility === "public" && room.visibility === "private") {
       // Notify all open sessions with viewer-scoped summaries so non-members drop
@@ -232,10 +293,6 @@ export class RoomController {
     } else {
       this.broadcastRoomUpdated(room);
     }
-
-    ctx.replyOk({
-      room: this.roomStore.toRoomSummary(room, ctx.clientId),
-    });
   }
 
   public handleJoin(ctx: RequestContext, data: RoomJoinPayload): void {
@@ -279,6 +336,7 @@ export class RoomController {
       this.broadcastToClients(memberIds, "room.destroyed", payload);
     }
 
+    this.onRoomRemoved?.(data.roomId);
     ctx.replyOk({ ok: true });
   }
 
@@ -502,6 +560,7 @@ export class RoomController {
       } else {
         this.broadcastToClients(item.memberIds, "room.destroyed", payload);
       }
+      this.onRoomRemoved?.(item.roomId);
     }
   }
 

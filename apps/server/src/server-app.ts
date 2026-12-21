@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_MAX_FRAME_BYTES,
   DEFAULT_MAX_TOTAL_CHUNKS,
+  DEFAULT_MAX_TOTAL_STORAGE_BYTES,
   DEFAULT_PORT,
   DEFAULT_SERVER_CERT_PATH,
   DEFAULT_SERVER_PRIVATE_KEY_PATH,
@@ -22,6 +23,7 @@ import {
 } from "./core/session-aead.ts";
 import { MessageRouter } from "./router/message-router.ts";
 import { FileStorageService } from "./store/file-storage-service.ts";
+import { MediaAssetStore } from "./store/media-asset-store.ts";
 import { RoomStore } from "./store/room-store.ts";
 import { SessionStore } from "./store/session-store.ts";
 import { SocketGateway } from "./transport/socket-gateway.ts";
@@ -35,6 +37,7 @@ export interface ServerAppOptions {
   serverPrivateKeyPath?: string;
   serverIdentity?: ServerIdentity;
   maxFileBytes?: number;
+  maxTotalStorageBytes?: number;
   maxTotalChunks?: number;
   maxFrameBytes?: number;
   cipherEngine?: ServerCipher;
@@ -47,6 +50,7 @@ export class ServerApp {
   public readonly sessionStore: SessionStore;
   public readonly roomStore: RoomStore;
   public readonly fileStorage: FileStorageService;
+  public readonly mediaAssets: MediaAssetStore;
   public readonly router: MessageRouter;
   public readonly gateway: SocketGateway;
   public readonly roomController: RoomController;
@@ -71,13 +75,20 @@ export class ServerApp {
       options.serverPrivateKeyPath ?? DEFAULT_SERVER_PRIVATE_KEY_PATH;
     this.maxTotalChunks = options.maxTotalChunks ?? DEFAULT_MAX_TOTAL_CHUNKS;
     const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    const maxTotalStorageBytes =
+      options.maxTotalStorageBytes ?? DEFAULT_MAX_TOTAL_STORAGE_BYTES;
     const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
 
     this.cipherEngine = options.cipherEngine ?? createDefaultServerCipher();
     this.logger = new ServerLogger();
     this.sessionStore = new SessionStore();
     this.roomStore = new RoomStore();
-    this.fileStorage = new FileStorageService(options.storageDir, maxFileBytes);
+    this.fileStorage = new FileStorageService(
+      options.storageDir,
+      maxFileBytes,
+      maxTotalStorageBytes,
+    );
+    this.mediaAssets = new MediaAssetStore();
     this.router = new MessageRouter(
       this.sessionStore,
       this.logger,
@@ -88,13 +99,22 @@ export class ServerApp {
       this.router,
       this.logger,
       maxFrameBytes,
+      this.mediaAssets,
     );
     this.roomController = new RoomController({
       roomStore: this.roomStore,
       sessionStore: this.sessionStore,
       sender: this.gateway,
       cipherEngine: this.cipherEngine,
+      mediaAssets: this.mediaAssets,
       onBroadcastClientList: () => this.gateway.broadcastClientList(),
+      onRoomRemoved: (roomId) => {
+        if (this.fileController) {
+          void this.fileController.purgeRoomTransfers(roomId).catch((err) => {
+            this.logger.logError("room:purge-files", err);
+          });
+        }
+      },
     });
 
     if (options.serverIdentity) {
@@ -181,6 +201,7 @@ export class ServerApp {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
+    await this.fileStorage.closeAllActiveHandles();
     await this.gateway.close();
   }
 }

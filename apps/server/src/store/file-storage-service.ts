@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readdir, rm, unlink } from "node:fs/promises";
+import { type FileHandle, mkdir, open, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { FILE_CHUNK_SIZE_BYTES } from "@kripto/protocol";
-import { DEFAULT_MAX_FILE_BYTES } from "../core/config.ts";
+import {
+  DEFAULT_MAX_FILE_BYTES,
+  DEFAULT_MAX_TOTAL_STORAGE_BYTES,
+} from "../core/config.ts";
 
 const SAFE_TRANSFER_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 
@@ -21,6 +24,8 @@ interface ActiveTransfer {
   fileName: string;
   mimeType: string;
   tempPath: string;
+  handle: FileHandle | null;
+  expectedSizeBytes: number;
   expectedSha256: string;
   receivedChunks: number;
   writtenBytes: number;
@@ -43,15 +48,30 @@ function assertSafeTransferId(transferId: string): string {
 export class FileStorageService {
   private readonly storageDir: string;
   private readonly maxFileBytes: number;
+  private readonly maxTotalStorageBytes: number;
   private readonly activeTransfers = new Map<string, ActiveTransfer>();
   private readonly completedFiles = new Map<string, StoredFileRecord>();
 
   constructor(
     storageDir = path.resolve("storage/files"),
     maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+    maxTotalStorageBytes = DEFAULT_MAX_TOTAL_STORAGE_BYTES,
   ) {
     this.storageDir = path.resolve(storageDir);
     this.maxFileBytes = maxFileBytes;
+    this.maxTotalStorageBytes = maxTotalStorageBytes;
+  }
+
+  /** Total bytes currently occupied by completed files and reserved by active uploads. */
+  public getUsedStorageBytes(): number {
+    let total = 0;
+    for (const record of this.completedFiles.values()) {
+      total += record.sizeBytes;
+    }
+    for (const active of this.activeTransfers.values()) {
+      total += Math.max(active.expectedSizeBytes, active.writtenBytes);
+    }
+    return total;
   }
 
   /** Creates the storage directory and removes any orphaned untracked files from previous runs. */
@@ -91,17 +111,33 @@ export class FileStorageService {
     }
 
     const safeTransferId = assertSafeTransferId(params.transferId);
+    const existingActive = this.activeTransfers.get(safeTransferId);
+    const existingReserved = existingActive
+      ? Math.max(existingActive.expectedSizeBytes, existingActive.writtenBytes)
+      : 0;
+    const projectedTotal =
+      this.getUsedStorageBytes() - existingReserved + params.sizeBytes;
+    if (projectedTotal > this.maxTotalStorageBytes) {
+      throw new Error(
+        `Sunucu toplam depolama kotası (${this.maxTotalStorageBytes} bayt) aşıldı.`,
+      );
+    }
+
     await this.ensureDir();
+    if (existingActive) {
+      await this.closeActiveHandle(existingActive);
+    }
     const tempPath = this.resolveSafeFilePath(safeTransferId, params.fileName);
 
     const handle = await open(tempPath, "w");
-    await handle.close();
 
     this.activeTransfers.set(safeTransferId, {
       transferId: safeTransferId,
       fileName: params.fileName,
       mimeType: params.mimeType,
       tempPath,
+      handle,
+      expectedSizeBytes: params.sizeBytes,
       expectedSha256: params.expectedSha256.toLowerCase(),
       receivedChunks: 0,
       writtenBytes: 0,
@@ -129,17 +165,26 @@ export class FileStorageService {
         `Dosya boyutu üst sınırı (${this.maxFileBytes} bayt) aşıldı.`,
       );
     }
-
-    const handle = await open(transfer.tempPath, "a");
-    try {
-      await handle.write(plainChunk);
-    } finally {
-      await handle.close();
+    const nextWritten = transfer.writtenBytes + plainChunk.byteLength;
+    const extraBytes = Math.max(0, nextWritten - transfer.expectedSizeBytes);
+    if (
+      extraBytes > 0 &&
+      this.getUsedStorageBytes() + extraBytes > this.maxTotalStorageBytes
+    ) {
+      throw new Error(
+        `Sunucu toplam depolama kotası (${this.maxTotalStorageBytes} bayt) aşıldı.`,
+      );
     }
+
+    const handle = transfer.handle;
+    if (!handle) {
+      throw new Error(`Dosya yazma tutamacı kapalı: ${transferId}`);
+    }
+    await handle.write(plainChunk, 0, plainChunk.byteLength, transfer.writtenBytes);
 
     transfer.hash.update(plainChunk);
     transfer.receivedChunks += 1;
-    transfer.writtenBytes += plainChunk.byteLength;
+    transfer.writtenBytes = nextWritten;
     transfer.lastActivityAt = Date.now();
   }
 
@@ -150,6 +195,7 @@ export class FileStorageService {
     }
 
     this.activeTransfers.delete(transferId);
+    await this.closeActiveHandle(transfer);
     const actualSha256 = transfer.hash.digest("hex").toLowerCase();
 
     if (actualSha256 !== transfer.expectedSha256) {
@@ -181,6 +227,7 @@ export class FileStorageService {
       return;
     }
     this.activeTransfers.delete(transferId);
+    await this.closeActiveHandle(active);
     await rm(active.tempPath, { force: true }).catch(() => undefined);
   }
 
@@ -191,6 +238,14 @@ export class FileStorageService {
     }
     this.completedFiles.delete(transferId);
     await rm(record.filePath, { force: true }).catch(() => undefined);
+  }
+
+  /** Closes all open upload handles without throwing (used during graceful shutdown). */
+  public async closeAllActiveHandles(): Promise<void> {
+    const handles = [...this.activeTransfers.values()];
+    for (const active of handles) {
+      await this.closeActiveHandle(active);
+    }
   }
 
   public async *readChunks(
@@ -237,11 +292,21 @@ export class FileStorageService {
       if (now - active.lastActivityAt > maxAgeMs) {
         this.activeTransfers.delete(transferId);
         expiredIds.push(transferId);
+        await this.closeActiveHandle(active);
         await rm(active.tempPath, { force: true }).catch(() => undefined);
       }
     }
 
     return expiredIds;
+  }
+
+  private async closeActiveHandle(transfer: ActiveTransfer): Promise<void> {
+    const handle = transfer.handle;
+    if (!handle) {
+      return;
+    }
+    transfer.handle = null;
+    await handle.close().catch(() => undefined);
   }
 
   private async ensureDir(): Promise<void> {

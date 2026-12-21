@@ -21,6 +21,7 @@ import { RelayEngine } from "../core/relay-engine.ts";
 import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { FileStorageService } from "../store/file-storage-service.ts";
+import { RoomStore } from "../store/room-store.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketError, PacketSender } from "../transport/packet-sender.ts";
 import {
@@ -107,8 +108,10 @@ async function setup(opts: { maxTotalChunks?: number } = {}) {
     identities[id] = await createTestDeviceIdentity();
     session.publicKeyBase64 = identities[id].publicKeyBase64;
   }
+  const roomStore = new RoomStore();
   const relay = new RelayEngine({
     sessionStore,
+    roomStore,
     cipherEngine: cipher,
     sender,
     logger,
@@ -277,6 +280,8 @@ async function setup(opts: { maxTotalChunks?: number } = {}) {
   return {
     dir,
     storage,
+    controller,
+    roomStore,
     pushes,
     responses,
     sockets,
@@ -681,5 +686,57 @@ describe("FileController — fail-closed signature & error cases", () => {
       payload: encodeBase64(new Uint8Array(16)),
     });
     assert.equal(badNonce.error?.code, "INVALID_PAYLOAD");
+  });
+
+  it("purgeRoomTransfers aborts active uploads and removes completed files only for the target room", async () => {
+    const env = await setup();
+    const room1 = env.roomStore.createRoom(env.sessionStore.get("a")!, {
+      id: "room-purge-1",
+      name: "Purge 1",
+      visibility: "public",
+      mode: "INSECURE",
+    });
+    const room2 = env.roomStore.createRoom(env.sessionStore.get("b")!, {
+      id: "room-purge-2",
+      name: "Purge 2",
+      visibility: "public",
+      mode: "INSECURE",
+    });
+
+    // Completed file in room 1
+    const r1Done = await env.upload("a", "f-r1-done", makeFile(256), {
+      roomId: room1.id,
+      to: null,
+    });
+    assert.equal(r1Done.end?.ok, true);
+    // Active unfinished upload in room 1
+    const activeBytes = makeFile(128);
+    const r1Active = await env.send("a", FILE_ROUTES.start, {
+      transferId: "f-r1-active",
+      roomId: room1.id,
+      to: null,
+      fileName: "pending.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: activeBytes.byteLength,
+      totalChunks: 1,
+      sha256: sha256(activeBytes),
+      mode: "INSECURE",
+    });
+    assert.equal(r1Active.ok, true);
+    // Completed file in room 2 (must survive purge of room 1)
+    const r2Done = await env.upload("b", "f-r2-done", makeFile(256), {
+      roomId: room2.id,
+      to: null,
+    });
+    assert.equal(r2Done.end?.ok, true);
+
+    const purged = await env.controller.purgeRoomTransfers(room1.id);
+    assert.deepEqual(purged.sort(), ["f-r1-active", "f-r1-done"]);
+    assert.equal(env.storage.getFileRecord("f-r1-done"), undefined);
+    assert.equal(env.storage.getFileRecord("f-r1-active"), undefined);
+    assert.ok(env.storage.getFileRecord("f-r2-done"));
+    const remainingFiles = await readdir(env.dir);
+    assert.equal(remainingFiles.length, 1);
+    assert.match(remainingFiles[0]!, /^f-r2-done_/);
   });
 });

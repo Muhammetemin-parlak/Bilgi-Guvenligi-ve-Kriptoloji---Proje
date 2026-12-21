@@ -442,4 +442,76 @@ describe("HandshakeController — mode selection & router integration", () => {
     assert.equal(env.session.isReady(), true);
     assert.equal(env.session.kxMethod, "ECDH");
   });
+
+  it("replies before broadcasting onSecurityChanged and suppresses no-op broadcasts on same-method rekey", async () => {
+    const events: string[] = [];
+    const sender: PacketSender = {
+      sendRes(_socket, re, ok) {
+        events.push(`res:${re}:${ok}`);
+      },
+      sendPush() {},
+    };
+    const socket = { readyState: 1 } as unknown as WebSocket;
+    const sessionStore = new SessionStore();
+    const session = sessionStore.upsert("client-order", "Ali", socket);
+    const orchestrator = new KeyExchangeOrchestrator();
+    const ca = await createTestServerIdentity();
+    const controller = new HandshakeController({
+      sessionStore,
+      kxOrchestrator: orchestrator,
+      serverIdentity: ca.serverIdentity,
+      logger: new QuietLogger(),
+      onSecurityChanged: (clientId) => {
+        events.push(`security-changed:${clientId}`);
+      },
+    });
+
+    const mkCtx = (reqId: string) =>
+      new RequestContext({
+        clientId: "client-order",
+        socket,
+        session,
+        reqId,
+        sender,
+      });
+
+    // 1. INSECURE -> SECURE set-mode (no key yet): public security state stays (false, null), so 0 broadcasts
+    controller.handleSetMode(mkCtx("m1"), { mode: "SECURE" });
+    assert.deepEqual(events, ["res:m1:true"]);
+    events.length = 0;
+
+    // 2. Initial ECDH handshake: res arrives BEFORE onSecurityChanged (1 broadcast)
+    const begin1 = await orchestrator.getStrategy("ECDH").clientBegin(null);
+    await controller.handleKeyExchange(mkCtx("k1"), {
+      method: "ECDH",
+      clientPayload: b64(begin1.clientPayload),
+      clientNonce: makeHandshakeNonce(),
+    });
+    assert.deepEqual(events, ["res:k1:true", "security-changed:client-order"]);
+    events.length = 0;
+
+    // 3. Same-method rekey (ECDH -> ECDH): res arrives, 0 broadcasts because (secure, method) unchanged
+    const begin2 = await orchestrator.getStrategy("ECDH").clientBegin(null);
+    await controller.handleKeyExchange(mkCtx("k2"), {
+      method: "ECDH",
+      clientPayload: b64(begin2.clientPayload),
+      clientNonce: makeHandshakeNonce(),
+    });
+    assert.deepEqual(events, ["res:k2:true"]);
+    events.length = 0;
+
+    // 4. Method switch (ECDH -> DH-2048): res arrives BEFORE onSecurityChanged (1 broadcast)
+    const begin3 = await orchestrator.getStrategy("DH-2048").clientBegin(null);
+    await controller.handleKeyExchange(mkCtx("k3"), {
+      method: "DH-2048",
+      clientPayload: b64(begin3.clientPayload),
+      clientNonce: makeHandshakeNonce(),
+    });
+    assert.deepEqual(events, ["res:k3:true", "security-changed:client-order"]);
+    events.length = 0;
+
+    // 5. Downgrade SECURE -> INSECURE: res arrives BEFORE onSecurityChanged (1 broadcast)
+    controller.handleSetMode(mkCtx("m2"), { mode: "INSECURE" });
+    assert.deepEqual(events, ["res:m2:true", "security-changed:client-order"]);
+  });
 });

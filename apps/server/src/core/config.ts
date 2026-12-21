@@ -5,6 +5,7 @@ export const DEFAULT_HOST = "0.0.0.0";
 export const DEFAULT_SERVER_CERT_PATH = "apps/server/certs/dev-server-cert.json";
 export const DEFAULT_SERVER_PRIVATE_KEY_PATH = ".local/dev-server-private-key.jwk";
 export const DEFAULT_MAX_FILE_BYTES = 26_214_400; // 25 MiB
+export const DEFAULT_MAX_TOTAL_STORAGE_BYTES = 500 * 1024 * 1024; // 500 MiB
 export const DEFAULT_FILE_TTL_MS = 60 * 60 * 1000; // 1 hour
 export const DEFAULT_MAX_TOTAL_CHUNKS = 512;
 export const DEFAULT_MAX_FRAME_BYTES = 262_144; // 256 KiB
@@ -16,6 +17,7 @@ export interface ServerConfig {
   serverCertPath: string;
   serverPrivateKeyPath: string;
   maxFileBytes: number;
+  maxTotalStorageBytes: number;
   maxTotalChunks: number;
   maxFrameBytes: number;
 }
@@ -76,6 +78,11 @@ export function loadServerConfig(
       "KRIPTO_MAX_FILE_BYTES",
       env.KRIPTO_MAX_FILE_BYTES,
       DEFAULT_MAX_FILE_BYTES,
+    ),
+    maxTotalStorageBytes: parsePositiveIntEnv(
+      "KRIPTO_MAX_TOTAL_STORAGE_BYTES",
+      env.KRIPTO_MAX_TOTAL_STORAGE_BYTES,
+      DEFAULT_MAX_TOTAL_STORAGE_BYTES,
     ),
     maxTotalChunks: parsePositiveIntEnv(
       "KRIPTO_MAX_TOTAL_CHUNKS",

@@ -80,12 +80,19 @@ export class HandshakeController {
 
   /**
    * Selects session security mode and clears any prior session key and seq counters.
-   * Notifies listeners on both INSECURE and SECURE resets so peers observe updated readiness.
+   * Replies first, then notifies peers only when public security state actually changed.
    */
   public handleSetMode(ctx: RequestContext, data: SetModePayload): void {
+    const prevSecure = ctx.session.mode === "SECURE" && ctx.session.isReady();
+    const prevMethod = ctx.session.kxMethod;
     this.sessionStore.setSecurityContext(ctx.clientId, data.mode, null, null);
-    this.onSecurityChanged?.(ctx.clientId);
+    const nextSecure = ctx.session.mode === "SECURE" && ctx.session.isReady();
+    const nextMethod = ctx.session.kxMethod;
+
     ctx.replyOk({ mode: data.mode });
+    if (nextSecure !== prevSecure || nextMethod !== prevMethod) {
+      this.onSecurityChanged?.(ctx.clientId);
+    }
   }
 
   /** Round 1 (RSA-2048 / KYBER-768): returns ephemeral server key, fresh 32-byte serverNonce, and serverCert. */
@@ -255,6 +262,9 @@ export class HandshakeController {
     });
     const exchangeMs = performance.now() - started;
 
+    const prevSecure = ctx.session.mode === "SECURE" && ctx.session.isReady();
+    const prevMethod = ctx.session.kxMethod;
+
     // Installs the new AES-128-GCM key and resets sendSeq/recvSeq to 0.
     this.sessionStore.setSecurityContext(
       ctx.clientId,
@@ -262,7 +272,8 @@ export class HandshakeController {
       method,
       aesKey,
     );
-    this.onSecurityChanged?.(ctx.clientId);
+    const nextSecure = ctx.session.mode === "SECURE" && ctx.session.isReady();
+    const nextMethod = ctx.session.kxMethod;
 
     const packetBytes = serverPublicKeyBytes + clientPayload.length;
     this.logger.logHandshake(
@@ -284,5 +295,9 @@ export class HandshakeController {
       serverCert: this.serverIdentity.cert,
       transcriptSignature,
     });
+
+    if (nextSecure !== prevSecure || nextMethod !== prevMethod) {
+      this.onSecurityChanged?.(ctx.clientId);
+    }
   }
 }

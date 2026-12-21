@@ -132,6 +132,33 @@ export class FileController {
     }
   }
 
+  /** Immediately aborts active uploads and deletes completed files belonging to a removed room. */
+  public async purgeRoomTransfers(roomId: string): Promise<string[]> {
+    const activeIds: string[] = [];
+    for (const [transferId, info] of this.active.entries()) {
+      if (info.roomId === roomId) {
+        activeIds.push(transferId);
+      }
+    }
+    const completedIds: string[] = [];
+    for (const [transferId, info] of this.completed.entries()) {
+      if (info.roomId === roomId) {
+        completedIds.push(transferId);
+      }
+    }
+
+    for (const transferId of activeIds) {
+      this.active.delete(transferId);
+      await this.fileStorage.abortTransfer(transferId);
+    }
+    for (const transferId of completedIds) {
+      this.completed.delete(transferId);
+      await this.fileStorage.removeCompleted(transferId);
+    }
+
+    return [...activeIds, ...completedIds];
+  }
+
   public async handleStart(
     ctx: RequestContext,
     data: FileStartPayload,

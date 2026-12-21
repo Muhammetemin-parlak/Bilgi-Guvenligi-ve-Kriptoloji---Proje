@@ -29,6 +29,7 @@ describe("ServerConfig env parsing", () => {
     assert.equal(cfg.serverCertPath, "apps/server/certs/dev-server-cert.json");
     assert.equal(cfg.serverPrivateKeyPath, ".local/dev-server-private-key.jwk");
     assert.equal(cfg.maxFileBytes, 26_214_400);
+    assert.equal(cfg.maxTotalStorageBytes, 500 * 1024 * 1024);
     assert.equal(cfg.maxTotalChunks, 512);
     assert.equal(cfg.maxFrameBytes, 262_144);
   });
@@ -41,6 +42,7 @@ describe("ServerConfig env parsing", () => {
       KRIPTO_SERVER_CERT_PATH: "custom/cert.json",
       KRIPTO_SERVER_PRIVATE_KEY_PATH: "custom/key.jwk",
       KRIPTO_MAX_FILE_BYTES: "1024",
+      KRIPTO_MAX_TOTAL_STORAGE_BYTES: "4096",
       KRIPTO_MAX_TOTAL_CHUNKS: "8",
       KRIPTO_MAX_FRAME_BYTES: "65536",
     });
@@ -48,10 +50,14 @@ describe("ServerConfig env parsing", () => {
     assert.equal(cfg.host, "127.0.0.1");
     assert.equal(cfg.storageDir, "/tmp/files");
     assert.equal(cfg.maxFileBytes, 1024);
+    assert.equal(cfg.maxTotalStorageBytes, 4096);
     assert.equal(cfg.maxTotalChunks, 8);
     assert.equal(cfg.maxFrameBytes, 65_536);
 
     assert.throws(() => loadServerConfig({ KRIPTO_MAX_FILE_BYTES: "0" }));
+    assert.throws(() =>
+      loadServerConfig({ KRIPTO_MAX_TOTAL_STORAGE_BYTES: "0" }),
+    );
     assert.throws(() => loadServerConfig({ KRIPTO_MAX_TOTAL_CHUNKS: "-1" }));
     assert.throws(() =>
       loadServerConfig({ KRIPTO_MAX_FRAME_BYTES: "999999999" }),

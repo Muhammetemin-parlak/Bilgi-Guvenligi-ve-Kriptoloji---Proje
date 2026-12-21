@@ -356,11 +356,13 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     sessionStore.upsert("a", "Owner", sockA);
     sessionStore.upsert("b", "Viewer", sockB);
 
+    const removedRooms: string[] = [];
     const roomController = new RoomController({
       roomStore,
       sessionStore,
       sender,
       cipherEngine: cipher,
+      onRoomRemoved: (roomId) => removedRooms.push(roomId),
     });
     const router = new MessageRouter(sessionStore, logger);
     roomController.register(router);
@@ -421,6 +423,20 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       reason: "Test sonlandırma",
     });
     assert.equal(destroyRes?.ok, true);
+    assert.deepEqual(removedRooms, ["vis-room"]);
+
+    // Expiring a room triggers onRoomRemoved as well
+    await send("a", sockA, ROOM_ROUTES.create, {
+      id: "expire-room",
+      name: "Süreli Oda",
+      visibility: "public",
+      mode: "INSECURE",
+      ttlMs: 1_000,
+    });
+    const expRoom = roomStore.getRoom("expire-room")!;
+    expRoom.expiresAt = Date.now() - 1;
+    roomController.cleanupExpiredRooms();
+    assert.deepEqual(removedRooms, ["vis-room", "expire-room"]);
 
     const ca = await createTestServerIdentity();
     const securityEvents: string[] = [];
@@ -432,6 +448,7 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       onSecurityChanged: (clientId) => securityEvents.push(clientId),
     });
     const sessionA = sessionStore.get("a")!;
+    // No-op transitions (no active session key before or after) emit 0 broadcasts
     hsController.handleSetMode(
       new RequestContext({
         clientId: "a",
@@ -452,6 +469,20 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
       }),
       { mode: "INSECURE" },
     );
-    assert.deepEqual(securityEvents, ["a", "a"]);
+    assert.deepEqual(securityEvents, []);
+
+    // Downgrading an established SECURE session to INSECURE emits 1 broadcast
+    sessionStore.setSecurityContext("a", "SECURE", "ECDH", new Uint8Array(16).fill(1));
+    hsController.handleSetMode(
+      new RequestContext({
+        clientId: "a",
+        socket: sockA,
+        session: sessionA,
+        reqId: "m3",
+        sender,
+      }),
+      { mode: "INSECURE" },
+    );
+    assert.deepEqual(securityEvents, ["a"]);
   });
 });

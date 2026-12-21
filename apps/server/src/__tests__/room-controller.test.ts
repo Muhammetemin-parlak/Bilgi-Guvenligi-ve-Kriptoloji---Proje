@@ -213,20 +213,24 @@ describe("RoomStore & RoomController", () => {
 
     // Register valid P-256 public key on profile and propagate to room.members & clients.list
     const bPubKey = env.identities.b!.publicKeyBase64;
+    const tinyPngDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const prof = await env.send("b", ROOM_ROUTES.profile, {
       displayName: "Betül",
-      avatarUrl: "data:image/png;base64,AAAA",
+      avatarUrl: tinyPngDataUrl,
       publicKeyBase64: bPubKey,
     });
     assert.equal(prof.ok, true);
     assert.equal(prof.data.displayName, "Betül");
     assert.equal(prof.data.publicKeyBase64, bPubKey);
+    assert.match(prof.data.avatarUrl, /^\/avatars\/[0-9a-f]{32}\.png$/);
 
     const lastMembersPush = env.pushesTo("a", "room.members").at(-1);
     const bMember = lastMembersPush?.data.members.find(
       (m: { clientId: string }) => m.clientId === "b",
     );
     assert.equal(bMember?.name, "Betül");
+    assert.equal(bMember?.avatarUrl, prof.data.avatarUrl);
     assert.equal(bMember?.publicKeyBase64, bPubKey);
     assert.equal(
       env.sessionStore

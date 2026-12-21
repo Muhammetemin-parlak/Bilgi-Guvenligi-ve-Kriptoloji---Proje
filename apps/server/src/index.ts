@@ -10,6 +10,7 @@ const app = new ServerApp({
   serverCertPath: config.serverCertPath,
   serverPrivateKeyPath: config.serverPrivateKeyPath,
   maxFileBytes: config.maxFileBytes,
+  maxTotalStorageBytes: config.maxTotalStorageBytes,
   maxTotalChunks: config.maxTotalChunks,
   maxFrameBytes: config.maxFrameBytes,
 });
