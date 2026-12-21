@@ -2,6 +2,7 @@ import type { KeyExchangeMethod } from "@kripto/protocol";
 import { useSelector } from "@tanstack/react-store";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { Avatar, Button } from "@/components/ui";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import { sessionStore } from "../store/session-store";
 
 export interface SidebarUserCardProps {
@@ -32,7 +33,11 @@ export function SidebarUserCard({
 					title="Profili düzenle"
 					className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-1 py-1 text-left transition-colors hover:bg-surface-4/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 				>
-					<Avatar name={displayName} src={avatarUrl || undefined} size="md" />
+					<Avatar
+						name={displayName}
+						src={resolveRelayAssetUrl(avatarUrl)}
+						size="md"
+					/>
 					<div className="min-w-0">
 						<p className="truncate text-sm font-semibold text-foreground">
 							{displayName}

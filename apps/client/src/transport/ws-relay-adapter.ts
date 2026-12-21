@@ -6,7 +6,7 @@ import type {
 	SecurityMode,
 } from "@kripto/protocol";
 import { assertBrowserCryptoSupport } from "../lib/browser-capabilities.ts";
-import { getWebSocketUrl } from "../lib/ws-config.ts";
+import { getWebSocketUrl, uploadRelayMediaAsset } from "../lib/ws-config.ts";
 import type {
 	ChatMessage,
 	CreateRoomInput,
@@ -99,6 +99,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	private readonly fileTransfers: FileTransferService;
 	private readonly webSocketUrl?: string;
 	private readonly requestTimeoutMs?: number;
+	private readonly isMockSocket: boolean;
 
 	private statusValue: SessionStatus = "disconnected";
 	private clientId = "";
@@ -123,6 +124,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		this.cryptoBridge = options.cryptoBridge ?? createKriptoCryptoBridge();
 		this.webSocketUrl = options.webSocketUrl;
 		this.requestTimeoutMs = options.requestTimeoutMs;
+		this.isMockSocket = Boolean(options.WebSocketImpl);
 		this.rpc =
 			options.rpc ??
 			new RpcSocket({
@@ -332,9 +334,17 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	}
 
 	public async createRoom(input: CreateRoomInput): Promise<RoomSummary> {
+		const bannerImageUrl =
+			typeof input.bannerImageUrl === "string" &&
+			input.bannerImageUrl.length > 0
+				? await this.prepareMediaUrl("banners", input.bannerImageUrl)
+				: input.bannerImageUrl;
 		const response = await this.request<RoomSummary | { room?: RoomSummary }>(
 			"room.create",
-			input,
+			{
+				...input,
+				...(bannerImageUrl !== undefined ? { bannerImageUrl } : {}),
+			},
 		);
 		const room = parseRoomSummary(response);
 		if (!room) {
@@ -347,9 +357,18 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		roomId: string,
 		input: UpdateRoomInput,
 	): Promise<RoomSummary> {
+		const bannerImageUrl =
+			typeof input.bannerImageUrl === "string" &&
+			input.bannerImageUrl.length > 0
+				? await this.prepareMediaUrl("banners", input.bannerImageUrl)
+				: input.bannerImageUrl;
 		const response = await this.request<RoomSummary | { room?: RoomSummary }>(
 			"room.update",
-			{ roomId, ...input },
+			{
+				roomId,
+				...input,
+				...(bannerImageUrl !== undefined ? { bannerImageUrl } : {}),
+			},
 		);
 		const room = parseRoomSummary(response);
 		if (!room) {
@@ -588,6 +607,25 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		this.setStatus("disconnected");
 	}
 
+	private async prepareMediaUrl(
+		kind: "avatars" | "banners",
+		rawUrl: string,
+	): Promise<string> {
+		const trimmed = rawUrl.trim();
+		if (
+			!trimmed.startsWith("data:") ||
+			this.isMockSocket ||
+			typeof fetch !== "function"
+		) {
+			return trimmed;
+		}
+		return uploadRelayMediaAsset(
+			kind,
+			trimmed,
+			this.webSocketUrl ?? getWebSocketUrl(),
+		);
+	}
+
 	private async publishSessionProfile(): Promise<void> {
 		if (!this.clientPublicKeyBase64) {
 			try {
@@ -597,13 +635,22 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				this.clientPublicKeyBase64 = null;
 			}
 		}
-		await this.request("session.profile", {
-			displayName: this.displayName,
-			avatarUrl: this.avatarUrl,
-			...(this.clientPublicKeyBase64
-				? { publicKeyBase64: this.clientPublicKeyBase64 }
-				: {}),
-		});
+		const uploadedAvatarUrl = this.avatarUrl
+			? await this.prepareMediaUrl("avatars", this.avatarUrl)
+			: "";
+		const response = await this.request<{ avatarUrl?: string }>(
+			"session.profile",
+			{
+				displayName: this.displayName,
+				avatarUrl: uploadedAvatarUrl,
+				...(this.clientPublicKeyBase64
+					? { publicKeyBase64: this.clientPublicKeyBase64 }
+					: {}),
+			},
+		);
+		if (typeof response?.avatarUrl === "string") {
+			this.avatarUrl = response.avatarUrl;
+		}
 	}
 
 	private applyRoomJoinResponse(

@@ -13,6 +13,7 @@ import {
 import { computePublicKeyFingerprintHex } from "@/lib/client-identity";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { formatHexGroups } from "@/lib/formatters";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import type { RoomMember } from "@/types/domain";
 
 export interface MemberProfileDialogProps {
@@ -73,7 +74,7 @@ export const MemberProfileDialog = memo(function MemberProfileDialog({
 							<div className="flex min-w-0 items-center gap-3">
 								<Avatar
 									name={activeMember.name}
-									src={activeMember.avatarUrl}
+									src={resolveRelayAssetUrl(activeMember.avatarUrl)}
 									size="lg"
 									status={activeMember.online ? "online" : "offline"}
 								/>

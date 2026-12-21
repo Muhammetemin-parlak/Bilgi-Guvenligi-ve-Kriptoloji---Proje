@@ -11,6 +11,8 @@ export interface HandshakeParams {
 	rpc: RpcSocket;
 	clientId?: string;
 	signal?: AbortSignal;
+	/** Skip `session.set-mode` when renewing an already-SECURE session. */
+	skipSetMode?: boolean;
 }
 
 /** Verified server identity published after a successful signed handshake. */

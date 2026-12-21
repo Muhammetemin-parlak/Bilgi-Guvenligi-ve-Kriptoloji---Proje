@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { resolveWebSocketUrl } from "../lib/ws-config.ts";
+import {
+	getRelayHttpBaseUrl,
+	resolveRelayAssetUrl,
+	resolveWebSocketUrl,
+} from "../lib/ws-config.ts";
 
 describe("resolveWebSocketUrl", () => {
 	it("returns default ws://localhost:3001 when no env or host is provided", () => {
@@ -53,5 +57,41 @@ describe("resolveWebSocketUrl", () => {
 			),
 			"ws://10.20.30.40:4001",
 		);
+	});
+});
+
+describe("resolveRelayAssetUrl", () => {
+	it("resolves relative /avatars and /banners URLs against the relay HTTP base for LAN access", () => {
+		assert.equal(
+			getRelayHttpBaseUrl("ws://172.17.17.170:3001"),
+			"http://172.17.17.170:3001",
+		);
+		assert.equal(
+			resolveRelayAssetUrl(
+				"/avatars/0123456789abcdef0123456789abcdef.webp",
+				"ws://172.17.17.170:3001",
+			),
+			"http://172.17.17.170:3001/avatars/0123456789abcdef0123456789abcdef.webp",
+		);
+		assert.equal(
+			resolveRelayAssetUrl(
+				"/banners/0123456789abcdef0123456789abcdef.png",
+				"ws://172.17.17.170:3001",
+			),
+			"http://172.17.17.170:3001/banners/0123456789abcdef0123456789abcdef.png",
+		);
+	});
+
+	it("preserves data:, blob:, and http(s) URLs and returns undefined for empty values", () => {
+		assert.equal(
+			resolveRelayAssetUrl("data:image/png;base64,abc", "ws://localhost:3001"),
+			"data:image/png;base64,abc",
+		);
+		assert.equal(
+			resolveRelayAssetUrl("https://cdn.example/a.png", "ws://localhost:3001"),
+			"https://cdn.example/a.png",
+		);
+		assert.equal(resolveRelayAssetUrl("", "ws://localhost:3001"), undefined);
+		assert.equal(resolveRelayAssetUrl(null, "ws://localhost:3001"), undefined);
 	});
 });

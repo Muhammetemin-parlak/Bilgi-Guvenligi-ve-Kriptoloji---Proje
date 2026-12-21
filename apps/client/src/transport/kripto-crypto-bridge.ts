@@ -206,8 +206,12 @@ export function createKriptoCryptoBridge(
 		});
 
 	const handshake: HandshakeBridge = {
-		startHandshake: runHandshake,
-		rekey: runHandshake,
+		startHandshake: (params) => runHandshake(params),
+		rekey: (params) =>
+			runHandshake({
+				...params,
+				skipSetMode: params.skipSetMode ?? sessionAesKey !== null,
+			}),
 	};
 
 	const messages: MessageCryptoBridge = {

@@ -1,4 +1,4 @@
-import { hasTransferBlobUrl } from "@/features/files";
+import { hasTransferPreviewOrThumbnailUrl } from "@/features/files";
 import { isPreviewableImageFile } from "@/lib/file-classification";
 import {
 	getRelayAdapter,
@@ -43,7 +43,7 @@ function mergeTransfersAscending(
 			incomingIds.has(item.transferId) &&
 			item.status === "completed" &&
 			isPreviewableImageFile(item.fileName, item.mimeType) &&
-			!hasTransferBlobUrl(item.transferId);
+			!hasTransferPreviewOrThumbnailUrl(item.transferId);
 		if (lostPreviewAfterReload) {
 			continue;
 		}

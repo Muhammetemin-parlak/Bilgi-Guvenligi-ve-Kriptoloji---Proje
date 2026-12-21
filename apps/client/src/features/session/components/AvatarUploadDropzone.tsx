@@ -3,6 +3,7 @@ import { type DragEvent, type ReactNode, useCallback, useState } from "react";
 import { Avatar, Button } from "@/components/ui";
 import { useImageUpload } from "@/hooks";
 import { cn } from "@/lib/utils";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import { processAndCompressAvatar } from "../lib/avatar-compression";
 
 export interface AvatarUploadDropzoneProps {
@@ -99,7 +100,7 @@ export function AvatarUploadDropzone({
 		>
 			<Avatar
 				name={displayName || "Kullanıcı"}
-				src={value || undefined}
+				src={resolveRelayAssetUrl(value)}
 				size="lg"
 			/>
 			<span

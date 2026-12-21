@@ -1,7 +1,8 @@
 import { Download, ExternalLink, Info, Radar } from "lucide-react";
-import { memo, useCallback } from "react";
+import { memo, useCallback, useEffect } from "react";
 import { Button, CopyButton, ScrollArea } from "@/components/ui";
 import {
+	touchTransferBlob,
 	useTransferPreviewUrl,
 	useTransferThumbnailUrl,
 } from "@/features/files";
@@ -92,7 +93,15 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
 	);
 	const activeFile: FileTransferItem | undefined = files[safeIndex];
 	const activeTransferId = activeFile?.transferId;
-	const previewUrl = useTransferPreviewUrl(activeTransferId ?? "");
+	const fullResPreviewUrl = useTransferPreviewUrl(activeTransferId ?? "");
+	const activeThumbUrl = useTransferThumbnailUrl(activeTransferId ?? "");
+	const previewUrl = fullResPreviewUrl ?? activeThumbUrl;
+
+	useEffect(() => {
+		if (isOpen && activeTransferId) {
+			touchTransferBlob(activeTransferId);
+		}
+	}, [activeTransferId, isOpen]);
 
 	const [naturalSize, setNaturalSize] = useResettableState<{
 		width: number;

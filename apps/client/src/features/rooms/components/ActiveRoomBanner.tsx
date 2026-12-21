@@ -19,6 +19,7 @@ import { Button, useCopyFeedback } from "@/components/ui";
 import { isCurrentUserRoomFounder, sessionStore } from "@/features/session";
 import { useDismissibleLayer } from "@/hooks";
 import { cn } from "@/lib/utils";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import type {
 	RoomBannerPreset,
 	RoomSummary,
@@ -89,7 +90,7 @@ export function ActiveRoomBanner({
 					{room.bannerImageUrl ? (
 						<>
 							<img
-								src={room.bannerImageUrl}
+								src={resolveRelayAssetUrl(room.bannerImageUrl)}
 								alt=""
 								aria-hidden="true"
 								className="pointer-events-none absolute inset-0 h-full w-full object-cover"

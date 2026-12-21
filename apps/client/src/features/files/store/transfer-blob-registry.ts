@@ -3,18 +3,31 @@ import { generateImageThumbnail } from "../../../lib/image-thumbnail.ts";
 import type { FileTransferItem } from "../../../types/domain.ts";
 
 const CHAT_THUMBNAIL_MAX_DIMENSION = 768;
+export const DEFAULT_MAX_FULL_RES_BLOB_BYTES = 150 * 1024 * 1024; // 150 MiB
 
 export interface TransferImageDimensions {
 	width: number;
 	height: number;
 }
 
+export interface TransferBlobCacheStats {
+	totalFullResBytes: number;
+	fullResCount: number;
+	thumbnailCount: number;
+	maxFullResBytes: number;
+}
+
 const transferPreviewUrls = new Map<string, string>();
 const transferThumbnailUrls = new Map<string, string>();
 const transferImageDimensions = new Map<string, TransferImageDimensions>();
 const transferBlobUrls = new Map<string, string>();
+/** Tracks full-resolution blob byte sizes in LRU order (oldest first). */
+const fullResBlobSizes = new Map<string, number>();
 const transferGenerations = new Map<string, number>();
 const listenersByTransferId = new Map<string, Set<() => void>>();
+
+let maxFullResBlobBytes = DEFAULT_MAX_FULL_RES_BLOB_BYTES;
+let totalFullResBlobBytes = 0;
 
 function notifyTransfer(transferId: string): void {
 	const bucket = listenersByTransferId.get(transferId);
@@ -72,6 +85,82 @@ function revokeUrlFromMap(
 	return true;
 }
 
+function removeFullResSizeTracking(transferId: string): void {
+	const trackedSize = fullResBlobSizes.get(transferId);
+	if (trackedSize === undefined) {
+		return;
+	}
+	fullResBlobSizes.delete(transferId);
+	totalFullResBlobBytes = Math.max(0, totalFullResBlobBytes - trackedSize);
+}
+
+function evictSingleFullResBlob(transferId: string): void {
+	const removedPreview = revokeUrlFromMap(transferPreviewUrls, transferId);
+	const removedBlob = revokeUrlFromMap(transferBlobUrls, transferId);
+	removeFullResSizeTracking(transferId);
+	if (removedPreview || removedBlob) {
+		notifyTransfer(transferId);
+	}
+}
+
+function evictFullResBlobsIfNeeded(protectedTransferId?: string): void {
+	if (totalFullResBlobBytes <= maxFullResBlobBytes) {
+		return;
+	}
+
+	// Pass 1: evict oldest non-image blobs and images that already have cached thumbnails.
+	for (const transferId of [...fullResBlobSizes.keys()]) {
+		if (totalFullResBlobBytes <= maxFullResBlobBytes) {
+			return;
+		}
+		if (transferId === protectedTransferId) {
+			continue;
+		}
+		if (
+			transferBlobUrls.has(transferId) ||
+			transferThumbnailUrls.has(transferId)
+		) {
+			evictSingleFullResBlob(transferId);
+		}
+	}
+
+	// Pass 2: strictly enforce the byte cap even if thumbnails are still pending or failed.
+	for (const transferId of [...fullResBlobSizes.keys()]) {
+		if (totalFullResBlobBytes <= maxFullResBlobBytes) {
+			return;
+		}
+		if (transferId === protectedTransferId) {
+			continue;
+		}
+		evictSingleFullResBlob(transferId);
+	}
+}
+
+/** Updates the full-resolution LRU byte budget and immediately evicts if over limit. */
+export function setMaxFullResBlobBytes(maxBytes: number): void {
+	maxFullResBlobBytes = Math.max(0, maxBytes);
+	evictFullResBlobsIfNeeded();
+}
+
+export function getTransferBlobCacheStats(): TransferBlobCacheStats {
+	return {
+		totalFullResBytes: totalFullResBlobBytes,
+		fullResCount: fullResBlobSizes.size,
+		thumbnailCount: transferThumbnailUrls.size,
+		maxFullResBytes: maxFullResBlobBytes,
+	};
+}
+
+/** Marks a cached full-resolution blob as most recently used. */
+export function touchTransferBlob(transferId: string): void {
+	const size = fullResBlobSizes.get(transferId);
+	if (size === undefined) {
+		return;
+	}
+	fullResBlobSizes.delete(transferId);
+	fullResBlobSizes.set(transferId, size);
+}
+
 /** Full-resolution image object URL (for lightbox zoom and downloads). */
 export function getTransferPreviewUrl(transferId: string): string | undefined {
 	return transferPreviewUrls.get(transferId);
@@ -98,6 +187,15 @@ export function hasTransferBlobUrl(transferId: string): boolean {
 	);
 }
 
+/** True when either a full-resolution blob or its downsampled thumbnail is still cached. */
+export function hasTransferPreviewOrThumbnailUrl(transferId: string): boolean {
+	return (
+		transferPreviewUrls.has(transferId) ||
+		transferThumbnailUrls.has(transferId) ||
+		transferBlobUrls.has(transferId)
+	);
+}
+
 export function storeTransferObjectUrl(
 	transferId: string,
 	file: File,
@@ -110,11 +208,17 @@ export function storeTransferObjectUrl(
 	revokeUrlFromMap(transferPreviewUrls, transferId);
 	revokeUrlFromMap(transferThumbnailUrls, transferId);
 	revokeUrlFromMap(transferBlobUrls, transferId);
+	removeFullResSizeTracking(transferId);
 	transferImageDimensions.delete(transferId);
 
+	const byteSize = Math.max(0, file.size);
 	const objectUrl = URL.createObjectURL(file);
+	fullResBlobSizes.set(transferId, byteSize);
+	totalFullResBlobBytes += byteSize;
+
 	if (mimeType.startsWith("image/")) {
 		transferPreviewUrls.set(transferId, objectUrl);
+		evictFullResBlobsIfNeeded(transferId);
 		notifyTransfer(transferId);
 
 		void generateImageThumbnail(file, CHAT_THUMBNAIL_MAX_DIMENSION, mimeType)
@@ -142,6 +246,7 @@ export function storeTransferObjectUrl(
 			});
 	} else {
 		transferBlobUrls.set(transferId, objectUrl);
+		evictFullResBlobsIfNeeded(transferId);
 		notifyTransfer(transferId);
 	}
 }
@@ -151,6 +256,7 @@ export function revokeTransferBlob(transferId: string): void {
 	const removedPreview = revokeUrlFromMap(transferPreviewUrls, transferId);
 	const removedThumb = revokeUrlFromMap(transferThumbnailUrls, transferId);
 	const removedBlob = revokeUrlFromMap(transferBlobUrls, transferId);
+	removeFullResSizeTracking(transferId);
 	const removedDims = transferImageDimensions.delete(transferId);
 	if (removedPreview || removedThumb || removedBlob || removedDims) {
 		notifyTransfer(transferId);
@@ -173,6 +279,7 @@ export function triggerTransferFileDownload(item: FileTransferItem): boolean {
 	if (!url) {
 		return false;
 	}
+	touchTransferBlob(item.transferId);
 	const link = document.createElement("a");
 	link.href = url;
 	link.download = item.fileName;

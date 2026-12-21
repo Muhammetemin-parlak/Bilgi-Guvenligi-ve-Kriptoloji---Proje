@@ -487,6 +487,60 @@ describe("createKriptoCryptoBridge", () => {
 		const expected = createHash("sha256").update(bytes).digest("hex");
 		assert.equal(digest, expected);
 	});
+
+	it("skips redundant session.set-mode when rekeying an already-SECURE session", async () => {
+		const trustMaterial = await createTestTrustMaterial();
+		const trustPromise = Promise.resolve(trustMaterial);
+		let latestSocket: HandshakeMockSocket | null = null;
+		const sentTypes: string[] = [];
+
+		class RecordingSocket extends HandshakeMockSocket {
+			constructor(url: string) {
+				super(url, trustPromise);
+				latestSocket = this;
+			}
+			override send(data: string): void {
+				const frame = JSON.parse(data) as { type?: string };
+				if (frame.type) {
+					sentTypes.push(frame.type);
+				}
+				super.send(data);
+			}
+		}
+
+		const rpc = new RpcSocket({ WebSocketImpl: RecordingSocket });
+		const connectPromise = rpc.connect("ws://relay.test/?clientId=rekey-1");
+		assert.ok(latestSocket);
+		(latestSocket as HandshakeMockSocket).simulateOpen();
+		await connectPromise;
+
+		const bridge = createKriptoCryptoBridge({
+			trustedRootPublicKeyBase64: trustMaterial.caPublicKeyBase64,
+		});
+
+		// Initial startHandshake sends session.set-mode -> handshake.server-key -> handshake.complete
+		await bridge.handshake.startHandshake({
+			method: "KYBER-768",
+			rpc,
+			clientId: "rekey-1",
+		});
+		assert.deepEqual(sentTypes, [
+			"session.set-mode",
+			"handshake.server-key",
+			"handshake.complete",
+		]);
+
+		// Rekey while already SECURE skips session.set-mode completely
+		sentTypes.length = 0;
+		await bridge.handshake.rekey({
+			method: "KYBER-768",
+			rpc,
+			clientId: "rekey-1",
+		});
+		assert.deepEqual(sentTypes, ["handshake.server-key", "handshake.complete"]);
+
+		rpc.disconnect();
+	});
 });
 
 describe("FileTransferService active SHA-256 verification and file.available status", () => {

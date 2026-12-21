@@ -99,11 +99,13 @@ export async function executeSignedHandshake(
 	};
 
 	try {
-		await params.rpc.request(
-			"session.set-mode",
-			{ mode: "SECURE" },
-			{ signal: params.signal },
-		);
+		if (!params.skipSetMode) {
+			await params.rpc.request(
+				"session.set-mode",
+				{ mode: "SECURE" },
+				{ signal: params.signal },
+			);
+		}
 
 		let serverPublicKey: Uint8Array | null = null;
 		let serverKeyGenMs = 0;

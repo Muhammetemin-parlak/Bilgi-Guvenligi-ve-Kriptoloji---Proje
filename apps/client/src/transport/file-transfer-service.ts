@@ -1,4 +1,4 @@
-import { computeDeviceFingerprintHex, concatBytes } from "@kripto/crypto";
+import { computeDeviceFingerprintHex } from "@kripto/crypto";
 import {
 	type AesEngine,
 	buildFileAuthorshipSigningBytes,
@@ -54,6 +54,8 @@ interface PendingDownload {
 	signal?: AbortSignal;
 	onAbort?: () => void;
 }
+
+const EMPTY_BYTES = new Uint8Array(0);
 
 function throwIfAborted(signal: AbortSignal): void {
 	if (signal.aborted) {
@@ -618,7 +620,21 @@ export class FileTransferService {
 					return;
 				}
 
-				const assembledBytes = concatBytes(...pending.chunks);
+				const chunks = pending.chunks;
+				pending.chunks = [];
+				const assembledBytes = new Uint8Array(pending.receivedBytes);
+				let offset = 0;
+				for (let i = 0; i < chunks.length; i += 1) {
+					const chunk = chunks[i];
+					if (!chunk) {
+						continue;
+					}
+					assembledBytes.set(chunk, offset);
+					offset += chunk.byteLength;
+					// Release chunk references immediately so GC can reclaim them before hashing and Blob creation.
+					chunks[i] = EMPTY_BYTES;
+				}
+				chunks.length = 0;
 				const actualSha256 = (
 					await this.cryptoBridge.files.computeSha256(assembledBytes)
 				).toLowerCase();
@@ -684,6 +700,7 @@ export class FileTransferService {
 		}
 
 		this.pendingDownloads.delete(pending.transferId);
+		pending.chunks.length = 0;
 		clearTimeout(pending.timer);
 		if (pending.signal && pending.onAbort) {
 			pending.signal.removeEventListener("abort", pending.onAbort);

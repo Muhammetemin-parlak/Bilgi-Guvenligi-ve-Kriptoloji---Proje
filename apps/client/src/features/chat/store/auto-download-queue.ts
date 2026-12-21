@@ -1,4 +1,4 @@
-import { hasTransferBlobUrl } from "@/features/files";
+import { hasTransferPreviewOrThumbnailUrl } from "@/features/files";
 import { roomStore } from "@/features/rooms";
 import {
 	AUTO_DOWNLOAD_IMAGE_MAX_BYTES,
@@ -64,7 +64,8 @@ function pumpAutoDownloadQueue(): void {
 		activeAutoDownloadCount < MAX_CONCURRENT_AUTO_DOWNLOADS &&
 		autoDownloadQueue.length > 0
 	) {
-		const job = autoDownloadQueue.shift();
+		// LIFO order prioritizes newest visible images at the bottom of the timeline.
+		const job = autoDownloadQueue.pop();
 		if (!job) {
 			return;
 		}
@@ -74,7 +75,7 @@ function pumpAutoDownloadQueue(): void {
 			!isRelayConnected() ||
 			getRoomGeneration(job.roomId) !== job.generation ||
 			!roomStore.state.joinedRoomIds.includes(job.roomId) ||
-			hasTransferBlobUrl(job.transferId) ||
+			hasTransferPreviewOrThumbnailUrl(job.transferId) ||
 			activeWsTransferControllers.has(job.transferId)
 		) {
 			continue;
@@ -109,7 +110,7 @@ export function enqueueAutoImageDownloads(
 			transfer.roomId !== roomId ||
 			transfer.status !== "pending" ||
 			!isAutoDownloadableImage(transfer) ||
-			hasTransferBlobUrl(transfer.transferId) ||
+			hasTransferPreviewOrThumbnailUrl(transfer.transferId) ||
 			activeWsTransferControllers.has(transfer.transferId) ||
 			queuedAutoDownloadIds.has(transfer.transferId)
 		) {

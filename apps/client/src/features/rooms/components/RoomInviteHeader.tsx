@@ -3,6 +3,7 @@ import { Lock, Users } from "lucide-react";
 import { SecurityModeBadge } from "@/components/SecurityModeBadge";
 import { Badge } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import { BANNER_GRADIENTS, getDefaultBanner } from "../lib/room-presets";
 import { RoomVisibilityBadge } from "./RoomVisibilityBadge";
 
@@ -25,7 +26,7 @@ export function RoomInviteHeader({
 				{roomInfo?.bannerImageUrl ? (
 					<>
 						<img
-							src={roomInfo.bannerImageUrl}
+							src={resolveRelayAssetUrl(roomInfo.bannerImageUrl)}
 							alt=""
 							aria-hidden="true"
 							className="pointer-events-none absolute inset-0 h-full w-full object-cover"
