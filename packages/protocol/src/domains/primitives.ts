@@ -1,5 +1,18 @@
 import { z } from "zod";
 
+export const utf8Encoder = new TextEncoder();
+
+export function assertNonNegativeSafeInteger(
+  value: number,
+  fieldName: string,
+): void {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(
+      `${fieldName} negatif olmayan güvenli bir tam sayı olmalıdır.`,
+    );
+  }
+}
+
 const BASE64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

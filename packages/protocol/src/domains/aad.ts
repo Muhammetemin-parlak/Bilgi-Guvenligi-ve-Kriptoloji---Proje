@@ -1,7 +1,7 @@
+import { assertNonNegativeSafeInteger, utf8Encoder } from "./primitives.ts";
+
 export const AAD_DOMAIN = "kripto-aad-v1" as const;
 export const AAD_VERSION = 1 as const;
-
-const utf8Encoder = new TextEncoder();
 
 export interface MessageAadInput {
   messageId: string;
@@ -21,12 +21,6 @@ export interface FileChunkAadInput {
   roomId?: string | null;
   /** Directional monotonic sequence counter bound to the current session key. */
   seq: number;
-}
-
-function assertNonNegativeSafeInteger(value: number, fieldName: string): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${fieldName} negatif olmayan güvenli bir tam sayı olmalıdır.`);
-  }
 }
 
 export function buildMessageAadString(input: MessageAadInput): string {

@@ -23,7 +23,6 @@ export const fileStartPayloadSchema = z.object({
   aesEngine: z.enum(AES_ENGINES).optional(),
 });
 export type FileStartPayload = z.infer<typeof fileStartPayloadSchema>;
-export const fileStartSchema = fileStartPayloadSchema;
 
 export const fileChunkPayloadSchema = z
   .object({
@@ -51,7 +50,6 @@ export const fileChunkPayloadSchema = z
     }
   });
 export type FileChunkPayload = z.infer<typeof fileChunkPayloadSchema>;
-export const fileChunkSchema = fileChunkPayloadSchema;
 
 export const fileEndPayloadSchema = z.object({
   transferId: z.string().min(1),
@@ -60,18 +58,15 @@ export const fileEndPayloadSchema = z.object({
   authorSignatureBase64: signature64Base64Schema,
 });
 export type FileEndPayload = z.infer<typeof fileEndPayloadSchema>;
-export const fileEndSchema = fileEndPayloadSchema;
 
 export const fileDownloadPayloadSchema = z.object({
   transferId: z.string().min(1),
   roomId: z.string().min(1).nullable().optional(),
 });
 export type FileDownloadPayload = z.infer<typeof fileDownloadPayloadSchema>;
-export const fileDownloadSchema = fileDownloadPayloadSchema;
 
 export const fileCancelPayloadSchema = z.object({
   transferId: z.string().min(1),
   roomId: z.string().min(1).nullable().optional(),
 });
 export type FileCancelPayload = z.infer<typeof fileCancelPayloadSchema>;
-export const fileCancelSchema = fileCancelPayloadSchema;

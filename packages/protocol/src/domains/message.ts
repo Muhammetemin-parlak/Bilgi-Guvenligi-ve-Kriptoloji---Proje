@@ -12,8 +12,6 @@ export const messageSendPayloadSchema = z
     nonce: nonce12Base64Schema.nullable(), // SECURE: Base64 (12 B), INSECURE: null
     seq: seqSchema.nullable().optional(), // SECURE: monotonic >= 0, INSECURE: null/undefined
     payload: z.string(), // SECURE: Base64(ciphertext || 16B tag), INSECURE: plaintext
-    senderPublicKeyBase64: z.string().min(1).optional(),
-    signature: z.string().min(1).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.mode === "SECURE") {
@@ -51,14 +49,12 @@ export const messageSendPayloadSchema = z
     }
   });
 export type MessageSendPayload = z.infer<typeof messageSendPayloadSchema>;
-export const msgSendSchema = messageSendPayloadSchema;
 
-export const msgAckSchema = z.object({
+export const messageAckPayloadSchema = z.object({
   messageId: z.string().min(1),
   to: z.string().min(1).optional(),
 });
-export type MsgAckPayload = z.infer<typeof msgAckSchema>;
-export const messageAckPayloadSchema = msgAckSchema;
+export type MessageAckPayload = z.infer<typeof messageAckPayloadSchema>;
 
 export const chatHistoryPayloadSchema = z.object({
   roomId: z.string().min(1),
@@ -67,7 +63,6 @@ export const chatHistoryPayloadSchema = z.object({
   beforeId: z.string().min(1).nullable().optional(),
 });
 export type ChatHistoryPayload = z.infer<typeof chatHistoryPayloadSchema>;
-export const messageHistoryPayloadSchema = chatHistoryPayloadSchema;
 
 export const chatHistoryWireMessageSchema = z.object({
   id: z.string().min(1),

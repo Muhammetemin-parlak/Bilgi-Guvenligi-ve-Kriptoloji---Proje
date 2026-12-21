@@ -13,7 +13,6 @@ export const handshakeServerKeyPayloadSchema = z.object({
 export type HandshakeServerKeyPayload = z.infer<
   typeof handshakeServerKeyPayloadSchema
 >;
-export const kxInitSchema = handshakeServerKeyPayloadSchema;
 
 export const handshakeCompletePayloadSchema = z.object({
   method: z.enum(KEY_EXCHANGE_METHODS),
@@ -23,7 +22,6 @@ export const handshakeCompletePayloadSchema = z.object({
 export type HandshakeCompletePayload = z.infer<
   typeof handshakeCompletePayloadSchema
 >;
-export const kxExchangeSchema = handshakeCompletePayloadSchema;
 
 export const handshakeServerKeyResponseSchema = z.object({
   method: z.enum(["RSA-2048", "KYBER-768"]),

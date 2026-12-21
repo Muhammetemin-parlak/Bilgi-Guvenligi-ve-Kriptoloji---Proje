@@ -1,7 +1,6 @@
 import { z } from "zod";
+import { utf8Encoder } from "./primitives.ts";
 import type { KeyExchangeMethod } from "./session.ts";
-
-const utf8Encoder = new TextEncoder();
 
 export const CERTIFICATE_SIGNING_DOMAIN = "kripto-cert-v1" as const;
 export const HANDSHAKE_TRANSCRIPT_DOMAIN = "kripto-handshake-v1" as const;
@@ -17,7 +16,6 @@ export const canonicalCertificateSchema = z.object({
   issuer: z.string().min(1),
   signatureBase64: z.string().min(1),
 });
-export const CanonicalCertificateSchema = canonicalCertificateSchema;
 export type CanonicalCertificate = z.infer<typeof canonicalCertificateSchema>;
 
 export type CertificateSigningInput = Omit<

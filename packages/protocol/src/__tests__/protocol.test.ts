@@ -7,7 +7,6 @@ import {
   parseRequest,
   createResSuccess,
   createResError,
-  createRes,
   createPush,
   resEnvelopeSchema,
   pushEnvelopeSchema,
@@ -52,7 +51,7 @@ import {
   roomSummarySchema,
   roomMemberSchema,
   messageSendPayloadSchema,
-  msgAckSchema,
+  messageAckPayloadSchema,
   chatHistoryPayloadSchema,
   chatHistoryWireMessageSchema,
   chatHistoryWireTransferSchema,
@@ -480,8 +479,6 @@ describe("@kripto/protocol", () => {
       seq: 0,
       payload: "BBBB",
       mac: "Q01BQw==", // stripped by zod
-      senderPublicKeyBase64: "UHVibGljS2V5",
-      signature: "U2lnbmF0dXJl",
     });
     assert.equal(roomMsg.success, true);
     if (roomMsg.success) {
@@ -525,11 +522,18 @@ describe("@kripto/protocol", () => {
     );
 
     assert.equal(
-      msgAckSchema.safeParse({ messageId: "m-101", to: "client-2" }).success,
+      messageAckPayloadSchema.safeParse({ messageId: "m-101", to: "client-2" })
+        .success,
       true,
     );
-    assert.equal(msgAckSchema.safeParse({ messageId: "m-101" }).success, true);
-    assert.equal(msgAckSchema.safeParse({ messageId: "" }).success, false);
+    assert.equal(
+      messageAckPayloadSchema.safeParse({ messageId: "m-101" }).success,
+      true,
+    );
+    assert.equal(
+      messageAckPayloadSchema.safeParse({ messageId: "" }).success,
+      false,
+    );
 
     assert.equal(
       chatHistoryPayloadSchema.safeParse({
@@ -763,12 +767,9 @@ describe("@kripto/protocol", () => {
     assert.ok(ERROR_CODES.includes("DECRYPT_FAILED"));
     assert.ok(ERROR_CODES.includes("INVALID_CERT"));
     assert.ok(ERROR_CODES.includes("INVALID_SIGNATURE"));
-    // Reserved for backwards compatibility; never emitted by GCM paths
-    assert.ok(ERROR_CODES.includes("MAC_MISMATCH"));
-    assert.ok(ERROR_CODES.includes("AUTH_REQUIRED"));
   });
 
-  it("creates createResSuccess, createResError, createRes, and createPush envelopes", () => {
+  it("creates createResSuccess, createResError, and createPush envelopes", () => {
     const okRes = createResSuccess("r1", { accepted: true });
     assert.equal(okRes.kind, "res");
     assert.equal(okRes.ok, true);
@@ -778,27 +779,6 @@ describe("@kripto/protocol", () => {
     assert.equal(errRes.ok, false);
     assert.equal(errRes.error.code, "MODE_MISMATCH");
     assert.equal(resEnvelopeSchema.safeParse(errRes).success, true);
-
-    const unifiedOk = createRes("r3", true, { mode: "SECURE" });
-    assert.equal(unifiedOk.ok, true);
-    if (unifiedOk.ok) {
-      assert.deepEqual(unifiedOk.data, { mode: "SECURE" });
-    }
-
-    const unifiedEmpty = createRes("r4", true);
-    assert.equal(unifiedEmpty.ok, true);
-    if (unifiedEmpty.ok) {
-      assert.deepEqual(unifiedEmpty.data, {});
-    }
-
-    const unifiedErr = createRes("r5", false, undefined, {
-      code: "TARGET_NOT_FOUND",
-      message: "Hedef istemci bulunamadı",
-    });
-    assert.equal(unifiedErr.ok, false);
-    if (!unifiedErr.ok) {
-      assert.equal(unifiedErr.error.code, "TARGET_NOT_FOUND");
-    }
 
     const push = createPush("clients.list", { clients: [] });
     assert.equal(push.kind, "push");

@@ -1,7 +1,7 @@
+import { assertNonNegativeSafeInteger, utf8Encoder } from "./primitives.ts";
+
 export const FILE_SIGNATURE_DOMAIN = "kripto-file-v1" as const;
 export const FILE_SIGNATURE_VERSION = 1 as const;
-
-const utf8Encoder = new TextEncoder();
 
 export interface FileAuthorshipSigningInput {
   transferId: string;
@@ -15,12 +15,6 @@ export interface FileAuthorshipSigningInput {
   totalChunks: number;
   /** 64-character hex SHA-256 digest (normalized to lowercase). */
   sha256: string;
-}
-
-function assertNonNegativeSafeInteger(value: number, fieldName: string): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${fieldName} negatif olmayan güvenli bir tam sayı olmalıdır.`);
-  }
 }
 
 export function buildFileAuthorshipSigningString(
