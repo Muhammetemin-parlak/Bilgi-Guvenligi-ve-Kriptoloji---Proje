@@ -1,6 +1,16 @@
-# Güvenli Haberleşme Projesi
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/client/src/public/kuytu-wordmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="apps/client/src/public/kuytu-wordmark-light.svg" />
+    <img alt="Kuytu" src="apps/client/src/public/kuytu-wordmark-light.svg" width="280" />
+  </picture>
 
-**Sunucu – İstemci – İstemci | Güvensiz ve Güvenli Mod | RSA – DH – ECDH – Kyber (ML-KEM-768) | Manuel AES-128-GCM | Wireshark Analizi**
+  <h1>Güvenli Haberleşme Projesi</h1>
+
+  <p>
+    <strong>Sunucu – İstemci – İstemci | Güvensiz ve Güvenli Mod | RSA – DH – ECDH – Kyber (ML-KEM-768) | Manuel AES-128-GCM | Wireshark Analizi</strong>
+  </p>
+</div>
 
 ## Klasör Yapısı ve Rol Dağılımı
 
@@ -13,9 +23,7 @@
 │   ├── crypto/        # Rol 2: 4 Anahtar Dağıtımı + HKDF + Manuel AES-GCM + Benchmark
 │   └── protocol/      # Ortak zarf tipleri, sabitler ve Zod şemaları
 ├── docs/
-│   ├── protocol.md           # İletişim ve kriptografi protokol sözleşmesi (v1)
-│   └── gelistirme-sirasi.md  # Aşama 0–4 geliştirme sırası ve kontrol listesi
-└── wireshark/         # Rol 2: .pcapng kayıtları ve yakalama notları
+│   └── protocol.md           # İletişim ve kriptografi protokol sözleşmesi (v1)
 ```
 
 ## Gereksinimler
@@ -58,5 +66,3 @@ pnpm build
 ## Belgeler
 
 - Protokol sözleşmesi ve ortak test vektörleri: [docs/protocol.md](docs/protocol.md)
-- Aşamalı geliştirme planı: [docs/gelistirme-sirasi.md](docs/gelistirme-sirasi.md)
-- Wireshark kayıt notları: [wireshark/README.md](wireshark/README.md)
