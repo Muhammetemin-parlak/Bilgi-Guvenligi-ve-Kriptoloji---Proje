@@ -12,7 +12,7 @@ import {
 import { encodeBase64 } from "../common/bytes.ts";
 import { generateEcdsaP256KeyPair } from "../signatures/ecdsa.ts";
 import { InvalidCertificateError } from "../signatures/errors.ts";
-import { buildCertificateSigningBytes } from "../../../protocol/src/domains/security.ts";
+import { buildCertificateSigningBytes } from "@kripto/protocol";
 import { toHex } from "./test-helpers.ts";
 
 const ISSUER = "Kripto Test Root CA";
@@ -44,8 +44,8 @@ async function setup() {
 const isInvalidCert = (error: unknown) =>
 	error instanceof InvalidCertificateError && error.code === "INVALID_CERT";
 
-describe("Kanonik sertifika baytları", () => {
-	it("imzalanan metin alan sırası ve alan ayrımı sabit bir JSON dizisidir", () => {
+describe("Canonical certificate bytes", () => {
+	it("serializes signed fields in a fixed-order JSON array", () => {
 		const text = buildCanonicalCertificateString({
 			version: 1,
 			subjectId: "server-1",
@@ -58,7 +58,7 @@ describe("Kanonik sertifika baytları", () => {
 		assert.equal(text, '["kripto-cert-v1",1,"server-1","server","PK",1000,2000,"Issuer"]');
 	});
 
-	it("@kripto/protocol'ün buildCertificateSigningBytes çıktısıyla BİREBİR aynıdır (sürüklenme koruması)", async () => {
+	it("matches @kripto/protocol buildCertificateSigningBytes byte-for-byte (drift protection)", async () => {
 		const { body } = await setup();
 		assert.equal(
 			toHex(buildCanonicalCertificateBytes(body)),
@@ -67,8 +67,8 @@ describe("Kanonik sertifika baytları", () => {
 	});
 });
 
-describe("verifyCanonicalCertificate: geçerli sertifika", () => {
-	it("pinlenmiş kökle doğrular ve istemcinin beklediği alanları döner", async () => {
+describe("verifyCanonicalCertificate: valid certificate", () => {
+	it("verifies against pinned root and returns expected client fields", async () => {
 		const { cert, server, options } = await setup();
 		const verified = await verifyCanonicalCertificate(cert, options);
 		assert.equal(verified.subjectId, "kripto-server-test");
@@ -80,24 +80,24 @@ describe("verifyCanonicalCertificate: geçerli sertifika", () => {
 		assert.equal(verified.expiresAt, NOW + 365 * DAY);
 	});
 
-	it("JSON gidiş-dönüşünden (ağdan gelen nesne) sonra da doğrulanır; ek alanlar yok sayılır", async () => {
+	it("verifies after JSON round-trip and ignores unknown extra fields", async () => {
 		const { cert, options } = await setup();
-		const wire = JSON.parse(JSON.stringify({ ...cert, bilinmeyenAlan: "yok sayılır" }));
+		const wire = JSON.parse(JSON.stringify({ ...cert, unknownField: "ignored" }));
 		await assert.doesNotReject(() => verifyCanonicalCertificate(wire, options));
 	});
 });
 
-describe("verifyCanonicalCertificate: saldırı ve bozulma (hepsi INVALID_CERT)", () => {
-	it("imzalı alanlardan herhangi birinin değişmesi reddedilir", async () => {
+describe("verifyCanonicalCertificate: attacks and corruption (all INVALID_CERT)", () => {
+	it("rejects mutation of any signed field", async () => {
 		const { cert, options } = await setup();
 		const other = await generateEcdsaP256KeyPair();
 		const mutations: Array<[string, (c: Record<string, unknown>) => void]> = [
-			["subjectId", (c) => { c.subjectId = "baska-sunucu"; }],
+			["subjectId", (c) => { c.subjectId = "other-server"; }],
 			["role", (c) => { c.role = "client"; }],
 			["publicKeyBase64", (c) => { c.publicKeyBase64 = other.publicKeyBase64; }],
 			["issuedAt", (c) => { c.issuedAt = (c.issuedAt as number) - 1; }],
 			["expiresAt", (c) => { c.expiresAt = (c.expiresAt as number) + 1; }],
-			["issuer", (c) => { c.issuer = "Sahte CA"; }],
+			["issuer", (c) => { c.issuer = "Fake CA"; }],
 			["version", (c) => { c.version = 2; }],
 		];
 		for (const [name, mutate] of mutations) {
@@ -107,7 +107,7 @@ describe("verifyCanonicalCertificate: saldırı ve bozulma (hepsi INVALID_CERT)"
 		}
 	});
 
-	it("imzanın HER bitini çevirmek reddedilir", async () => {
+	it("rejects flipping every bit of the signature", async () => {
 		const { cert, options } = await setup();
 		const signature = Buffer.from(cert.signatureBase64, "base64");
 		for (let byte = 0; byte < signature.length; byte += 1) {
@@ -122,34 +122,34 @@ describe("verifyCanonicalCertificate: saldırı ve bozulma (hepsi INVALID_CERT)"
 		}
 	});
 
-	it("başka bir kökün imzaladığı sertifika, AYNI veren adını taşısa bile reddedilir (pinleme)", async () => {
+	it("rejects certificate signed by another root even with the same issuer name (pinning)", async () => {
 		const { body, options } = await setup();
 		const attackerRoot = await generateEcdsaP256KeyPair();
-		const forged = await signCanonicalCertificate(attackerRoot.privateKey, body); // issuer adı aynı
+		const forged = await signCanonicalCertificate(attackerRoot.privateKey, body); // same issuer string
 		await assert.rejects(() => verifyCanonicalCertificate(forged, options), isInvalidCert);
 	});
 
-	it("yanlış beklenen veren, rol ya da pinlenmiş kök reddedilir", async () => {
+	it("rejects mismatched expected issuer, role, or pinned root", async () => {
 		const { cert, options } = await setup();
 		const unrelated = await generateEcdsaP256KeyPair();
-		await assert.rejects(() => verifyCanonicalCertificate(cert, { ...options, expectedIssuer: "Başka CA" }), isInvalidCert);
+		await assert.rejects(() => verifyCanonicalCertificate(cert, { ...options, expectedIssuer: "Other CA" }), isInvalidCert);
 		await assert.rejects(() => verifyCanonicalCertificate(cert, { ...options, expectedRole: "client" }), isInvalidCert);
 		await assert.rejects(
 			() => verifyCanonicalCertificate(cert, { ...options, trustedRootPublicKeyBase64: unrelated.publicKeyBase64 }),
 			isInvalidCert,
 		);
 		await assert.rejects(
-			() => verifyCanonicalCertificate(cert, { ...options, trustedRootPublicKeyBase64: "bozuk!" }),
+			() => verifyCanonicalCertificate(cert, { ...options, trustedRootPublicKeyBase64: "corrupted!" }),
 			isInvalidCert,
 		);
 	});
 
-	it("geçerlilik süresi: sona ermiş ve henüz başlamamış sertifikalar reddedilir", async () => {
+	it("validity window: rejects expired and not-yet-valid certificates", async () => {
 		const { cert, options } = await setup();
 		await assert.doesNotReject(() => verifyCanonicalCertificate(cert, { ...options, now: cert.expiresAt }));
 		await assert.rejects(() => verifyCanonicalCertificate(cert, { ...options, now: cert.expiresAt + 1 }), isInvalidCert);
 
-		// saat farkı toleransı (varsayılan 5 dk) içinde kabul, dışında ret
+		// Accepted within clock skew tolerance (default 5 min), rejected beyond it.
 		const withinSkew = cert.issuedAt - DEFAULT_CLOCK_SKEW_TOLERANCE_MS + 1000;
 		const beyondSkew = cert.issuedAt - DEFAULT_CLOCK_SKEW_TOLERANCE_MS - 1000;
 		await assert.doesNotReject(() => verifyCanonicalCertificate(cert, { ...options, now: withinSkew }));
@@ -160,15 +160,15 @@ describe("verifyCanonicalCertificate: saldırı ve bozulma (hepsi INVALID_CERT)"
 		);
 	});
 
-	it("nesne olmayan ve eksik/yanlış tipli alanlı girdiler reddedilir", async () => {
+	it("rejects non-object inputs and missing or wrong-typed fields", async () => {
 		const { cert, options } = await setup();
-		for (const input of [null, undefined, "sertifika", 42, true, [], [cert]]) {
+		for (const input of [null, undefined, "certificate", 42, true, [], [cert]]) {
 			await assert.rejects(() => verifyCanonicalCertificate(input, options), isInvalidCert);
 		}
 		for (const field of Object.keys(cert)) {
 			const missing = { ...cert } as Record<string, unknown>;
 			delete missing[field];
-			await assert.rejects(() => verifyCanonicalCertificate(missing, options), isInvalidCert, `eksik ${field}`);
+			await assert.rejects(() => verifyCanonicalCertificate(missing, options), isInvalidCert, `missing ${field}`);
 		}
 		const bad: Array<[string, unknown]> = [
 			["subjectId", ""],
@@ -190,14 +190,14 @@ describe("verifyCanonicalCertificate: saldırı ve bozulma (hepsi INVALID_CERT)"
 				`${field}=${String(value)}`,
 			);
 		}
-		// başlangıç >= bitiş
+		// issuedAt >= expiresAt
 		await assert.rejects(
 			() => verifyCanonicalCertificate({ ...cert, issuedAt: cert.expiresAt }, options),
 			isInvalidCert,
 		);
 	});
 
-	it("biçimsiz açık anahtar ve imza reddedilir (Base64 değil, yanlış uzunluk, eğri dışı nokta)", async () => {
+	it("rejects malformed public keys and signatures (invalid Base64, wrong length, off-curve point)", async () => {
 		const { cert, options } = await setup();
 		const offCurve = Buffer.from(cert.publicKeyBase64, "base64");
 		offCurve[64] = (offCurve[64] as number) ^ 0xff;
@@ -211,7 +211,7 @@ describe("verifyCanonicalCertificate: saldırı ve bozulma (hepsi INVALID_CERT)"
 });
 
 describe("signCanonicalCertificate", () => {
-	it("eğri dışı bir açık anahtarı sertifikaya koymayı reddeder", async () => {
+	it("refuses to embed an off-curve public key into a certificate", async () => {
 		const { root, body } = await setup();
 		const offCurve = Buffer.from(body.publicKeyBase64, "base64");
 		offCurve[64] = (offCurve[64] as number) ^ 0xff;
@@ -221,7 +221,7 @@ describe("signCanonicalCertificate", () => {
 		);
 	});
 
-	it("üretilen sertifika yalnızca belgelenen 8 alanı taşır (özel anahtar alanı yok)", async () => {
+	it("emits only the documented 8 fields (no private key fields)", async () => {
 		const { cert } = await setup();
 		assert.deepEqual(
 			Object.keys(cert).sort(),

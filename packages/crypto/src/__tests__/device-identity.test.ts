@@ -11,21 +11,21 @@ import {
 import {
 	buildFileAuthorshipSigningBytes,
 	type FileAuthorshipSigningInput,
-} from "../../../protocol/src/domains/file-signature.ts";
+} from "@kripto/protocol";
 
 const BASE: FileAuthorshipSigningInput = {
 	transferId: "transfer-1",
 	roomId: "room-1",
 	from: "client-1",
-	fileName: "rapor.pdf",
+	fileName: "report.pdf",
 	mimeType: "application/pdf",
 	sizeBytes: 123_456,
 	totalChunks: 2,
 	sha256: "a".repeat(64),
 };
 
-describe("Cihaz kimliği (Faz 3)", () => {
-	it("özel anahtar DIŞA AKTARILAMAZ; parmak izi açık anahtarın SHA-256 özetidir", async () => {
+describe("Device identity (Phase 3)", () => {
+	it("generates a non-extractable private key and computes SHA-256 public key fingerprint", async () => {
 		const identity = await generateDeviceIdentity();
 		assert.equal(identity.privateKey.extractable, false);
 		assert.deepEqual([...identity.privateKey.usages], ["sign"]);
@@ -40,14 +40,14 @@ describe("Cihaz kimliği (Faz 3)", () => {
 		assert.equal(await computeDeviceFingerprintHex(identity.publicKeyBase64), identity.fingerprintHex);
 	});
 
-	it("her cihazın kimliği ve parmak izi farklıdır", async () => {
+	it("generates unique identities and fingerprints per device", async () => {
 		const a = await generateDeviceIdentity();
 		const b = await generateDeviceIdentity();
 		assert.notEqual(a.publicKeyBase64, b.publicKeyBase64);
 		assert.notEqual(a.fingerprintHex, b.fingerprintHex);
 	});
 
-	it("özel anahtar yapılandırılmış klonlamadan (IndexedDB'ye yazma yolu) sonra da imzalayabilir", async () => {
+	it("retains signing capability after structured cloning (IndexedDB persistence path)", async () => {
 		const identity = await generateDeviceIdentity();
 		const stored = structuredClone(identity.privateKey);
 		assert.equal(stored.extractable, false);
@@ -57,8 +57,8 @@ describe("Cihaz kimliği (Faz 3)", () => {
 	});
 });
 
-describe("Dosya yazar imzası", () => {
-	it("yükleyenin imzası, kendi açık anahtarıyla doğrulanır (64 bayt P1363, Base64)", async () => {
+describe("File authorship signature", () => {
+	it("verifies uploader signature with own public key (64-byte P1363, Base64)", async () => {
 		const identity = await generateDeviceIdentity();
 		const bytes = buildFileAuthorshipSigningBytes(BASE);
 		const signature = await signFileAuthorship(identity.privateKey, bytes);
@@ -66,7 +66,7 @@ describe("Dosya yazar imzası", () => {
 		assert.equal(await verifyFileAuthorship(identity.publicKeyBase64, bytes, signature), true);
 	});
 
-	it("imzalanan alanlardan herhangi birinin değişmesi imzayı geçersiz kılar", async () => {
+	it("invalidates signature when any signed metadata field changes", async () => {
 		const identity = await generateDeviceIdentity();
 		const signature = await signFileAuthorship(identity.privateKey, buildFileAuthorshipSigningBytes(BASE));
 
@@ -74,7 +74,7 @@ describe("Dosya yazar imzası", () => {
 			["transferId", { transferId: "transfer-2" }],
 			["roomId", { roomId: "room-2" }],
 			["from", { from: "client-2" }],
-			["fileName", { fileName: "rapor.pdf.exe" }],
+			["fileName", { fileName: "report.pdf.exe" }],
 			["mimeType", { mimeType: "application/x-msdownload" }],
 			["sizeBytes", { sizeBytes: BASE.sizeBytes + 1 }],
 			["totalChunks", { totalChunks: BASE.totalChunks + 1 }],
@@ -86,7 +86,7 @@ describe("Dosya yazar imzası", () => {
 		}
 	});
 
-	it("protokolün normalleştirmesi korunur: SHA-256 büyük/küçük harf ve boş/yok roomId aynı imzayı doğrular", async () => {
+	it("preserves protocol normalization for SHA-256 casing and empty/missing roomId", async () => {
 		const identity = await generateDeviceIdentity();
 		const signature = await signFileAuthorship(identity.privateKey, buildFileAuthorshipSigningBytes(BASE));
 		const upper = buildFileAuthorshipSigningBytes({ ...BASE, sha256: BASE.sha256.toUpperCase() });
@@ -100,7 +100,7 @@ describe("Dosya yazar imzası", () => {
 		}
 	});
 
-	it("imzanın HER bitini çevirmek, başka cihazın anahtarı ve biçimsiz girdiler reddedilir", async () => {
+	it("rejects every flipped signature bit, other device keys, and malformed inputs", async () => {
 		const identity = await generateDeviceIdentity();
 		const other = await generateDeviceIdentity();
 		const bytes = buildFileAuthorshipSigningBytes(BASE);

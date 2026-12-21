@@ -25,7 +25,7 @@ import {
 import { InvalidPayloadError, InvalidSignatureError } from "../signatures/errors.ts";
 import { toHex } from "./test-helpers.ts";
 
-const MESSAGE = new TextEncoder().encode("kanonik bayt dizisi: kripto-cert-v1");
+const MESSAGE = new TextEncoder().encode("canonical byte sequence: kripto-cert-v1");
 
 function nodePublicKeyFromRaw(raw: Uint8Array) {
 	return createPublicKey({
@@ -39,8 +39,8 @@ function nodePublicKeyFromRaw(raw: Uint8Array) {
 	});
 }
 
-describe("ECDSA P-256: anahtar üretimi", () => {
-	it("özel anahtar varsayılan olarak DIŞA AKTARILAMAZ; açık anahtar 65 bayt SEC1 noktasıdır", async () => {
+describe("ECDSA P-256: key generation", () => {
+	it("private key is non-extractable by default; public key is a 65-byte SEC1 point", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		assert.equal(pair.privateKey.extractable, false);
 		assert.deepEqual([...pair.privateKey.usages], ["sign"]);
@@ -52,17 +52,17 @@ describe("ECDSA P-256: anahtar üretimi", () => {
 		await assert.rejects(() => crypto.subtle.exportKey("jwk", pair.privateKey));
 		await assert.rejects(() => crypto.subtle.exportKey("pkcs8", pair.privateKey));
 		await assert.rejects(() => exportEcdsaP256PrivateKeyJwk(pair.privateKey));
-		// Açık anahtar WebCrypto kuralı gereği her zaman aktarılabilir.
+		// Public keys are always exportable per WebCrypto specification.
 		assert.equal(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)).length, 65);
 	});
 
-	it("her çağrıda farklı anahtar çifti üretir", async () => {
+	it("generates a distinct key pair on each call", async () => {
 		const a = await generateEcdsaP256KeyPair();
 		const b = await generateEcdsaP256KeyPair();
 		assert.notEqual(a.publicKeyBase64, b.publicKeyBase64);
 	});
 
-	it("extractablePrivateKey: true ile JWK'ya aktarılır ve geri içe aktarılınca aynı açık anahtarla doğrulanır", async () => {
+	it("exports JWK when extractablePrivateKey is true and re-imports verifiably", async () => {
 		const pair = await generateEcdsaP256KeyPair({ extractablePrivateKey: true });
 		const jwk = await exportEcdsaP256PrivateKeyJwk(pair.privateKey);
 		assert.equal(jwk.kty, "EC");
@@ -70,12 +70,12 @@ describe("ECDSA P-256: anahtar üretimi", () => {
 		assert.equal(toHex(ecdsaP256PublicKeyRawFromJwk(jwk)), toHex(pair.publicKeyRaw));
 
 		const restored = await importEcdsaP256PrivateKeyJwk(jwk);
-		assert.equal(restored.extractable, false); // varsayılan: geri yüklenen anahtar da dışa aktarılamaz
+		assert.equal(restored.extractable, false); // default: restored key is also non-extractable
 		const signature = await signEcdsaP256Sha256(restored, MESSAGE);
 		assert.equal(await verifyEcdsaP256Sha256(pair.publicKeyRaw, MESSAGE, signature), true);
 	});
 
-	it("bozuk JWK'ları reddeder", async () => {
+	it("rejects malformed JWKs", async () => {
 		const pair = await generateEcdsaP256KeyPair({ extractablePrivateKey: true });
 		const jwk = await exportEcdsaP256PrivateKeyJwk(pair.privateKey);
 		await assert.rejects(() => importEcdsaP256PrivateKeyJwk({ ...jwk, crv: "P-384" } as never), InvalidPayloadError);
@@ -85,13 +85,13 @@ describe("ECDSA P-256: anahtar üretimi", () => {
 	});
 });
 
-describe("ECDSA P-256: imzalama ve doğrulama", () => {
-	it("64 baytlık P1363 imzası üretir ve doğrular; imza rastgeleleştirilmiştir", async () => {
+describe("ECDSA P-256: signing and verification", () => {
+	it("produces and verifies randomized 64-byte P1363 signatures", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		const first = await signEcdsaP256Sha256(pair.privateKey, MESSAGE);
 		const second = await signEcdsaP256Sha256(pair.privateKey, MESSAGE);
 		assert.equal(first.length, 64);
-		assert.notEqual(toHex(first), toHex(second)); // her imzada yeni k değeri
+		assert.notEqual(toHex(first), toHex(second)); // fresh nonce k per signature
 		assert.equal(await verifyEcdsaP256Sha256(pair.publicKeyRaw, MESSAGE, first), true);
 		assert.equal(await verifyEcdsaP256Sha256(pair.publicKeyRaw, MESSAGE, second), true);
 
@@ -101,18 +101,18 @@ describe("ECDSA P-256: imzalama ve doğrulama", () => {
 		await assert.doesNotReject(() => assertEcdsaP256Sha256Base64(pair.publicKeyBase64, MESSAGE, base64));
 	});
 
-	it("Node'un kendi ECDSA'sı ile iki yönde de uyumludur (IEEE P1363)", async () => {
+	it("interoperates bidirectionally with Node built-in ECDSA (IEEE P1363)", async () => {
 		const pair = await generateEcdsaP256KeyPair({ extractablePrivateKey: true });
 		const jwk = await exportEcdsaP256PrivateKeyJwk(pair.privateKey);
 
-		// Bizim imzamızı Node doğrular.
+		// Node verifies our signature.
 		const ours = await signEcdsaP256Sha256(pair.privateKey, MESSAGE);
 		assert.equal(
 			nodeVerify("sha256", MESSAGE, { key: nodePublicKeyFromRaw(pair.publicKeyRaw), dsaEncoding: "ieee-p1363" }, ours),
 			true,
 		);
 
-		// Node'un imzasını biz doğrularız.
+		// We verify Node's signature.
 		const theirs = nodeSign("sha256", MESSAGE, {
 			key: createPrivateKey({ key: jwk as never, format: "jwk" }),
 			dsaEncoding: "ieee-p1363",
@@ -121,7 +121,7 @@ describe("ECDSA P-256: imzalama ve doğrulama", () => {
 		assert.equal(await verifyEcdsaP256Sha256(pair.publicKeyRaw, MESSAGE, new Uint8Array(theirs)), true);
 	});
 
-	it("imzanın HER bitini çevirmek doğrulamayı bozar", async () => {
+	it("fails verification when any single bit of the signature is flipped", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		const signature = await signEcdsaP256Sha256(pair.privateKey, MESSAGE);
 		for (let byte = 0; byte < signature.length; byte += 1) {
@@ -133,7 +133,7 @@ describe("ECDSA P-256: imzalama ve doğrulama", () => {
 		}
 	});
 
-	it("mesajdaki 1 bitlik fark, başka anahtar ve başka mesaj reddedilir", async () => {
+	it("rejects 1-bit message tampering, another key, and empty message", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		const other = await generateEcdsaP256KeyPair();
 		const signature = await signEcdsaP256Sha256(pair.privateKey, MESSAGE);
@@ -145,20 +145,20 @@ describe("ECDSA P-256: imzalama ve doğrulama", () => {
 		assert.equal(await verifyEcdsaP256Sha256(pair.publicKeyRaw, new Uint8Array(0), signature), false);
 	});
 
-	it("biçimsiz her girdi için false döner ve ASLA istisna fırlatmaz (fail closed)", async () => {
+	it("returns false and never throws for malformed inputs (fail closed)", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		const signature = await signEcdsaP256Sha256(pair.privateKey, MESSAGE);
 		const sigB64 = encodeBase64(signature);
 
-		// yanlış uzunlukta imzalar (DER biçimi dahil)
+		// Invalid signature lengths (including DER-encoded lengths).
 		for (const length of [0, 1, 63, 65, 70, 72]) {
 			assert.equal(await verifyEcdsaP256Sha256(pair.publicKeyRaw, MESSAGE, new Uint8Array(length)), false);
 		}
-		// bozuk Base64
+		// Malformed Base64.
 		assert.equal(await verifyEcdsaP256Sha256Base64(pair.publicKeyBase64, MESSAGE, "%%%not-base64%%%"), false);
 		assert.equal(await verifyEcdsaP256Sha256Base64(pair.publicKeyBase64, MESSAGE, ""), false);
 		assert.equal(await verifyEcdsaP256Sha256Base64("%%%", MESSAGE, sigB64), false);
-		// yanlış uzunlukta / yanlış önekli / eğri dışı açık anahtar
+		// Wrong-length, wrong-prefix, or off-curve public keys.
 		assert.equal(await verifyEcdsaP256Sha256Base64(encodeBase64(new Uint8Array(65)), MESSAGE, sigB64), false);
 		assert.equal(await verifyEcdsaP256Sha256Base64(encodeBase64(pair.publicKeyRaw.subarray(0, 64)), MESSAGE, sigB64), false);
 		const compressedPrefix = Uint8Array.from(pair.publicKeyRaw);
@@ -174,7 +174,7 @@ describe("ECDSA P-256: imzalama ve doğrulama", () => {
 		);
 	});
 
-	it("eğri dışı ya da yanlış biçimli açık anahtar içe aktarılamaz (InvalidPayloadError / INVALID_PAYLOAD)", async () => {
+	it("rejects importing off-curve or malformed public keys (InvalidPayloadError / INVALID_PAYLOAD)", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		const offCurve = Uint8Array.from(pair.publicKeyRaw);
 		offCurve[64] = (offCurve[64] as number) ^ 0xff;
@@ -189,8 +189,8 @@ describe("ECDSA P-256: imzalama ve doğrulama", () => {
 	});
 });
 
-describe("ECDSA P-256: açık anahtar parmak izi", () => {
-	it("65 baytlık ham anahtarın SHA-256 özetidir (64 karakter küçük harfli hex)", async () => {
+describe("ECDSA P-256: public key fingerprint", () => {
+	it("computes SHA-256 digest of the 65-byte raw public key (64-char lowercase hex)", async () => {
 		const pair = await generateEcdsaP256KeyPair();
 		const expected = createHash("sha256").update(pair.publicKeyRaw).digest("hex");
 		const fromRaw = await fingerprintPublicKeyHex(pair.publicKeyRaw);
@@ -199,11 +199,11 @@ describe("ECDSA P-256: açık anahtar parmak izi", () => {
 		assert.equal(await fingerprintPublicKeyHex(pair.publicKeyBase64), expected);
 	});
 
-	it("farklı anahtarlar farklı parmak izi verir; geçersiz anahtar reddedilir", async () => {
+	it("produces distinct fingerprints for distinct keys and rejects invalid keys", async () => {
 		const a = await generateEcdsaP256KeyPair();
 		const b = await generateEcdsaP256KeyPair();
 		assert.notEqual(await fingerprintPublicKeyHex(a.publicKeyRaw), await fingerprintPublicKeyHex(b.publicKeyRaw));
 		await assert.rejects(() => fingerprintPublicKeyHex(new Uint8Array(64)), InvalidPayloadError);
-		await assert.rejects(() => fingerprintPublicKeyHex("bozuk!"), InvalidPayloadError);
+		await assert.rejects(() => fingerprintPublicKeyHex("corrupted!"), InvalidPayloadError);
 	});
 });

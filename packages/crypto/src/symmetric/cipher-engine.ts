@@ -1,3 +1,4 @@
+import type { AesEngine } from "@kripto/protocol";
 import { aesGcmDecrypt, aesGcmEncrypt } from "./aes-gcm.ts";
 import {
 	webCryptoAesGcmDecrypt,
@@ -8,7 +9,7 @@ import { assertByteLength, randomBytes } from "../common/bytes.ts";
 import { AES_GCM_NONCE_LENGTH_BYTES, AES_KEY_LENGTH_BYTES } from "../common/constants.ts";
 
 /** Selectable AES-128-GCM engine modes shared across client and server. */
-export type AesEngineMode = "MANUAL" | "LIBRARY";
+export type AesEngineMode = AesEngine;
 
 /**
  * Çalışma zamanı denetimi: TypeScript tipi ağdan ya da kullanıcı girdisinden gelen bir değeri korumaz.

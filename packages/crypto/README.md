@@ -5,7 +5,7 @@ Güvenli haberleşme projesinin kriptografi paketi. Hem tarayıcıda (istemci) h
 `@noble/post-quantum` (Kyber / ML-KEM-768).
 
 ```powershell
-pnpm --filter @kripto/crypto test           # 147 test
+pnpm --filter @kripto/crypto test
 pnpm --filter @kripto/crypto typecheck
 pnpm --filter @kripto/crypto benchmark      # anahtar değişimi tablosu  -> reports/benchmark-results.md
 pnpm --filter @kripto/crypto benchmark:aes  # MANUAL / LIBRARY AES-GCM  -> reports/aes-benchmark-results.md
@@ -84,20 +84,19 @@ Arayüz ve ağ boyutları `docs/protocol.md` ile aynıdır; ölçümler `reports
 ### `trust:generate` (tek seferlik)
 
 ```powershell
-pnpm --filter @kripto/crypto trust:generate --out-dir .local
+pnpm --filter @kripto/crypto trust:generate
 ```
 
 | Dosya | Durum |
 |---|---|
 | `src/certificates/dev-trust-anchor.ts` | AÇIK, repoya girer. Pinlenen Root CA açık anahtarı. |
-| `certs/dev-server-cert.json` | AÇIK, repoya girer. Root CA'nın imzaladığı sunucu sertifikası (özel anahtar içermez). Sunucunun beklediği `apps/server/certs/dev-server-cert.json` yoluna kopyalanır ya da `--cert-out` ile doğrudan oraya yazılır. |
+| `apps/server/certs/dev-server-cert.json` | AÇIK, repoya girer. Root CA'nın imzaladığı sunucu sertifikası (özel anahtar içermez). |
 | `.local/dev-root-ca-private-key.jwk` | **GİZLİ.** Yalnızca anahtarı üreten kişide kalır. |
 | `.local/dev-server-private-key.jwk` | **GİZLİ.** Sunucuyu çalıştıran kişiye Git dışı bir yoldan iletilir (sohbete/e-postaya yapıştırılmaz). |
 
 Betik güvenlik için: var olan dosyaların üzerine `--force` olmadan yazmaz (yeniden üretmek paylaşılmış sunucu
 anahtarını ve istemcilere pinlenmiş kökü geçersiz kılar) ve gizli klasör Git tarafından yok sayılmıyorsa özel
-anahtar **yazmaz**. Bu pakette `.gitignore` `.local/` klasörünü gizler. Depo kökündeki `.gitignore` dosyasına da
-`.local/` satırı eklenmelidir (sunucunun varsayılan anahtar yolu depo kökündeki `.local/` klasörüdür).
+anahtar **yazmaz** (depo kökündeki `.gitignore`, `.local/` ve `*.jwk` dosyalarını gizler).
 
 Sunucu tarafında yardımcılar: `importEcdsaP256PrivateKeyJwk` (özel anahtarı yükler), `ecdsaP256PublicKeyRawFromJwk`
 (dosyadaki anahtar sertifikadaki açık anahtarla eşleşiyor mu denetimi), `signEcdsaP256Sha256Base64`
@@ -110,16 +109,3 @@ Sunucu tarafında yardımcılar: `importEcdsaP256PrivateKeyJwk` (özel anahtarı
 - `signFileAuthorship(privateKey, canonicalBytes)` / `verifyFileAuthorship(publicKeyBase64, canonicalBytes, signatureBase64)`.
   Kanonik baytları `@kripto/protocol`'ün `buildFileAuthorshipSigningBytes` fonksiyonu üretir.
 - `fingerprintPublicKeyHex` / `computeDeviceFingerprintHex`: açık anahtarın SHA-256 parmak izi (64 karakter hex).
-
-## 6. Eski API'den geçiş (sunucu tarafı için)
-
-| Eski | Yeni |
-|---|---|
-| `AES_IV_LENGTH_BYTES` (16) | `AES_GCM_NONCE_LENGTH_BYTES` (12), `AES_GCM_TAG_LENGTH_BYTES` (16) |
-| `engine.generateIv()` | `engine.generateNonce()` |
-| `engine.encrypt(plain, key, iv, mode?)` | `engine.encrypt(plain, key, nonce, aad, mode?)` |
-| `engine.decrypt(cipher, key, iv, mode?)` | `engine.decrypt(sealed, key, nonce, aad, mode?)` |
-| `deriveAesKey(secret, clientId, method)` | `deriveAesKey(secret, salt64, info)` |
-| `aesCbc*`, `pkcs7*`, `webCryptoAesCbc*` | kaldırıldı |
-| `AesDecryptError` | aynı ad, aynı kod (`DECRYPT_FAILED`) |
-| zarfta `iv` + `mac` | zarfta `nonce` + `seq`; `payload = Base64(ciphertext ‖ tag)` |

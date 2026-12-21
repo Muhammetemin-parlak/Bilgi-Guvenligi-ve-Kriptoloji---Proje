@@ -1,4 +1,6 @@
-export type KeyExchangeMethod = "RSA-2048" | "DH-2048" | "ECDH" | "KYBER-768";
+import type { KeyExchangeMethod } from "@kripto/protocol";
+
+export type { KeyExchangeMethod };
 
 export interface ServerInitResult {
 	/** Ağa giden sunucu açık değeri (ECDH: 65 B, DH: 256 B, RSA: SPKI DER, Kyber: 1184 B). */

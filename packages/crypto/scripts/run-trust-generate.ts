@@ -13,8 +13,7 @@ Kullanım:
 
 Seçenekler (göreli yollar, komutun çalıştığı klasöre göredir):
   --out-dir <klasör>     Gizli anahtarlar (varsayılan: <depo kökü>/.local). Git tarafından yok sayılmalıdır.
-  --cert-out <dosya>     Açık sunucu sertifikası (varsayılan: packages/crypto/certs/dev-server-cert.json).
-                         Sunucunun beklediği yer için: --cert-out ../../apps/server/certs/dev-server-cert.json
+  --cert-out <dosya>     Açık sunucu sertifikası (varsayılan: apps/server/certs/dev-server-cert.json).
   --anchor-out <dosya>   Açık trust anchor (varsayılan: packages/crypto/src/certificates/dev-trust-anchor.ts).
   --subject <ad>         Sunucu sertifikasının subjectId değeri (varsayılan: kripto-server-dev-1).
   --issuer <ad>          Root CA adı (varsayılan: Kripto Dev Root CA).

@@ -1,5 +1,6 @@
 import type { CryptoKeyHandle } from "../common/webcrypto-types.ts";
 import { getSubtleCrypto, toBufferSource } from "../common/bytes.ts";
+import { P256_PUBLIC_KEY_LENGTH_BYTES } from "../common/constants.ts";
 import type {
 	ClientBeginResult,
 	KeyExchangeMethod,
@@ -8,7 +9,6 @@ import type {
 } from "./types.ts";
 
 const CURVE = { name: "ECDH", namedCurve: "P-256" } as const;
-const PUBLIC_KEY_BYTES = 65; // 0x04 || X (32 B) || Y (32 B)
 const SHARED_SECRET_BITS = 256;
 
 interface EcdhState {
@@ -42,7 +42,7 @@ async function deriveShared(
 	privateKey: CryptoKeyHandle,
 	peerPublicRaw: Uint8Array,
 ): Promise<Uint8Array> {
-	if (peerPublicRaw.length !== PUBLIC_KEY_BYTES || peerPublicRaw[0] !== 0x04) {
+	if (peerPublicRaw.length !== P256_PUBLIC_KEY_LENGTH_BYTES || peerPublicRaw[0] !== 0x04) {
 		throw new Error("ECDH: karşı tarafın açık anahtarı 65 baytlık sıkıştırılmamış nokta olmalı");
 	}
 	const subtle = getSubtleCrypto();

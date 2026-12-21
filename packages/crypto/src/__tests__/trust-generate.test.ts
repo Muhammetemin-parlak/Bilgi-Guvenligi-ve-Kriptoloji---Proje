@@ -42,7 +42,7 @@ function makeOptions() {
 
 const readJwk = (file: string): EcdsaP256PrivateKeyJwk => JSON.parse(readFileSync(file, "utf8"));
 
-/** `true`: Git yok sayıyor, `false`: sayMIYOR, `null`: Git bilgi veremedi (kurulu değil / depo dışı). */
+/** `true`: Git ignores the path, `false`: not ignored, `null`: Git could not determine (not installed or outside repo). */
 function gitIgnores(file: string): boolean | null {
 	try {
 		execFileSync("git", ["check-ignore", "-q", "--", file], { cwd: REPO_ROOT, stdio: "ignore" });
@@ -52,13 +52,13 @@ function gitIgnores(file: string): boolean | null {
 	}
 }
 
-describe("trust:generate (güven malzemesi üretimi)", () => {
-	it("anahtarları, sertifikayı ve trust anchor'ı üretir; sertifika üretilen kökle doğrulanır", async () => {
+describe("trust:generate (trust material generation)", () => {
+	it("generates keys, certificate, and trust anchor; certificate verifies against generated root", async () => {
 		const { base, options } = makeOptions();
 		try {
 			const result = await generateTrustMaterial(options);
 			for (const file of Object.values(result.files)) {
-				assert.ok(existsSync(file), `${file} üretilmedi`);
+				assert.ok(existsSync(file), `${file} was not created`);
 			}
 			assert.equal(result.issuer, DEFAULT_ISSUER);
 
@@ -70,9 +70,9 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 				now: NOW,
 			});
 			assert.equal(verified.fingerprintHex, result.serverFingerprintHex);
-			assert.ok(cert.expiresAt - cert.issuedAt > 9 * 365 * 24 * 60 * 60 * 1000); // varsayılan 10 yıl
+			assert.ok(cert.expiresAt - cert.issuedAt > 9 * 365 * 24 * 60 * 60 * 1000); // default 10 years
 
-			// Üretilen TypeScript dosyası gerçekten içe aktarılabilir ve doğru sabitleri taşır.
+			// Generated TypeScript module is importable and exports the expected constants.
 			const anchor = await import(pathToFileURL(result.files.anchor).href);
 			assert.equal(anchor.DEV_ROOT_CA_PUBLIC_KEY_BASE64, result.rootCaPublicKeyBase64);
 			assert.equal(anchor.DEV_ROOT_CA_ISSUER, DEFAULT_ISSUER);
@@ -82,7 +82,7 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 		}
 	});
 
-	it("özel anahtar değerleri AÇIK dosyalara (sertifika, trust anchor) SIZMAZ", async () => {
+	it("never leaks private key material into public files (certificate, trust anchor)", async () => {
 		const { base, options } = makeOptions();
 		try {
 			const result = await generateTrustMaterial(options);
@@ -93,10 +93,10 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 
 			for (const file of [result.files.certificate, result.files.anchor]) {
 				const text = readFileSync(file, "utf8");
-				assert.ok(!text.includes(rootJwk.d), `${file} Root CA özel anahtarını içeriyor`);
-				assert.ok(!text.includes(serverJwk.d), `${file} sunucu özel anahtarını içeriyor`);
+				assert.ok(!text.includes(rootJwk.d), `${file} contains Root CA private key`);
+				assert.ok(!text.includes(serverJwk.d), `${file} contains server private key`);
 			}
-			// Ve konsol/dönüş değeri de gizli değer taşımaz.
+			// Return value must not carry secret material either.
 			assert.ok(!JSON.stringify(result).includes(serverJwk.d));
 			assert.ok(!JSON.stringify(result).includes(rootJwk.d));
 		} finally {
@@ -104,7 +104,7 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 		}
 	});
 
-	it("sunucu özel anahtarı sertifikadaki açık anahtarla eşleşir ve onunla atılan imza doğrulanır", async () => {
+	it("server private key matches certificate public key and produces verifiable signatures", async () => {
 		const { base, options } = makeOptions();
 		try {
 			const result = await generateTrustMaterial(options);
@@ -114,20 +114,20 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 				result.serverCertificate.publicKeyBase64,
 			);
 			const key = await importEcdsaP256PrivateKeyJwk(serverJwk);
-			const probe = new TextEncoder().encode("sunucu anahtar tutarlılık denetimi");
+			const probe = new TextEncoder().encode("server key consistency check");
 			const signature = await signEcdsaP256Sha256(key, probe);
 			assert.equal(
 				await verifyEcdsaP256Sha256(ecdsaP256PublicKeyRawFromJwk(serverJwk), probe, signature),
 				true,
 			);
-			// Root CA ve sunucu anahtarları farklıdır (sunucu kendi kendini imzalayamaz).
+			// Root CA and server keys must be distinct (server cannot self-sign).
 			assert.notEqual(readJwk(result.files.rootCaPrivateKey).d, serverJwk.d);
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}
 	});
 
-	it("var olan güven malzemesinin üzerine --force olmadan YAZMAZ; --force ile yeniden üretir", async () => {
+	it("refuses to overwrite existing trust material without --force; regenerates with --force", async () => {
 		const { base, options } = makeOptions();
 		try {
 			const first = await generateTrustMaterial(options);
@@ -144,7 +144,7 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 		}
 	});
 
-	it("geçersiz geçerlilik süresini reddeder ve hiçbir şey yazmaz", async () => {
+	it("rejects invalid validity periods and writes nothing", async () => {
 		const { base, options } = makeOptions();
 		try {
 			for (const validityYears of [0, -1, 51, Number.NaN]) {
@@ -156,19 +156,20 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 		}
 	});
 
-	it("paketin .gitignore dosyası gizli .local klasörünü Git'ten saklar", (t) => {
-		const verdict = gitIgnores(path.join(CRYPTO_PACKAGE_DIR, ".local", SERVER_KEY_FILE));
+	it("repository .gitignore hides the secret .local directory from Git", (t) => {
+		const repoRoot = path.resolve(CRYPTO_PACKAGE_DIR, "..", "..");
+		const verdict = gitIgnores(path.join(repoRoot, ".local", SERVER_KEY_FILE));
 		if (verdict === null) {
-			return t.skip("git bilgi veremedi");
+			return t.skip("git could not determine ignore status");
 		}
-		assert.equal(verdict, true, "packages/crypto/.local/ Git tarafından yok sayılmıyor, özel anahtar sızabilir");
-		assert.equal(gitIgnores(path.join(CRYPTO_PACKAGE_DIR, ".local", ROOT_CA_KEY_FILE)), true);
+		assert.equal(verdict, true, ".local/ at repository root is not ignored by Git; private keys could leak");
+		assert.equal(gitIgnores(path.join(repoRoot, ".local", ROOT_CA_KEY_FILE)), true);
 	});
 
-	it("Git'in yok saymadığı bir klasöre özel anahtar yazmayı REDDEDER", async (t) => {
-		const unignored = path.join(CRYPTO_PACKAGE_DIR, "__yok-sayilmayan-test-klasoru__");
+	it("refuses to write private keys into a directory not ignored by Git", async (t) => {
+		const unignored = path.join(CRYPTO_PACKAGE_DIR, "__unignored-test-dir__");
 		if (gitIgnores(path.join(unignored, SERVER_KEY_FILE)) !== false) {
-			return t.skip("git bu yolun yok sayılmadığını doğrulayamadı");
+			return t.skip("git could not confirm this path is unignored");
 		}
 		const { base, options } = makeOptions();
 		try {
@@ -176,7 +177,7 @@ describe("trust:generate (güven malzemesi üretimi)", () => {
 				() => generateTrustMaterial({ ...options, outDir: unignored, requireGitIgnoredOutDir: true }),
 				/Git tarafından yok sayılmıyor/,
 			);
-			assert.ok(!existsSync(path.join(unignored, SERVER_KEY_FILE)), "özel anahtar yine de yazılmış");
+			assert.ok(!existsSync(path.join(unignored, SERVER_KEY_FILE)), "private key was written anyway");
 			assert.ok(!existsSync(path.join(unignored, ROOT_CA_KEY_FILE)));
 		} finally {
 			rmSync(unignored, { recursive: true, force: true });

@@ -54,9 +54,8 @@ export async function deriveHkdfBytes(
  *          örn. "kripto-v1:enc:ECDH:client-1"            -- yöntem ve oturumu etikete bağlar
  *   L    = 16 bayt
  *
- * Tuz her oturumda iki tarafın da KATKI yaptığı taze rastgele değerdir; böylece aynı ortak sır
- * (örn. sabit bir RSA/DH değeri) farklı oturumlarda farklı anahtar verir ve tek taraf anahtarı
- * tek başına belirleyemez. Eski "secure-chat-v1:" öneki ve clientId tuzu kaldırıldı.
+ * Both peers contribute fresh randomness to the salt on every handshake, preventing
+ * key reuse across sessions and single-party key bias.
  */
 export async function deriveAesKey(
 	rawSecret: Uint8Array,

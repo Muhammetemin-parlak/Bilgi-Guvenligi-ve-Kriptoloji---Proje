@@ -12,7 +12,7 @@ import {
 } from "../symmetric/webcrypto-aes.ts";
 import { hex, toHex } from "./test-helpers.ts";
 
-/** Node'un kendi AES-GCM'i: bağımsız referans (yalnızca testte kullanılır, üretim kodunda yok). */
+/** Node's built-in AES-GCM as an independent reference (used only in tests, never in production). */
 function nodeSeal(plain: Uint8Array, key: Uint8Array, nonce: Uint8Array, aad: Uint8Array): Uint8Array {
 	const cipher = createCipheriv("aes-128-gcm", key, nonce);
 	cipher.setAAD(aad);
@@ -32,9 +32,9 @@ function nodeOpen(sealed: Uint8Array, key: Uint8Array, nonce: Uint8Array, aad: U
 const isDecryptFailed = (error: unknown) =>
 	error instanceof AesDecryptError && error.code === "DECRYPT_FAILED";
 
-describe("Manual AES-128-GCM — resmi test vektörleri (SP 800-38D / McGrew-Viega)", () => {
+describe("Manual AES-128-GCM — official test vectors (SP 800-38D / McGrew-Viega)", () => {
 	for (const vec of CRYPTO_TEST_VECTORS.aesGcm) {
-		it(`${vec.name}: şifreleme ve çözme (MANUAL)`, () => {
+		it(`${vec.name}: encrypt and decrypt (MANUAL)`, () => {
 			const key = hex(vec.keyHex);
 			const nonce = hex(vec.nonceHex);
 			const aad = hex(vec.aadHex);
@@ -45,7 +45,7 @@ describe("Manual AES-128-GCM — resmi test vektörleri (SP 800-38D / McGrew-Vie
 			assert.equal(toHex(aesGcmDecrypt(sealed, key, nonce, aad)), vec.plaintextHex);
 		});
 
-		it(`${vec.name}: aynı yanıt WebCrypto motorunda da çıkar (LIBRARY)`, async () => {
+		it(`${vec.name}: matches WebCrypto engine output (LIBRARY)`, async () => {
 			const key = hex(vec.keyHex);
 			const nonce = hex(vec.nonceHex);
 			const aad = hex(vec.aadHex);
@@ -55,8 +55,8 @@ describe("Manual AES-128-GCM — resmi test vektörleri (SP 800-38D / McGrew-Vie
 	}
 });
 
-describe("Manual AES-128-GCM — Node'un AES-GCM'i ile çapraz doğrulama", () => {
-	it("rastgele anahtar/nonce/AAD/veri için bayt bayt aynı çıktıyı verir", () => {
+describe("Manual AES-128-GCM — cross-validation against Node AES-GCM", () => {
+	it("produces byte-for-byte identical output for random key/nonce/AAD/plaintext", () => {
 		const sizes = [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 1000, 4096];
 		const aadSizes = [0, 1, 15, 16, 17, 40];
 		for (const size of sizes) {
@@ -75,16 +75,16 @@ describe("Manual AES-128-GCM — Node'un AES-GCM'i ile çapraz doğrulama", () =
 	});
 });
 
-describe("MANUAL ve LIBRARY motorları aynı girdide birebir aynı çıktıyı verir", () => {
+describe("MANUAL and LIBRARY engines produce identical output for the same inputs", () => {
 	const sizes = [0, 1, 15, 16, 17, 255, 256, 1024, 65_536, 1_048_576];
 
 	for (const size of sizes) {
-		it(`${size} bayt: iki motor aynı, karşılıklı çözülebilir`, async () => {
+		it(`${size} bytes: both engines match and cross-decrypt`, async () => {
 			const manual = new CipherEngine("MANUAL");
 			const library = new CipherEngine("LIBRARY");
 			const key = nodeRandomBytes(16);
 			const nonce = manual.generateNonce();
-			const aad = new TextEncoder().encode(`mesaj-${size}`);
+			const aad = new TextEncoder().encode(`message-${size}`);
 			const plain = nodeRandomBytes(size);
 
 			const fromManual = await manual.encrypt(plain, key, nonce, aad);
@@ -98,11 +98,11 @@ describe("MANUAL ve LIBRARY motorları aynı girdide birebir aynı çıktıyı v
 	}
 });
 
-describe("GCM bütünlük: 1 bitlik bozulma bile reddedilir (DECRYPT_FAILED)", () => {
+describe("GCM integrity: any 1-bit corruption is rejected (DECRYPT_FAILED)", () => {
 	const key = hex("feffe9928665731c6d6a8f9467308308");
 	const nonce = hex("cafebabefacedbaddecaf888");
 	const aad = new TextEncoder().encode("from=client-1;seq=7");
-	const plain = new TextEncoder().encode("Merhaba, bu gizli bir mesajdir.");
+	const plain = new TextEncoder().encode("Hello, this is a secret message.");
 	const sealed = aesGcmEncrypt(plain, key, nonce, aad);
 
 	const engines = [
@@ -111,7 +111,7 @@ describe("GCM bütünlük: 1 bitlik bozulma bile reddedilir (DECRYPT_FAILED)", (
 	];
 
 	for (const engine of engines) {
-		it(`${engine.name}: şifreli verinin ve etiketin HER bitini çevirmek reddedilir`, async () => {
+		it(`${engine.name}: rejects flipping every bit of ciphertext and tag`, async () => {
 			for (let byte = 0; byte < sealed.length; byte += 1) {
 				for (let bit = 0; bit < 8; bit += 1) {
 					const tampered = Uint8Array.from(sealed);
@@ -121,7 +121,7 @@ describe("GCM bütünlük: 1 bitlik bozulma bile reddedilir (DECRYPT_FAILED)", (
 			}
 		});
 
-		it(`${engine.name}: AAD, nonce ve anahtardaki 1 bitlik fark reddedilir`, async () => {
+		it(`${engine.name}: rejects 1-bit differences in AAD, nonce, and key`, async () => {
 			const badAad = Uint8Array.from(aad);
 			badAad[0] = (badAad[0] as number) ^ 1;
 			await assert.rejects(() => engine.decrypt(sealed, key, nonce, badAad), isDecryptFailed);
@@ -137,7 +137,7 @@ describe("GCM bütünlük: 1 bitlik bozulma bile reddedilir (DECRYPT_FAILED)", (
 			await assert.rejects(() => engine.decrypt(sealed, key, nonce, new Uint8Array(0)), isDecryptFailed);
 		});
 
-		it(`${engine.name}: eksik/kısa girdiler ve yanlış uzunluklar DECRYPT_FAILED olur`, async () => {
+		it(`${engine.name}: rejects truncated/short inputs and invalid lengths with DECRYPT_FAILED`, async () => {
 			await assert.rejects(() => engine.decrypt(new Uint8Array(15), key, nonce, aad), isDecryptFailed);
 			await assert.rejects(() => engine.decrypt(new Uint8Array(0), key, nonce, aad), isDecryptFailed);
 			await assert.rejects(() => engine.decrypt(sealed, new Uint8Array(15), nonce, aad), isDecryptFailed);
@@ -146,23 +146,23 @@ describe("GCM bütünlük: 1 bitlik bozulma bile reddedilir (DECRYPT_FAILED)", (
 		});
 	}
 
-	it("hata mesajı düz metin içermez", async () => {
+	it("never leaks plaintext in error messages", async () => {
 		const tampered = Uint8Array.from(sealed);
 		tampered[0] = (tampered[0] as number) ^ 1;
 		try {
 			aesGcmDecrypt(tampered, key, nonce, aad);
-			assert.fail("hata beklenirdi");
+			assert.fail("expected decryption error");
 		} catch (error) {
 			assert.ok(error instanceof AesDecryptError);
-			assert.ok(!error.message.includes("Merhaba"));
+			assert.ok(!error.message.includes("Hello"));
 		}
 	});
 });
 
-describe("GCM nonce davranışı", () => {
-	it("aynı nonce aynı çıktıyı, farklı nonce farklı çıktıyı verir (nonce yeniden kullanımı bu yüzden yasaktır)", () => {
+describe("GCM nonce behavior", () => {
+	it("produces identical output for reused nonce and distinct output for different nonces", () => {
 		const key = nodeRandomBytes(16);
-		const plain = new TextEncoder().encode("aynı mesaj");
+		const plain = new TextEncoder().encode("same message");
 		const aad = new Uint8Array(0);
 		const a = aesGcmEncrypt(plain, key, new Uint8Array(12).fill(1), aad);
 		const b = aesGcmEncrypt(plain, key, new Uint8Array(12).fill(1), aad);
@@ -171,7 +171,7 @@ describe("GCM nonce davranışı", () => {
 		assert.notEqual(toHex(a), toHex(c));
 	});
 
-	it("12 bayt dışındaki nonce'u şifrelemede reddeder", () => {
+	it("rejects nonces that are not 12 bytes during encryption", () => {
 		const key = new Uint8Array(16);
 		assert.throws(() => aesGcmEncrypt(new Uint8Array(1), key, new Uint8Array(16), new Uint8Array(0)));
 		assert.throws(() => aesGcmEncrypt(new Uint8Array(1), key, new Uint8Array(11), new Uint8Array(0)));
@@ -179,7 +179,7 @@ describe("GCM nonce davranışı", () => {
 });
 
 describe("constantTimeEqual", () => {
-	it("eşit ve farklı dizileri doğru ayırt eder", () => {
+	it("distinguishes equal and unequal byte arrays accurately", () => {
 		assert.equal(constantTimeEqual(hex("00ff10"), hex("00ff10")), true);
 		assert.equal(constantTimeEqual(hex("00ff10"), hex("00ff11")), false);
 		assert.equal(constantTimeEqual(hex("80ff10"), hex("00ff10")), false);

@@ -8,23 +8,23 @@ import {
 	DEV_ROOT_CA_PUBLIC_KEY_BASE64,
 } from "../certificates/dev-trust-anchor.ts";
 import { fingerprintPublicKeyHex, importEcdsaP256PublicKey, parseP256PublicKeyBase64 } from "../signatures/ecdsa.ts";
-import { index } from "./index-exports.ts";
+import * as index from "../index.ts";
 
-const certUrl = new URL("../../certs/dev-server-cert.json", import.meta.url);
+const certUrl = new URL("../../../../apps/server/certs/dev-server-cert.json", import.meta.url);
 
-describe("Pinlenmiş geliştirme Root CA (dev-trust-anchor.ts)", () => {
-	it("açık anahtar, P-256 eğrisi üzerinde geçerli 65 baytlık bir noktadır", async () => {
+describe("Pinned development Root CA (dev-trust-anchor.ts)", () => {
+	it("public key is a valid 65-byte point on the P-256 curve", async () => {
 		const raw = parseP256PublicKeyBase64(DEV_ROOT_CA_PUBLIC_KEY_BASE64);
 		assert.equal(raw.length, 65);
 		await assert.doesNotReject(() => importEcdsaP256PublicKey(raw));
 		assert.ok(DEV_ROOT_CA_ISSUER.length > 0);
 	});
 
-	it("kayıtlı parmak izi, açık anahtarın gerçek SHA-256 parmak iziyle aynıdır", async () => {
+	it("recorded fingerprint matches the actual SHA-256 fingerprint of the public key", async () => {
 		assert.equal(await fingerprintPublicKeyHex(DEV_ROOT_CA_PUBLIC_KEY_BASE64), DEV_ROOT_CA_FINGERPRINT_HEX);
 	});
 
-	it("repoya girecek açık sunucu sertifikası pinlenmiş kökle doğrulanır", async () => {
+	it("committed public server certificate verifies against the pinned root", async () => {
 		const cert = JSON.parse(readFileSync(certUrl, "utf8"));
 		const verified = await verifyCanonicalCertificate(cert, {
 			trustedRootPublicKeyBase64: DEV_ROOT_CA_PUBLIC_KEY_BASE64,
@@ -36,7 +36,7 @@ describe("Pinlenmiş geliştirme Root CA (dev-trust-anchor.ts)", () => {
 		assert.match(verified.fingerprintHex, /^[0-9a-f]{64}$/);
 	});
 
-	it("açık sertifika dosyasında özel anahtar alanı bulunmaz", () => {
+	it("public certificate file contains no private key fields", () => {
 		const text = readFileSync(certUrl, "utf8");
 		const cert = JSON.parse(text);
 		assert.deepEqual(
@@ -46,7 +46,7 @@ describe("Pinlenmiş geliştirme Root CA (dev-trust-anchor.ts)", () => {
 		assert.ok(!/privateKey|"d"\s*:|jwk/i.test(text));
 	});
 
-	it("paketin dışa aktarımları istemcinin içe aktardığı adları içerir", () => {
+	it("package entry exports all symbols imported by the client", () => {
 		for (const name of [
 			"AES_KEY_LENGTH_BYTES",
 			"bytesToHex",
@@ -63,7 +63,7 @@ describe("Pinlenmiş geliştirme Root CA (dev-trust-anchor.ts)", () => {
 			"deriveAesKey",
 			"AesDecryptError",
 		]) {
-			assert.ok(name in index, `@kripto/crypto '${name}' dışa aktarmıyor`);
+			assert.ok(name in index, `@kripto/crypto does not export '${name}'`);
 		}
 	});
 });

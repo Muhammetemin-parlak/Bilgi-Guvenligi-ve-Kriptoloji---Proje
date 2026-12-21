@@ -10,8 +10,8 @@ import { AES_BLOCK_SIZE_BYTES, AES_KEY_LENGTH_BYTES } from "../common/constants.
  * Yani blokun ilk 4 baytı birinci sütundur.
  */
 
-export const AES_ROUNDS = 10;
-export const ROUND_KEYS_BYTES = AES_BLOCK_SIZE_BYTES * (AES_ROUNDS + 1); // 176
+const AES_ROUNDS = 10;
+const ROUND_KEYS_BYTES = AES_BLOCK_SIZE_BYTES * (AES_ROUNDS + 1); // 176
 
 /**
  * Anahtar genişletme: 16 baytlık anahtardan 11 adet 16 baytlık round anahtarı üretir.

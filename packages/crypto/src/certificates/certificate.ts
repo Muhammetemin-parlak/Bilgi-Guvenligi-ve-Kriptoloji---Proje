@@ -1,3 +1,10 @@
+import {
+	buildCertificateSigningBytes,
+	buildCertificateSigningString,
+	CERTIFICATE_SIGNING_DOMAIN,
+	type CanonicalCertificate,
+	type CertificateSigningInput,
+} from "@kripto/protocol";
 import { InvalidCertificateError, InvalidPayloadError } from "../signatures/errors.ts";
 import {
 	fingerprintPublicKeyHex,
@@ -6,44 +13,25 @@ import {
 	signEcdsaP256Sha256Base64,
 	verifyEcdsaP256Sha256Base64,
 } from "../signatures/ecdsa.ts";
-import { decodeBase64, utf8 } from "../common/bytes.ts";
+import { decodeBase64 } from "../common/bytes.ts";
 import { ECDSA_P256_SIGNATURE_LENGTH_BYTES } from "../common/constants.ts";
 import type { CryptoKeyHandle } from "../common/webcrypto-types.ts";
 
 /**
- * Basit, tek seviyeli sertifika modeli: pinlenmiş bir Root CA, bir öznenin (subject) açık anahtarını imzalar.
- * X.509 değil; yalnızca bu projenin ihtiyacı olan alanları taşır ve imzalanan baytlar KANONİKTİR.
- *
- * İmzalanan bayt dizisi (docs/protocol.md ve `@kripto/protocol` `buildCertificateSigningBytes` ile aynı):
- *   UTF-8( JSON.stringify([ "kripto-cert-v1", 1, subjectId, role, publicKeyBase64, issuedAt, expiresAt, issuer ]) )
- * Alan sırası ve alan ayrımı (domain) sabittir; bu yüzden bir alanı başka bir alanmış gibi göstermek mümkün değildir.
+ * Single-level canonical certificate model: a pinned Root CA signs a subject's public key.
+ * Signing bytes are delegated directly to `@kripto/protocol` (`buildCertificateSigningBytes`)
+ * so wire format and verification share a single canonical source of truth.
  */
 
-export const CERTIFICATE_SIGNING_DOMAIN = "kripto-cert-v1" as const;
+export { CERTIFICATE_SIGNING_DOMAIN };
 export const CERTIFICATE_VERSION = 1 as const;
 
-/** İstemci saatinin sunucudan biraz geride/ileride olmasına tanınan tolerans (yalnızca "henüz geçerli değil" için). */
+/** Tolerance for clock skew between client and server (applied only to `issuedAt`). */
 export const DEFAULT_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 
-export type CertificateRole = "server" | "client";
-
-export interface CertificateBody {
-	version: typeof CERTIFICATE_VERSION;
-	subjectId: string;
-	role: CertificateRole;
-	/** 65 baytlık ham P-256 açık anahtarı, Base64. */
-	publicKeyBase64: string;
-	/** Başlangıç, Unix epoch milisaniye. */
-	issuedAt: number;
-	/** Bitiş, Unix epoch milisaniye. */
-	expiresAt: number;
-	issuer: string;
-}
-
-export interface CanonicalCertificate extends CertificateBody {
-	/** Root CA'nın `CertificateBody` kanonik baytları üzerindeki 64 baytlık P1363 ECDSA imzası, Base64. */
-	signatureBase64: string;
-}
+export type CertificateRole = CanonicalCertificate["role"];
+export type CertificateBody = CertificateSigningInput;
+export type { CanonicalCertificate };
 
 export interface VerifyCertificateOptions {
 	/** İstemciye DERLENMİŞ (pinlenmiş) Root CA açık anahtarı. Sertifikanın kendi `issuer` alanına güvenilmez. */
@@ -68,24 +56,11 @@ export interface VerifiedCertificate {
 	expiresAt: number;
 }
 
-/** Sertifika gövdesinin imzalanan kanonik JSON metni. */
-export function buildCanonicalCertificateString(body: CertificateBody): string {
-	return JSON.stringify([
-		CERTIFICATE_SIGNING_DOMAIN,
-		body.version,
-		body.subjectId,
-		body.role,
-		body.publicKeyBase64,
-		body.issuedAt,
-		body.expiresAt,
-		body.issuer,
-	]);
-}
+/** Canonical JSON string signed over a certificate body (re-exported from `@kripto/protocol`). */
+export const buildCanonicalCertificateString = buildCertificateSigningString;
 
-/** Sertifika gövdesinin imzalanan kanonik baytları (UTF-8). */
-export function buildCanonicalCertificateBytes(body: CertificateBody): Uint8Array {
-	return utf8(buildCanonicalCertificateString(body));
-}
+/** Canonical UTF-8 bytes signed over a certificate body (re-exported from `@kripto/protocol`). */
+export const buildCanonicalCertificateBytes = buildCertificateSigningBytes;
 
 function isNonEmptyString(value: unknown): value is string {
 	return typeof value === "string" && value.length > 0;

@@ -16,7 +16,7 @@ import {
 	signEcdsaP256Sha256,
 	verifyEcdsaP256Sha256,
 } from "../src/signatures/ecdsa.ts";
-import { encodeBase64 } from "../src/common/bytes.ts";
+import { encodeBase64, randomBytes } from "../src/common/bytes.ts";
 
 /**
  * `trust:generate`: geliştirme ortamının güven kökünü üretir.
@@ -70,7 +70,7 @@ export interface TrustGenerateResult {
 export function defaultTrustGenerateOptions(): TrustGenerateOptions {
 	return {
 		outDir: path.join(REPO_ROOT, ".local"),
-		certOut: path.join(CRYPTO_PACKAGE_DIR, "certs", "dev-server-cert.json"),
+		certOut: path.join(REPO_ROOT, "apps", "server", "certs", "dev-server-cert.json"),
 		anchorOut: path.join(CRYPTO_PACKAGE_DIR, "src", "certificates", "dev-trust-anchor.ts"),
 	};
 }
@@ -175,7 +175,7 @@ export async function generateTrustMaterial(options: TrustGenerateOptions): Prom
 	if (encodeBase64(ecdsaP256PublicKeyRawFromJwk(serverJwk)) !== server.publicKeyBase64) {
 		throw new Error("Sunucu özel anahtarı JWK'sı, sertifikadaki açık anahtarla eşleşmiyor");
 	}
-	const probe = crypto.getRandomValues(new Uint8Array(32));
+	const probe = randomBytes(32);
 	const reimported = await importEcdsaP256PrivateKeyJwk(serverJwk);
 	if (!(await verifyEcdsaP256Sha256(server.publicKeyRaw, probe, await signEcdsaP256Sha256(reimported, probe)))) {
 		throw new Error("Üretilen sunucu anahtarı kendi kendini doğrulayamadı");

@@ -1,9 +1,7 @@
+import { decodeBase64Strict } from "@kripto/protocol";
 import type { SubtleCryptoLike } from "./webcrypto-types.ts";
 
 const MAX_RANDOM_CHUNK_BYTES = 65_536;
-const BASE64_PATTERN =
-	/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
 const utf8Encoder = new TextEncoder();
 
 export function assertByteLength(
@@ -142,21 +140,32 @@ export function encodeBase64(bytes: Uint8Array): string {
 	return globalThis.btoa(chunks.join(""));
 }
 
+/** Concatenates multiple byte arrays into a single newly allocated Uint8Array. */
+export function concatBytes(...parts: Uint8Array[]): Uint8Array {
+	let total = 0;
+	for (const part of parts) {
+		total += part.byteLength;
+	}
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const part of parts) {
+		out.set(part, offset);
+		offset += part.byteLength;
+	}
+	return out;
+}
+
 /**
  * Strict RFC 4648 Base64 decoder (browser & Node compatible, zero Buffer dependency).
- * Rejects whitespace, non-canonical padding, or invalid characters.
+ * Rejects whitespace, non-canonical trailing padding bits, or invalid characters.
  */
 export function decodeBase64(input: string): Uint8Array {
 	if (input.length === 0) {
 		return new Uint8Array(0);
 	}
-	if (input.length % 4 !== 0 || !BASE64_PATTERN.test(input)) {
+	const decoded = decodeBase64Strict(input);
+	if (decoded === null) {
 		throw new Error("Geçersiz Base64 verisi");
 	}
-	const binary = globalThis.atob(input);
-	const out = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i += 1) {
-		out[i] = binary.charCodeAt(i);
-	}
-	return out;
+	return decoded;
 }
