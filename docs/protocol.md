@@ -1,183 +1,229 @@
-# İletişim ve Kriptografi Protokol Sözleşmesi (v1)
+# İletişim ve Şifreleme Protokolü Özeti (v1)
 
-> Güncel implementasyonun özeti. Kaynak doğrulama: `packages/protocol/src` (zarf/şemalar, `ERROR_CODES`, AAD ve imza baytları) ve `@kripto/crypto`. Taşıma bilinçli olarak şifresiz `ws://` (TLS yok) kullanır.
+> Bu belge, uygulamanın şu anki çalışma şeklini ve haberleşme kurallarını özetler. Teknik doğrulamalar `packages/protocol/src` ve `@kripto/crypto` paketlerinden alınmıştır. Sistemin taşıma katmanı, şifrelemeyi kendi içinde uyguladığını göstermek amacıyla bilinçli olarak şifresiz **WebSocket (`ws://`)** kullanır (yani TLS yoktur).
 
-## 1. Taşıma ve Zarf
+---
 
-- **WebSocket adresi:** `ws://<host>:<port>?clientId=<benzersiz-id>&name=<görünen-ad>` (`clientId` zorunlu; `name` yoksa `clientId` kullanılır).
-- **Kodlama:** UTF-8 JSON metin çerçeveleri; tüm ikili değerler standart, dolgulu (`=`) Base64'tir. Base64, 12/32/64/65 baytlık alanlarda katı çözülür (geçersiz dolgu/artık bit reddedilir).
-- **Çerçeve sınırı:** Varsayılan **256 KiB** (`KRIPTO_MAX_FRAME_BYTES` ile artırılabilir, üst sınır **1 MiB**).
-- **Medya HTTP uçları (aynı port):** `POST /avatars` (en fazla 128 KiB) ve `POST /banners` (en fazla 512 KiB) ham raster görsel alır (PNG/JPEG/WebP/GIF sihirli bayt doğrulaması). Başarıda `201 {url, contentType, sizeBytes}`; `GET`/`HEAD /avatars/<hash>.<ext>` ve `/banners/...` dosyayı sunar. Hatalar `400`/`413` JSON `{error}` döner (protokol hata kodu değildir).
-- **Zarflar:**
-  - İstek (`req`): `{"v":1,"kind":"req","id":"r1","type":"<komut>","ts":1733000000000,"data":{}}`
-  - Başarılı yanıt (`res`): `{"v":1,"kind":"res","re":"r1","ok":true,"data":{}}`
-  - Hata yanıtı (`res`): `{"v":1,"kind":"res","re":"r1","ok":false,"error":{"code":"INVALID_PAYLOAD","message":"..."}}`
-  - Sunucu bildirimi (`push`): `{"v":1,"kind":"push","type":"<olay>","ts":1733000000500,"data":{}}`
+## 1. Bağlantı ve Mesaj Yapısı
+
+* **Nasıl bağlanılır?** İstemciler `ws://<host>:<port>?clientId=<benzersiz-id>&name=<görünen-ad>` adresine bağlanır. `clientId` zorunludur; eğer `name` gönderilmezse `clientId` görünen ad olarak kullanılır.
+* **Veri formatı:** Tüm iletişim UTF-8 kodlu JSON metinleriyle yapılır. Şifreli veriler veya anahtarlar gibi ikili (binary) veriler, standart Base64 formatında gönderilir. 12, 32, 64 ve 65 baytlık kritik alanlarda Base64 formatı sıkı bir şekilde kontrol edilir; eksik dolgu (`=`) veya hatalı karakter içeren mesajlar reddedilir.
+* **Mesaj boyutu sınırı:** Tek bir mesaj (çerçeve) varsayılan olarak en fazla **256 KiB** olabilir. `KRIPTO_MAX_FRAME_BYTES` ayarıyla bu sınır **1 MiB**'a kadar artırılabilir.
+* **Profil resmi ve afiş yükleme (HTTP):** WebSocket ile aynı port üzerinden çalışan iki basit HTTP adresi vardır:
+* `POST /avatars` (maksimum **128 KiB**)
+* `POST /banners` (maksimum **512 KiB**)
+* Yalnızca gerçek PNG, JPEG, WebP veya GIF dosyaları kabul edilir (dosya içeriğinin başındaki sihirli baytlar kontrol edilir). Başarılı olursa `201 {url, contentType, sizeBytes}` döner. Yüklenen görseller `GET`/`HEAD` ile `/avatars/<hash>.<ext>` veya `/banners/...` adreslerinden görüntülenebilir. Hata durumunda `400` veya `413` ile `{error}` döner (bu hatalar protokol hata kodlarından bağımsızdır).
+
+
+
+### Temel Mesaj (Zarf) Tipleri
+
+Sistemde 4 çeşit JSON zarfı dolaşır:
+
+* **İstek (`req`):** İstemcinin sunucudan bir şey talep etmesi.
+`{"v":1,"kind":"req","id":"r1","type":"<komut>","ts":1733000000000,"data":{}}`
+* **Başarılı Yanıt (`res`):** Sunucunun isteği onaylaması.
+`{"v":1,"kind":"res","re":"r1","ok":true,"data":{}}`
+* **Hatalı Yanıt (`res`):** Sunucunun isteği reddetmesi.
+`{"v":1,"kind":"res","re":"r1","ok":false,"error":{"code":"INVALID_PAYLOAD","message":"..."}}`
+* **Bildirim (`push`):** Sunucunun bir olay olduğunda istemcilere kendiliğinden haber vermesi.
+`{"v":1,"kind":"push","type":"<olay>","ts":1733000000500,"data":{}}`
+
+---
 
 ## 2. Hata Kodları (`error.code`)
 
-Yalnızca aşağıdaki 14 kod geçerlidir (`packages/protocol/src/envelope.ts`):
+Sunucunun döndürebileceği **14 standart hata kodu** vardır (`packages/protocol/src/envelope.ts`):
 
-| Kod | Anlamı |
-| :--- | :--- |
-| `BAD_FRAME` | Bozuk JSON, zarf/şema ihlali, çerçeve boyutu aşımı, eksik `clientId` bağlantısı veya beklenmeyen sunucu hatası. |
-| `UNKNOWN_TYPE` | Tanımsız komut `type` değeri. |
-| `INVALID_PAYLOAD` | `data` şema veya alan doğrulamasından geçmedi (Base64, nonce, seq, açık anahtar, medya URL'si, transfer üst verisi, el sıkışma kripto doğrulaması). |
-| `HANDSHAKE_REQUIRED` | `SECURE` işlem için oturum anahtarı yok; 2 turlu yöntemde `handshake.server-key` atlanmış veya işlem sırasında anahtar değişmiş. |
-| `MODE_MISMATCH` | Mesaj/dosya modu oturum, hedef veya oda politikasıyla uyuşmuyor (ör. `SECURE` odada `INSECURE` trafik, hedef aynı modda/hazır değil). |
-| `DECRYPT_FAILED` | AES-GCM etiket/AAD doğrulaması başarısız, beklenmeyen/atlanmış `seq` veya aynı anahtarla nonce tekrarı. |
-| `TARGET_NOT_FOUND` | Hedef istemci yok/kapalı/kendisi; indirilebilir dosya yok veya erişim yetkisi yok; akış sırasında hedef ayrıldı. |
-| `FILE_HASH_MISMATCH` | Birleştirilen dosyanın SHA-256 özeti bildirilenle uyuşmuyor. |
-| `ROOM_NOT_FOUND` | Oda yok veya süresi dolmuş. |
-| `INVALID_JOIN_CODE` | Özel oda için yanlış/süresi dolmuş katılım kodu ya da kodla eşleşen aktif özel oda yok. |
-| `FORBIDDEN` | Yetkisiz işlem: sahibi olmayan oda yönetimi, üye olmayan geçmiş erişimi, oturumda cihaz açık anahtarını değiştirme. |
-| `BANNED` | İstemci o odadan yasaklanmış. |
-| `INVALID_CERT` | Sunucu sertifikası pinlenmiş Root CA, rol, veren, yapı veya geçerlilik süresi açısından doğrulanamadı (istemci tarafı). |
-| `INVALID_SIGNATURE` | El sıkışma transkript imzası veya dosya yazar imzası geçersiz; dosyanın `senderPublicKeyBase64` değeri oturumdaki kayıtlı anahtarla uyuşmuyor veya kayıtlı anahtar yok. |
+| Hata Kodu | Ne Anlama Gelir? |
+| --- | --- |
+| `BAD_FRAME` | Mesaj bozuk JSON içeriyor, boyut sınırını aşıyor, şema kurallarına uymuyor, bağlantıda `clientId` eksik veya beklenmeyen bir sunucu hatası oluştu. |
+| `UNKNOWN_TYPE` | Sunucunun tanımadığı bir komut adı gönderildi. |
+| `INVALID_PAYLOAD` | Komutun içindeki veriler (`data`) hatalı (bozuk Base64, geçersiz anahtar, yanlış URL, bozuk el sıkışma doğrulaması vb.). |
+| `HANDSHAKE_REQUIRED` | Şifreli (`SECURE`) işlem yapmak için henüz ortak anahtar kurulmadı, iki adımlı anahtar değişiminde ilk adım atlandı veya işlem sırasında anahtar değişti. |
+| `MODE_MISMATCH` | Güvenlik modu uyuşmuyor. Örneğin şifreli bir odaya şifresiz mesaj atılmaya çalışılıyor veya karşı taraf farklı bir modda. |
+| `DECRYPT_FAILED` | Şifreli mesajın doğruluğu onaylanamadı (AES-GCM etiket/AAD hatası), mesaj sırası (`seq`) şaştı veya aynı `nonce` tekrar kullanıldı. |
+| `TARGET_NOT_FOUND` | Hedef kullanıcı çevrimdışı/yok (veya kendiniz), dosya bulunamadı, erişim izniniz yok ya da dosya indirilirken karşı taraf bağlantıyı kesti. |
+| `FILE_HASH_MISMATCH` | Yüklenen veya indirilen dosyanın parçaları birleştirildiğinde çıkan SHA-256 özeti, başta bildirilenle uyuşmuyor. |
+| `ROOM_NOT_FOUND` | Aranan oda yok veya süresi dolup kapanmış. |
+| `INVALID_JOIN_CODE` | Özel oda için girilen katılım kodu yanlış, süresi dolmuş veya böyle bir oda yok. |
+| `FORBIDDEN` | Bu işlemi yapmaya yetkiniz yok (ör. oda sahibi değilsiniz, üye olmadığınız odanın geçmişini istiyorsunuz veya aynı oturumda cihaz açık anahtarınızı değiştirmeye çalışıyorsunuz). |
+| `BANNED` | Bu odadan yasaklandınız. |
+| `INVALID_CERT` | İstemci, sunucunun sertifikasını doğrulayamadı (kök sertifika, rol, veren kurum veya geçerlilik süresi hatalı). |
+| `INVALID_SIGNATURE` | El sıkışma veya dosya yazar imzası geçersiz ya da dosyayı gönderenin açık anahtarı oturumdaki kayıtlı anahtarla eşleşmiyor. |
 
-## 3. Kriptografik Formatlar
+---
 
-### 3.1 Sabitler
+## 3. Şifreleme Nasıl Çalışıyor?
 
-- **Modlar (`mode`):** `"INSECURE"` | `"SECURE"`
-- **Anahtar değişimi (`method`):** `"RSA-2048"` | `"DH-2048"` | `"ECDH"` | `"KYBER-768"`
-- **AES motorları:** `"MANUAL"` | `"LIBRARY"` (ilk istekte taşınır; sunucu yapılandırılmış motoru kullanır)
+### 3.1 Temel Seçenekler
 
-### 3.2 Anahtar Değişimi Ağ Formatları
+* **Modlar (`mode`):** `"INSECURE"` (şifresiz) veya `"SECURE"` (uçtan uca/sunucu aracılı şifreli).
+* **Anahtar Değişim Yöntemleri (`method`):** `"RSA-2048"`, `"DH-2048"`, `"ECDH"`, `"KYBER-768"`.
+* **AES Motorları:** `"MANUAL"` (saf TypeScript ile yazılmış CTR+GHASH) veya `"LIBRARY"` (tarayıcının/Node'un hazır WebCrypto kütüphanesi). Her iki motor da aynı girdiye **birebir aynı** çıktıyı verir.
 
-| Yöntem | Standart | Ağda taşınan ham veri (Base64 öncesi) |
-| :--- | :--- | :--- |
-| `ECDH` | NIST P-256 (`prime256v1`) | Sıkıştırılmamış nokta: `0x04 \|\| X (32B) \|\| Y (32B)` = **65 B** |
-| `DH-2048` | RFC 3526 MODP Grup 14 | **256 B** işaretsiz big-endian (baş `0x00` kırpılır, eksikse sola sıfırla doldurulur) |
-| `RSA-2048` | RSA-2048 OAEP SHA-256 / MGF1-SHA-256 | Sunucu açık anahtarı: SPKI DER (~294 B); istemci yükü (32 B sır sarılmış): **256 B** |
-| `KYBER-768` | NIST FIPS 203 ML-KEM-768 | Sunucu açık anahtarı: **1184 B**; istemci kapsülü: **1088 B**; ortak sır: **32 B** |
+### 3.2 Anahtar Değişimi Veri Boyutları
 
-### 3.3 Oturum Anahtarı — HKDF-SHA256
+| Yöntem | Standart | Ağda Gönderilen Ham Veri (Base64 Öncesi) |
+| --- | --- | --- |
+| `ECDH` | NIST P-256 (`prime256v1`) | Sıkıştırılmamış nokta (`0x04 || X || Y`): **65 bayt** |
+| `DH-2048` | RFC 3526 MODP Grup 14 | **256 bayt** işaretsiz sayı (baştaki sıfırlar temizlenir, eksikse sola sıfır eklenir) |
+| `RSA-2048` | OAEP SHA-256 / MGF1-SHA-256 | Sunucu açık anahtarı: SPKI DER (~294 bayt); İstemcinin gönderdiği şifreli sır: **256 bayt** |
+| `KYBER-768` | NIST FIPS 203 ML-KEM-768 | Sunucu açık anahtarı: **1184 bayt**; İstemci kapsülü: **1088 bayt**; Ortak sır: **32 bayt** |
+
+### 3.3 Oturum Anahtarı Türetme (HKDF-SHA256)
+
+Anahtar değişiminden elde edilen ham ortak sırdan, 128-bitlik (16 bayt) AES oturum anahtarı şu formülle türetilir:
 
 ```text
-IKM  = ham ortak sır (sharedSecret)
-Salt = clientNonce (32 B) || serverNonce (32 B)      // 64 ham bayt
+IKM  = Ham ortak sır (sharedSecret)
+Salt = clientNonce (32 bayt) || serverNonce (32 bayt)   // Toplam 64 bayt
 Info = UTF-8("kripto-v1:enc:<method>:<clientId>")
-L    = 16                                            // 128-bit AES anahtarı
+L    = 16                                               // 128-bit AES anahtarı
 Key  = HKDF-SHA256(IKM, Salt, Info, 16)
+
 ```
 
-### 3.4 AES-128-GCM, Sayaç ve AAD
+### 3.4 AES-128-GCM, Sıra Numarası (Sayaç) ve AAD
 
-- **Algoritma:** AES-128-GCM; anahtar 16 B, nonce her şifrelemede CSPRNG ile üretilen **12 B**, etiket **16 B**, dolgu yok.
-- **Wire:** `SECURE` için `nonce` 12 B Base64, `seq` negatif olmayan güvenli tam sayı, `payload = Base64(ciphertext || 16B tag)`. `INSECURE` için `nonce: null`, `seq: null` (veya yok), `payload` düz metin / ham parça.
-- **Sayaç:** Oturum anahtarı başına iki yönlü tek sayaç (`sendSeq`, `recvSeq`); mesajlar ve dosya dilimleri aynı sayacı paylaşır. Yeni anahtar kurulunca (handshake veya `session.set-mode`) ikisi de `0`'lanır. Alıcı `seq === recvSeq` bekler; yalnızca AEAD doğrulandıktan sonra ilerler. Aynı anahtarla nonce tekrarı da reddedilir → `DECRYPT_FAILED`.
-- **Kanonik AAD (UTF-8, boşluksuz JSON dizisi):**
-  - Mesaj: `["kripto-aad-v1","message",1,"<messageId>","<roomId ?? ''>","<from>","SECURE",<seq>]`
-  - Dosya dilimi: `["kripto-aad-v1","file.chunk",1,"<transferId>",<chunkIndex>,"<roomId ?? ''>",<seq>]`
-  - `roomId` daima ham wire alanıdır (`null`/yok → `""`); UI aktif oda varsayılanı kullanılmaz. `from` yeniden şifrelemede asıl gönderenin `clientId` sidir. `messageId` şifrelemeden önce üretilir.
-- **Motor eşitliği:** `MANUAL` (saf TS CTR+GHASH) ve `LIBRARY` (WebCrypto AES-GCM) aynı girdide bayt bayt aynı çıktıyı verir.
+* **Şifreleme:** 16 baytlık anahtar, her mesajda rastgele üretilen **12 baytlık `nonce`** ve **16 baytlık doğrulama etiketi (tag)** kullanılır.
+* **Mesaj görünümü:** `SECURE` modda `payload` alanı `Base64(şifreli veri || 16 baytlık tag)` şeklindedir. `INSECURE` modda `nonce` ve `seq` boştur (`null`), `payload` düz metindir.
+* **Sıra takibi (Replay koruması):** Her oturum anahtarı için gönderilen (`sendSeq`) ve alınan (`recvSeq`) tek bir sayaç tutulur. Hem sohbet mesajları hem dosya parçaları bu sayacı ortak kullanır. Yeni anahtar kurulduğunda sayaç `0`'dan başlar. Alıcı her zaman tam olarak beklediği sıra numarasını (`seq === recvSeq`) görmek ister ve aynı `nonce` değerinin tekrar kullanılmasını reddeder (`DECRYPT_FAILED`).
+* **Ek Doğrulama Verisi (AAD):** Mesajların değiştirilmediğini ve doğru bağlamda olduğunu kanıtlamak için şu boşluksuz JSON dizisi AAD olarak kullanılır:
+* **Mesaj için:** `["kripto-aad-v1","message",1,"<messageId>","<roomId ?? ''>","<from>","SECURE",<seq>]`
+* **Dosya parçası için:** `["kripto-aad-v1","file.chunk",1,"<transferId>",<chunkIndex>,"<roomId ?? ''>",<seq>]`
+* *Not:* `roomId` her zaman ham ağ verisidir (yoksa boş metin `""` olur). `from`, sunucu mesajı yeniden şifrelese bile asıl gönderenin kimliğidir.
 
-### 3.5 İmzalar, Sertifika ve Cihaz Kimliği
 
-- **Biçim:** ECDSA P-256 + SHA-256. Açık anahtar 65 B sıkıştırılmamış (`0x04||X||Y`) Base64; imza 64 B IEEE P1363 (`r||s`) Base64.
-- **Sunucu sertifikası:** Pinlenmiş Root CA açık anahtarı (`DEV_ROOT_CA_PUBLIC_KEY_BASE64`) ve beklenen `issuer` (`Kripto Dev Root CA`) ile doğrulanır; yalnızca `role: "server"`. Doğrulama sırası: biçim → veren → rol → açık anahtar → imza → geçerlilik. Hata `INVALID_CERT`. Kanonik imza baytları:
-  `["kripto-cert-v1",1,"<subjectId>","<role>","<publicKeyBase64>",<issuedAt>,<expiresAt>,"<issuer>"]`
-- **El sıkışma transkripti:** Sunucu sertifikasındaki anahtarla imzalar; istemci anahtar türetmeden önce doğrular (`INVALID_SIGNATURE`). Kanonik baytlar:
-  `["kripto-handshake-v1",1,"<method>","<clientId>","<clientNonce>","<serverNonce>","<serverPublicKeyBase64>","<clientPayloadBase64>","<serverCert.signatureBase64>"]`
-- **İstemci cihaz kimliği:** Tarayıcıda `extractable: false` ECDSA P-256 anahtarı (IndexedDB'de `CryptoKey`; `localStorage`'a JWK yazılmaz). Açık anahtar `session.profile.publicKeyBase64` ile kaydedilir, aynı oturumda değiştirilemez (`FORBIDDEN`). Parmak izi `SHA-256(65 B ham açık anahtar)` hex.
-- **Dosya yazar imzası:** `file.end` içinde `senderPublicKeyBase64` + `authorSignatureBase64` zorunludur. Sunucu oturumdaki kayıtlı anahtarla fail-closed doğrular; uyuşmazlık/eksiklik geçici dosyayı siler ve `INVALID_SIGNATURE` döner. İstemci gelen transferlerde ve geçmişte doğrular; varsayılan olarak eksik/geçersiz imzada indirmeyi engeller (`VITE_ALLOW_MISSING_FILE_SIGNATURE=1` yalnız *eksik* imzada uyarıyla izin verir). Kanonik baytlar (`sha256` küçük harf hex):
-  `["kripto-file-v1",1,"<transferId>","<roomId ?? ''>","<from>","<fileName>","<mimeType>",<sizeBytes>,<totalChunks>,"<sha256>"]`
 
-## 4. Protokol Komutları (`req` → `res`)
+### 3.5 İmzalar, Sertifikalar ve Cihaz Kimliği
+
+Tüm imzalar **ECDSA P-256 + SHA-256** standardını kullanır (açık anahtar 65 bayt, imza 64 bayt).
+
+1. **Sunucu Sertifikası:** İstemci, sunucunun kimliğini uygulamaya gömülü kök sertifika (`DEV_ROOT_CA_PUBLIC_KEY_BASE64`) ile doğrular. Veren kurum `Kripto Dev Root CA` ve rol `"server"` olmalıdır. Herhangi bir sorun çıkarsa `INVALID_CERT` hatası verilir.
+* İmzalanan veri: `["kripto-cert-v1",1,"<subjectId>","<role>","<publicKeyBase64>",<issuedAt>,<expiresAt>,"<issuer>"]`
+
+
+2. **El Sıkışma (Handshake) İmzası:** Sunucu, anahtar değişimi özetini sertifikasındaki anahtarla imzalar. İstemci, oturum anahtarını üretmeden önce bu imzayı kontrol eder (`INVALID_SIGNATURE`).
+* İmzalanan veri: `["kripto-handshake-v1",1,"<method>","<clientId>","<clientNonce>","<serverNonce>","<serverPublicKeyBase64>","<clientPayloadBase64>","<serverCert.signatureBase64>"]`
+
+
+3. **İstemci Cihaz Kimliği:** Tarayıcıda dışarı aktarılamayan (`extractable: false`) bir ECDSA P-256 anahtarı oluşturulur ve güvenli olarak IndexedDB'de saklanır. Bu anahtar `session.profile` ile sunucuya bildirilir ve oturum boyunca değiştirilemez (`FORBIDDEN`). Cihaz parmak izi, açık anahtarın SHA-256 özetidir.
+4. **Dosya Yazar İmzası:** Bir dosya gönderimi biterken (`file.end`), gönderen kişi dosyanın özetini kendi cihaz anahtarıyla imzalamak zorundadır. Sunucu bu imzayı kontrol eder; eksik veya hatalıysa geçici dosyayı siler ve `INVALID_SIGNATURE` döndürür. İstemci tarafı da indirilen dosyalarda bu imzayı doğrular (yalnızca `VITE_ALLOW_MISSING_FILE_SIGNATURE=1` ayarı varsa *eksik* imzaya uyarı vererek izin verir).
+* İmzalanan veri: `["kripto-file-v1",1,"<transferId>","<roomId ?? ''>","<from>","<fileName>","<mimeType>",<sizeBytes>,<totalChunks>,"<sha256>"]`
+
+
+
+---
+
+## 4. İstemci Komutları (`req` → `res`)
 
 ### 4.1 Oturum ve El Sıkışma
 
-| `type` | İstek `data` | Başarılı `res.data` |
-| :--- | :--- | :--- |
+| Komut (`type`) | Gönderilen Veri (`data`) | Dönen Başarılı Veri (`res.data`) |
+| --- | --- | --- |
 | `session.set-mode` | `{mode}` | `{mode}` |
 | `session.profile` | `{displayName?, avatarUrl?, publicKeyBase64?}` | `{displayName, avatarUrl, publicKeyBase64?}` |
-| `handshake.server-key` | `{method:"RSA-2048"\|"KYBER-768", clientNonce}` (32 B Base64) | `{method, serverPublicKey, keyGenMs, serverNonce, serverCert}` |
-| `handshake.complete` | `{method, clientPayload, clientNonce}` (32 B Base64) | `{method, serverPayload: string\|null, keyGenMs, exchangeMs, packetBytes, serverNonce, serverCert, transcriptSignature}` |
+| `handshake.server-key` | `{method: "RSA-2048"|"KYBER-768", clientNonce}` | `{method, serverPublicKey, keyGenMs, serverNonce, serverCert}` |
+| `handshake.complete` | `{method, clientPayload, clientNonce}` | `{method, serverPayload, keyGenMs, exchangeMs, packetBytes, serverNonce, serverCert, transcriptSignature}` |
 
-- `session.set-mode` mevcut anahtarı, sayaçları ve bekleyen el sıkışma durumunu temizler; `SECURE` seçimi tek başına anahtar kurmaz. Güvenlik durumu değişirse `clients.list` ve ilgili `room.members` push'ları gider.
-- 2 turlu yöntemler (`RSA-2048`, `KYBER-768`): `handshake.server-key` → aynı `clientNonce` ile `handshake.complete`; önceki tur yoksa/farklıysa `HANDSHAKE_REQUIRED`, nonce uyuşmazsa `INVALID_PAYLOAD`. 1 turlu yöntemler (`ECDH`, `DH-2048`): yalnız `handshake.complete`; `serverPayload` sunucunun açık değeridir.
-- Başarılı `handshake.complete` oturumu `SECURE` yapar, yeni 16 B anahtarı kurar ve `sendSeq`/`recvSeq` sayacını sıfırlar.
-- `session.profile`: açık anahtar geçerli 65 B P-256 olmalıdır; oturumda bir kez kaydedilir, değiştirilemez (`FORBIDDEN`). `displayName` 1–80 karakter (trim uygulanır); `avatarUrl` boşsa temizler, `data:` URL'si doğrulanıp medya deposuna alınır. Değişiklik `clients.list` ve üye olunan odaların `room.members` push'uyla yayılır.
+* **Mod Değişikliği:** `session.set-mode` mevcut anahtarı ve sayaçları sıfırlar; `SECURE` seçmek tek başına şifreleme başlatmaz, ardından el sıkışma gerekir.
+* **Tek ve İki Turlu El Sıkışma:** `RSA-2048` ve `KYBER-768` iki adımda çalışır (önce `handshake.server-key`, sonra aynı `clientNonce` ile `handshake.complete`). `ECDH` ve `DH-2048` ise tek adımda (`handshake.complete`) tamamlanır. El sıkışma bittiğinde oturum `SECURE` olur ve sayaçlar sıfırlanır.
+* **Profil Güncelleme:** Görünen ad 1–80 karakter olabilir. `avatarUrl` boş bırakılırsa resim temizlenir; `data:` formatında görsel gönderilirse doğrulanıp medya deposuna kaydedilir.
 
-### 4.2 Odalar ve Geçmiş
+### 4.2 Odalar ve Sohbet Geçmişi
 
-| `type` | İstek `data` | Başarılı `res.data` |
-| :--- | :--- | :--- |
+| Komut (`type`) | Gönderilen Veri (`data`) | Dönen Başarılı Veri (`res.data`) |
+| --- | --- | --- |
 | `room.list` | `{}` | `{rooms: RoomSummary[]}` |
 | `room.preview` | `{roomId, joinCode?}` | `RoomPreviewResult` |
 | `room.create` | `{id?, name, description?, visibility, mode, banner?, bannerImageUrl?, ttlMs?}` | `{room}` |
-| `room.update` | `{roomId, name?, description?, visibility?, mode?, banner?, bannerImageUrl?\|null, ttlMs?}` | `{room}` |
-| `room.join` | `{roomId? , joinCode?}` | `{roomId, room, members}` |
+| `room.update` | `{roomId, name?, description?, visibility?, mode?, banner?, bannerImageUrl?|null, ttlMs?}` | `{room}` |
+| `room.join` | `{roomId?, joinCode?}` | `{roomId, room, members}` |
 | `room.leave` | `{roomId}` | `{ok:true}` |
-| `room.destroy` | `{roomId, reason?\|null}` | `{ok:true}` |
-| `room.code.create` | `{roomId, ttlMs?\|null}` | `{joinCode}` |
+| `room.destroy` | `{roomId, reason?|null}` | `{ok:true}` |
+| `room.code.create` | `{roomId, ttlMs?|null}` | `{joinCode}` |
 | `room.code.revoke` | `{roomId, codeId}` | `{ok:true}` |
 | `room.kick` | `{roomId, clientId}` | `{ok:true}` |
 | `room.ban` | `{roomId, clientId}` | `{ok:true}` |
-| `chat.history` | `{roomId, limit?, beforeTimestamp?\|null, beforeId?\|null}` | `{messages, hasMore, transfers}` |
+| `chat.history` | `{roomId, limit?, beforeTimestamp?|null, beforeId?|null}` | `{messages, hasMore, transfers}` |
 
-- Bir istemci aynı anda en fazla bir odada üyedir; `room.create`/`room.join` önceki odadan çıkarır. Görünürlük `public`/`private`; özel odalar başlangıçta süresiz bir 6 haneli katılım kodu alır (`room.update` ile `private` yapılınca da). `room.update`, `room.destroy`, kod oluşturma/iptal, `kick`, `ban` yalnızca oda sahibine açıktır (`FORBIDDEN`); sahip `kick`/`ban` hedefi olursa `INVALID_PAYLOAD` döner. Yasaklı istemci `BANNED` alır; yanlış/süresi dolmuş özel oda kodu `INVALID_JOIN_CODE` döner. `room.code.revoke` `"initial"` kodunu iptal etmez.
-- `room.preview` oda yoksa hata değil `exists:false` döner; özel odada Üye/sahip veya geçerli kod yoksa oda özeti verilmez. Özetler izleyiciye göre kırpılır (özel odanın kodları yalnız sahip/üyeye görünür).
-- Şemalar (`RoomSummary`, `RoomMember`, `RoomJoinCode`, `RoomPreviewResult`): `packages/protocol/src/domains/room.ts`. Üyelik/oda değişiklikleri `room.updated`, `room.members`, `room.destroyed` push'larıyla duyurulur.
-- `chat.history`: yalnızca üye ve yasaklı olmayan istemci; `limit` varsayılan 30, en fazla 200. Geçmişte en az bir `SECURE` mesaj varsa istek sahibinin geçerli oturum anahtarı zorunludur (`HANDSHAKE_REQUIRED`); bu mesajlar istek sahibinin anahtarıyla, taze nonce ve sıradaki `seq` ile yeniden şifrelenip döner. `transfers` o sayfaya düşen dosya üst verileridir.
+* **Oda Kuralları:** Her kullanıcı aynı anda en fazla **bir odada** bulunabilir. Yeni bir odaya girdiğinde veya oluşturduğunda eskisinden otomatik çıkar. Özel (`private`) odalar oluşturulduğunda süresiz bir 6 haneli katılım kodu alır (`"initial"` kodu iptal edilemez).
+* **Yetkiler:** Oda düzenleme, kapatma, kod üretme/iptal etme ve kullanıcı atma/yasaklama yetkisi yalnızca oda sahibindedir (`FORBIDDEN`).
+* **Geçmiş Mesajlar (`chat.history`):** Sadece odanın yasaklı olmayan üyeleri erişebilir. Geçmişte tek bir `SECURE` mesaj bile varsa, isteyen kişinin aktif bir oturum anahtarı olmalıdır; sunucu o mesajları isteyen kişinin anahtarıyla taze `nonce` ve yeni `seq` kullanarak yeniden şifreleyip gönderir.
 
 ### 4.3 Metin Mesajları
 
-| `type` | İstek `data` | Başarılı `res.data` |
-| :--- | :--- | :--- |
+| Komut (`type`) | Gönderilen Veri (`data`) | Dönen Başarılı Veri (`res.data`) |
+| --- | --- | --- |
 | `message.send` | `{messageId, roomId?, to?, mode, aesEngine?, nonce, seq?, payload}` | `{messageId, deliveredTo}` |
 | `message.ack` | `{messageId, to}` | `{messageId}` |
 
-- **Oda mesajı (`roomId` dolu):** Üyelik/yasak kontrolü yapılır; `SECURE` odada `INSECURE` istek `MODE_MISMATCH`; `SECURE` istekte gönderenin anahtarı zorunlu (`HANDSHAKE_REQUIRED`), yalnız anahtarı hazır açık üyelere iletilir; `INSECURE` istek açık üyelere düz gider. `to` yok sayılır. Mesaj oda geçmişine eklenir (en fazla 500).
-- **Doğrudan mesaj (`roomId` yok):** `mode`, gönderenin oturum moduyla aynı olmalı (`MODE_MISMATCH`). `SECURE` ise gönderenin anahtarı gerekir. `to` doluysa hedef açık, başka bir istemci ve aynı modda hazır olmalı; değilse `TARGET_NOT_FOUND`/`MODE_MISMATCH`. `to` yok/`null` ise diğer açık, aynı modda hazır istemcilere yayılır. Uygun alıcı yoksa `TARGET_NOT_FOUND`/`MODE_MISMATCH`.
-- **Uçtan uca akış:** Sunucu `SECURE` çerçeveyi gönderenin anahtarı + AAD ile açar; her alıcı için alıcının anahtarı, taze 12 B nonce, alıcının sıradaki `seq`'i ve asıl `from`/`roomId` ile AAD'yi koruyarak yeniden şifreler. `messageId` korunur.
-- `message.ack`: `to` (asıl gönderen) zorunludur; eksikse `INVALID_PAYLOAD`. İstek `to` istemciye `message.ack` push'u (`{messageId, from}`) yollar.
+* **Oda Mesajı:** `roomId` doluysa mesaj odaya gider (en fazla 500 mesajlık geçmişe kaydedilir). Şifreli odada şifresiz mesaj atılamaz (`MODE_MISMATCH`).
+* **Doğrudan Mesaj:** `roomId` yoksa mesaj `to` ile belirtilen kişiye (veya boşsa aynı moddaki tüm uygun kullanıcılara) gider.
+* **Nasıl İletilir?** Sunucu, gelen şifreli mesajı gönderenin anahtarıyla çözer; ardından her bir alıcı için o alıcının kendi anahtarı, yeni bir `nonce` ve alıcının sıradaki `seq` numarasıyla yeniden şifreleyerek iletir. `messageId` ve asıl gönderen (`from`) bilgisi değişmez.
 
 ### 4.4 Dosya Aktarımı
 
-| `type` | İstek `data` | Başarılı `res.data` |
-| :--- | :--- | :--- |
+| Komut (`type`) | Gönderilen Veri (`data`) | Dönen Başarılı Veri (`res.data`) |
+| --- | --- | --- |
 | `file.start` | `{transferId, roomId?, to?, fileName, mimeType, description?, sizeBytes, totalChunks, sha256, mode, aesEngine?}` | `{accepted:true}` |
 | `file.chunk` | `{transferId, roomId?, chunkIndex, nonce, seq?, payload}` | `{chunkIndex, received:true}` |
 | `file.end` | `{transferId, roomId?, senderPublicKeyBase64, authorSignatureBase64}` | `{verified:true}` |
 | `file.download` | `{transferId, roomId?}` | `{complete:true}` |
 | `file.cancel` | `{transferId, roomId?}` | `{cancelled:true}` |
 
-- **Yükleme:** `file.start` transferi ve geçici dosyayı başlatır; `totalChunks = ceil(sizeBytes / 65536)`, `transferId` aktif/tamamlanmış transferler arasında benzersiz olmalı. `file.chunk` dilimleri `chunkIndex = 0..N-1` sırasıyla ve her biri ACK beklenerek gönderilir; her düz dilim 1..65536 B. `SECURE` dilimde `nonce` 12 B, `seq` gönderenin sıradaki sayacı, `payload` `Base64(CT||tag)` ve AAD dosya dilimi AAD'sidir; `INSECURE` dilimde nonce/seq null, `payload` ham dilimin Base64'üdür. Oda transferlerinde üyelik/yasak/oda mod politikası uygulanır (`SECURE` odada `INSECURE` → `MODE_MISMATCH`); doğrudan transferde oturum modu ve alıcı hazırlığı doğrulanır.
-- **Tamamlama:** `file.end` öncesi tüm dilim/baytlar gelmiş olmalı; oturumda kayıtlı açık anahtar mevcutsa `senderPublicKeyBase64` onunla aynı olmalı ve `authorSignatureBase64` geçerli olmalıdır. Aksi halde geçici dosya silinir → `INVALID_SIGNATURE`. Sunucu birleştirdiği dosyanın SHA-256'sını bildirilen özetle karşılaştırır; uyuşmazsa siler → `FILE_HASH_MISMATCH`. Başarıda dosya kaydedilir, oda geçmişine transfer eklenir ve uygun alıcılara `file.available` push'u gider; gönderene `{verified:true}` döner.
-- **İndirme:** Erişim: oda transferinde yasaklı olmayan üye; doğrudan transferde gönderen dışındaki hedef (veya `to` boşsa uygun istemci). Yetkisiz/yoksa `TARGET_NOT_FOUND`. Sunucu sırayla `file.start`, `file.chunk` (0..N-1) ve `file.end` push'larıyla akıtır; `SECURE` dilimler alıcının anahtarı, taze nonce, alıcının sıradaki `seq`'i ve dosya AAD'siyle şifrelenir. Doğrudan indirmede mod uyuşmazlığı `MODE_MISMATCH`; akış sırasında hedef kapanırsa `TARGET_NOT_FOUND`. İstemci yazar imzasını ve indirilen dosyanın SHA-256'sını doğrular; geçersizse indirmeyi iptal eder.
-- `file.cancel` gönderenin aktif transferini kesip geçici dosyayı siler; sahiplik yoksa/aktif değilse de `{cancelled:true}` döner.
+* **Yükleme Süreci:** Dosya en fazla **64 KiB'lık parçalara** bölünür. `file.start` ile transfer başlatılır, ardından parçalar (`file.chunk`) sırayla (`0..N-1`) ve her birinin onayı beklenerek gönderilir.
+* **Doğrulama ve Tamamlama:** `file.end` geldiğinde sunucu hem gönderenin yazar imzasını hem de birleştirilen dosyanın SHA-256 özetini kontrol eder. İkisi de geçerliyse dosya kaydedilir ve alıcılara `file.available` bildirimi gider.
+* **İndirme Süreci:** `file.download` isteği yapıldığında sunucu dosyayı alıcıya `file.start`, `file.chunk` ve `file.end` bildirimleriyle parça parça akıtır. Şifreli indirmelerde her parça alıcının anahtarıyla yeniden şifrelenir. İstemci de dosya inince imzayı ve SHA-256 özetini son kez doğrular.
 
-## 5. Push Olayları
+---
 
-| `type` | `data` |
-| :--- | :--- |
-| `clients.list` | `{clients: ClientSummary[]}` — `{clientId, name, avatarUrl?, secure, method\|null, publicKeyBase64?}`; bağlantı/kesinti/profil değişiminde yayılır. |
-| `chat.message` | `{messageId, roomId?, from, fromName, mode, aesEngine?, nonce, seq, payload, timestamp?}` — alıcıya göre yeniden şifrelenmiş mesaj. |
-| `message.ack` | `{messageId, from}` |
-| `room.updated` | `{room: RoomSummary}` — izleyiciye göre kırpılmış güncel oda özeti. |
-| `room.destroyed` | `{roomId, reason?}` |
-| `room.members` | `{roomId, members: RoomMember[]}` |
-| `file.available` | `{transferId, roomId?, from, fromName, fileName, mimeType, description?, sizeBytes, totalChunks, sha256, mode, aesEngine?, senderPublicKeyBase64?, authorSignatureBase64?, timestamp?}` |
-| `file.start` | İndirme akışı başlığı: `{transferId, to, roomId?, from?, fromName?, fileName, mimeType, description?, sizeBytes, totalChunks, sha256, mode, aesEngine?, senderPublicKeyBase64?, authorSignatureBase64?}` |
-| `file.chunk` | İndirme dilimi: `{transferId, roomId?, chunkIndex, nonce, seq, payload}` |
-| `file.end` | İndirme bitişi: `{transferId, roomId?, sha256, senderPublicKeyBase64?, authorSignatureBase64?}` |
+## 5. Sunucudan Gelen Bildirimler (`push`)
 
-## 6. Varsayılan Sınırlar
+| Olay (`type`) | İçerik (`data`) ve Anlamı |
+| --- | --- |
+| `clients.list` | Çevrimiçi kullanıcıların güncel listesi (`clientId`, `name`, `avatarUrl?`, `secure`, `method`, `publicKeyBase64?`). |
+| `chat.message` | Alıcıya göre yeniden şifrelenmiş yeni sohbet mesajı. |
+| `message.ack` | Gönderilen mesajın karşı tarafa ulaştığı bilgisi (`{messageId, from}`). |
+| `room.updated` | Oda ayarlarının güncellenmiş özeti. |
+| `room.destroyed` | Odanın kapatıldığı bilgisi (`{roomId, reason?}`). |
+| `room.members` | Odadaki üyelerin güncel listesi. |
+| `file.available` | İndirilmeye hazır yeni bir dosyanın duyurusu. |
+| `file.start` | İndirme akışının başladığını bildiren üst veri başlığı. |
+| `file.chunk` | İndirme sırasında gelen dosya parçası. |
+| `file.end` | İndirme akışının bittiğini ve doğrulama bilgilerini içeren kapanış mesajı. |
 
-| Sınır | Değer |
-| :--- | :--- |
-| WebSocket çerçevesi | Varsayılan 256 KiB; `KRIPTO_MAX_FRAME_BYTES` ile en fazla 1 MiB |
-| Dosya dilimi / dosya | 64 KiB dilim; varsayılan en fazla 25 MiB ve 512 dilim; tamamlanan dosya TTL 1 saat |
-| Medya | Avatar 128 KiB, afiş 512 KiB; yalnız PNG/JPEG/WebP/GIF |
-| Oda / katılım kodu | Varsayılan oda TTL 30 dk, `room.code.create` TTL 15 dk; `null` süresiz |
-| Oda geçmişi | En fazla 500 mesaj, 100 transfer; sayfa başına varsayılan 30, en fazla 200 |
+---
+
+## 6. Varsayılan Sistem Sınırları
+
+| Sınır Türü | Varsayılan Değer |
+| --- | --- |
+| WebSocket Mesaj Boyutu | 256 KiB (`KRIPTO_MAX_FRAME_BYTES` ile en fazla 1 MiB) |
+| Dosya Parçası / Dosya Boyutu | Parça başına 64 KiB; dosya başına en fazla **25 MiB** (512 parça). Tamamlanan dosyalar **1 saat** saklanır. |
+| Profil Resmi / Afiş | Avatar: 128 KiB, Afiş: 512 KiB (sadece PNG/JPEG/WebP/GIF). |
+| Oda ve Katılım Kodu Ömrü | Oda TTL: 30 dakika; Katılım kodu TTL: 15 dakika (`null` verilirse süresiz). |
+| Oda Geçmişi | En fazla 500 mesaj ve 100 dosya transferi. Sayfa başına varsayılan 30, en fazla 200 kayıt döner. |
+
+---
 
 ## 7. Ortak Test Vektörleri
 
-Tam liste `packages/crypto/src/test-vectors.ts` içindedir:
+Geliştiricilerin kendi şifreleme motorlarını doğrulaması için kullanılan örnek değerler (`packages/crypto/src/test-vectors.ts`):
 
-- **Vektör 1 — HKDF-SHA256:** IKM = `000102...1f` (32 B), Salt = `0x11` × 32 B `||` `0x22` × 32 B, Info = `kripto-v1:enc:ECDH:client-1`, L=16 → anahtar hex `1c567572dcec697ff57ce645d43e2333` (Base64 `HFZ1ctzsaX/1fOZF1D4jMw==`).
-- **Vektör 2 — AES-128-GCM (boş AAD, boş düz metin):** Key = 16×`00`, Nonce = 12×`00` → CT boş, Tag = `58e2fccefa7e3061367f1d57a4e7455a`.
-- **Vektör 3 — AES-128-GCM (boş AAD):** Key = 16×`00`, Nonce = 12×`00`, düz metin = 16×`00` → CT = `0388dace60b6a392f328c2b971b2fe78`, Tag = `ab6e47d42cec13bdf53a67b21257bddf`; wire `payload = Base64(CT || TAG)`.
+* **Test 1 — HKDF-SHA256:**
+* `IKM`: `000102...1f` (32 bayt)
+* `Salt`: 32 bayt `0x11` || 32 bayt `0x22`
+* `Info`: `kripto-v1:enc:ECDH:client-1`, `L=16`
+* **Beklenen Anahtar:** Hex `1c567572dcec697ff57ce645d43e2333` (Base64: `HFZ1ctzsaX/1fOZF1D4jMw==`)
+
+
+* **Test 2 — AES-128-GCM (Boş AAD, boş metin):**
+* Anahtar: 16 adet `00`, Nonce: 12 adet `00`
+* **Beklenen Sonuç:** Şifreli metin boş, Tag: `58e2fccefa7e3061367f1d57a4e7455a`
+
+
+* **Test 3 — AES-128-GCM (Boş AAD):**
+* Anahtar: 16 adet `00`, Nonce: 12 adet `00`, Düz metin: 16 adet `00`
+* **Beklenen Sonuç:** Şifreli metin (CT): `0388dace60b6a392f328c2b971b2fe78`, Tag: `ab6e47d42cec13bdf53a67b21257bddf` (Ağda taşınan veri: `Base64(CT || TAG)`)
