@@ -1,7 +1,10 @@
 import { Download, ExternalLink, Info, Radar } from "lucide-react";
 import { memo, useCallback } from "react";
 import { Button, CopyButton, ScrollArea } from "@/components/ui";
-import { useTransferPreviewUrl } from "@/features/files";
+import {
+	useTransferPreviewUrl,
+	useTransferThumbnailUrl,
+} from "@/features/files";
 import { useResettableState } from "@/hooks";
 import { formatTransferSecurityMode } from "@/lib/crypto-labels";
 import { formatFileSize, formatTime } from "@/lib/formatters";
@@ -38,7 +41,7 @@ const LightboxThumbnail = memo(function LightboxThumbnail({
 	isActive,
 	onSelect,
 }: LightboxThumbnailProps) {
-	const thumbUrl = useTransferPreviewUrl(file.transferId);
+	const thumbUrl = useTransferThumbnailUrl(file.transferId);
 
 	return (
 		<button
@@ -57,6 +60,7 @@ const LightboxThumbnail = memo(function LightboxThumbnail({
 				<img
 					src={thumbUrl}
 					alt={file.description || file.fileName}
+					loading="lazy"
 					decoding="async"
 					draggable={false}
 					className="h-full w-full object-cover"
@@ -66,7 +70,7 @@ const LightboxThumbnail = memo(function LightboxThumbnail({
 	);
 });
 
-export function ImageLightboxModal({
+export const ImageLightboxModal = memo(function ImageLightboxModal({
 	galleryState,
 	onClose,
 	onDownload,
@@ -302,4 +306,4 @@ export function ImageLightboxModal({
 			/>
 		</LightboxShell>
 	);
-}
+});

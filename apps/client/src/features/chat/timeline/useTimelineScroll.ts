@@ -48,6 +48,7 @@ export function useTimelineScroll({
 	const isNearBottomRef = useRef(
 		chatUiStore.state.rooms[roomId]?.isFollowing ?? true,
 	);
+	const isProgrammaticScrollToBottomRef = useRef(false);
 	const pendingPrependAnchorRef = useRef<{
 		scrollHeight: number;
 		scrollTop: number;
@@ -63,6 +64,47 @@ export function useTimelineScroll({
 	const initializedTimelineRoomRef = useRef<string | null>(null);
 	const lastAutoLoadCursorKeyRef = useRef<string | null>(null);
 
+	const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
+		const viewport = scrollViewportRef.current;
+		if (!viewport) {
+			return;
+		}
+		const distanceFromBottom =
+			viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+		isNearBottomRef.current = true;
+		isProgrammaticScrollToBottomRef.current =
+			behavior === "smooth" && distanceFromBottom > 2;
+		viewport.scrollTo({
+			top: viewport.scrollHeight,
+			behavior,
+		});
+	}, []);
+
+	// Cancel programmatic scroll-to-bottom immediately on manual user interaction
+	useEffect(() => {
+		const viewport = scrollViewportRef.current;
+		if (!viewport) {
+			return;
+		}
+		const cancelProgrammaticScroll = () => {
+			isProgrammaticScrollToBottomRef.current = false;
+		};
+		viewport.addEventListener("wheel", cancelProgrammaticScroll, {
+			passive: true,
+		});
+		viewport.addEventListener("touchstart", cancelProgrammaticScroll, {
+			passive: true,
+		});
+		viewport.addEventListener("pointerdown", cancelProgrammaticScroll, {
+			passive: true,
+		});
+		return () => {
+			viewport.removeEventListener("wheel", cancelProgrammaticScroll);
+			viewport.removeEventListener("touchstart", cancelProgrammaticScroll);
+			viewport.removeEventListener("pointerdown", cancelProgrammaticScroll);
+		};
+	}, []);
+
 	// Keep scroll viewport bottom padding synced with the floating composer height
 	useResizeObserver(
 		composerOverlayRef,
@@ -70,6 +112,16 @@ export function useTimelineScroll({
 			const viewport = scrollViewportRef.current;
 			if (!viewport) return;
 			viewport.style.paddingBottom = `${Math.ceil(overlay.getBoundingClientRect().height)}px`;
+			if (
+				(isNearBottomRef.current || isProgrammaticScrollToBottomRef.current) &&
+				!pendingPrependAnchorRef.current
+			) {
+				if (isProgrammaticScrollToBottomRef.current) {
+					scrollToBottom(reduceMotion ? "auto" : "smooth");
+				} else {
+					viewport.scrollTop = viewport.scrollHeight;
+				}
+			}
 		},
 		{ layout: true, fireImmediately: true },
 	);
@@ -79,9 +131,13 @@ export function useTimelineScroll({
 		const viewport = scrollViewportRef.current;
 		if (
 			!viewport ||
-			!isNearBottomRef.current ||
+			(!isNearBottomRef.current && !isProgrammaticScrollToBottomRef.current) ||
 			pendingPrependAnchorRef.current
 		) {
+			return;
+		}
+		if (isProgrammaticScrollToBottomRef.current) {
+			scrollToBottom(reduceMotion ? "auto" : "smooth");
 			return;
 		}
 		viewport.scrollTop = viewport.scrollHeight;
@@ -96,6 +152,7 @@ export function useTimelineScroll({
 			`[data-entry-id="${CSS.escape(jumpTarget.id)}"]`,
 		);
 		if (targetEl instanceof HTMLElement) {
+			isProgrammaticScrollToBottomRef.current = false;
 			targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
 			setHighlightedEntryId(jumpTarget.id);
 			const timer = window.setTimeout(() => {
@@ -130,7 +187,15 @@ export function useTimelineScroll({
 			const viewport = event.currentTarget;
 			const distanceFromBottom =
 				viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
-			isNearBottomRef.current = distanceFromBottom < 100;
+			const isNearBottom = distanceFromBottom < 100;
+			if (isProgrammaticScrollToBottomRef.current) {
+				if (isNearBottom) {
+					isProgrammaticScrollToBottomRef.current = false;
+					isNearBottomRef.current = true;
+				}
+			} else {
+				isNearBottomRef.current = isNearBottom;
+			}
 			if (isNearBottomRef.current && unreadCount > 0) {
 				updateChatRoomUi(roomId, (state) => ({
 					...state,
@@ -138,7 +203,11 @@ export function useTimelineScroll({
 				}));
 			}
 
-			if (isLoadingHistory || !hasMoreHistory) {
+			if (
+				isProgrammaticScrollToBottomRef.current ||
+				isLoadingHistory ||
+				!hasMoreHistory
+			) {
 				return;
 			}
 			const isScrollable = viewport.scrollHeight > viewport.clientHeight + 24;
@@ -167,15 +236,14 @@ export function useTimelineScroll({
 			return;
 		}
 		if (anchor.stickToBottom) {
-			isNearBottomRef.current = true;
-			timelineEndRef.current?.scrollIntoView({ behavior: "auto" });
+			scrollToBottom("auto");
 			return;
 		}
 		const delta = viewport.scrollHeight - anchor.scrollHeight;
 		if (delta > 0) {
 			viewport.scrollTop = anchor.scrollTop + delta;
 		}
-	}, [isLoadingHistory]);
+	}, [isLoadingHistory, scrollToBottom]);
 
 	const newestEntry =
 		timeline.length > 0 ? timeline[timeline.length - 1] : null;
@@ -203,6 +271,7 @@ export function useTimelineScroll({
 
 		const savedState = chatUiStore.state.rooms[roomId];
 		pendingPrependAnchorRef.current = null;
+		isProgrammaticScrollToBottomRef.current = false;
 		isNearBottomRef.current = savedState?.isFollowing ?? true;
 		const anchor = savedState?.timelineAnchor;
 		const anchorElement = anchor
@@ -216,8 +285,7 @@ export function useTimelineScroll({
 			!anchor ||
 			!(anchorElement instanceof HTMLElement)
 		) {
-			timelineEndRef.current?.scrollIntoView({ behavior: "auto" });
-			isNearBottomRef.current = true;
+			scrollToBottom("auto");
 		} else {
 			const viewportTop = viewport.getBoundingClientRect().top;
 			const anchorTop = anchorElement.getBoundingClientRect().top;
@@ -233,7 +301,7 @@ export function useTimelineScroll({
 			...state,
 			lastTimelineEntryId: state.lastTimelineEntryId ?? newestEntryId,
 		}));
-	}, [roomId, timeline.length, newestEntryId]);
+	}, [roomId, timeline.length, newestEntryId, scrollToBottom]);
 
 	// Persist current scroll anchor when switching rooms or unmounting
 	useLayoutEffect(() => {
@@ -327,17 +395,18 @@ export function useTimelineScroll({
 		if (!appendedAtBottom) {
 			return;
 		}
-		if (isNearBottomRef.current || newestEntryIsSelf) {
-			isNearBottomRef.current = true;
+		if (
+			isNearBottomRef.current ||
+			isProgrammaticScrollToBottomRef.current ||
+			newestEntryIsSelf
+		) {
 			updateChatRoomUi(roomId, (state) => ({
 				...state,
 				unreadCount: 0,
 				isFollowing: true,
 				timelineAnchor: null,
 			}));
-			timelineEndRef.current?.scrollIntoView({
-				behavior: reduceMotion ? "auto" : "smooth",
-			});
+			scrollToBottom(reduceMotion ? "auto" : "smooth");
 		} else if (newestEntryIsIncoming) {
 			updateChatRoomUi(roomId, (state) => ({
 				...state,
@@ -350,20 +419,18 @@ export function useTimelineScroll({
 		newestEntryIsSelf,
 		reduceMotion,
 		roomId,
+		scrollToBottom,
 	]);
 
 	const handleJumpToLatest = useCallback(() => {
-		isNearBottomRef.current = true;
 		updateChatRoomUi(roomId, (state) => ({
 			...state,
 			unreadCount: 0,
 			isFollowing: true,
 			timelineAnchor: null,
 		}));
-		timelineEndRef.current?.scrollIntoView({
-			behavior: reduceMotion ? "auto" : "smooth",
-		});
-	}, [reduceMotion, roomId]);
+		scrollToBottom(reduceMotion ? "auto" : "smooth");
+	}, [reduceMotion, roomId, scrollToBottom]);
 
 	return {
 		timelineEndRef,

@@ -1,5 +1,6 @@
 import { useSelector } from "@tanstack/react-store";
 import { PanelLeft, Radar } from "lucide-react";
+import { memo } from "react";
 import {
 	type RightPanelMode,
 	workspaceUiStore,
@@ -20,7 +21,7 @@ export interface ChatHeaderBarProps {
 	onPreloadInspector?: () => void;
 }
 
-export function ChatHeaderBar({
+export const ChatHeaderBar = memo(function ChatHeaderBar({
 	roomId,
 	isRoomsPanelOpen,
 	onToggleRoomsPanel,
@@ -84,4 +85,4 @@ export function ChatHeaderBar({
 			{isFiltersDialogOpen ? <SearchFiltersDialog roomId={roomId} /> : null}
 		</>
 	);
-}
+});

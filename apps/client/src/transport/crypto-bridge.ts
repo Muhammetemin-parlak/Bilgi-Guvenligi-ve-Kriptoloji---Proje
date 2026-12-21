@@ -3,16 +3,8 @@ import type {
 	KeyExchangeMethod,
 	SecurityMode,
 } from "@kripto/protocol";
-import {
-	base64ToBytes,
-	bytesToBase64,
-	computeFileSha256,
-	createFallbackSha256,
-} from "../lib/encoding.ts";
 import type { HandshakeMetrics } from "../types/domain.ts";
 import type { RpcSocket } from "./rpc-socket.ts";
-
-export { base64ToBytes, bytesToBase64, createFallbackSha256 };
 
 export interface HandshakeParams {
 	method: KeyExchangeMethod;
@@ -72,8 +64,9 @@ export interface MessageDecryptParams {
 	roomId: string;
 	from: string;
 	/**
-	 * History replay: AAD/tag are still verified with the frame `seq`, but the
-	 * live directional receive counter is neither checked nor advanced.
+	 * History replay: AAD/tag are verified with the frame `seq`, live equality
+	 * against `recvSeq` is bypassed, and `recvSeq` advances monotonically to
+	 * `seq + 1` whenever `seq >= recvSeq` so subsequent live pushes stay aligned.
 	 */
 	history?: boolean;
 }
@@ -114,7 +107,7 @@ export interface FileChunkDecryptParams {
 export interface FileTransferCryptoBridge {
 	encryptChunk(params: FileChunkEncryptParams): Promise<FileChunkEncryptResult>;
 	decryptChunk(params: FileChunkDecryptParams): Promise<Uint8Array>;
-	computeSha256(file: File): Promise<string>;
+	computeSha256(input: Blob | Uint8Array): Promise<string>;
 }
 
 export interface IdentityBridge {
@@ -138,87 +131,4 @@ export interface CryptoBridge {
 	files: FileTransferCryptoBridge;
 	identity: IdentityBridge;
 	signatures: SignatureBridge;
-}
-
-function createCryptoBridgeRequiredError(): Error {
-	return new Error(
-		"Güvenli mod işlemi için @kripto/crypto köprüsü bağlı değil. Lütfen kripto modülünü yükleyin.",
-	);
-}
-
-/**
- * Default bridge used before the real `@kripto/crypto` integration lands.
- *
- * INSECURE traffic passes through untouched, SHA-256 is calculated through
- * WebCrypto when available, and SECURE operations fail with an explicit
- * Turkish error instead of silently sending plaintext.
- */
-export function createPassthroughCryptoBridge(): CryptoBridge {
-	const handshake: HandshakeBridge = {
-		async startHandshake(): Promise<HandshakeResult> {
-			throw createCryptoBridgeRequiredError();
-		},
-		async rekey(): Promise<HandshakeResult> {
-			throw createCryptoBridgeRequiredError();
-		},
-	};
-
-	const messages: MessageCryptoBridge = {
-		async encryptMessage(
-			params: MessageEncryptParams,
-		): Promise<MessageEncryptResult> {
-			if (params.mode === "SECURE") {
-				throw createCryptoBridgeRequiredError();
-			}
-			return { nonce: null, seq: null, payload: params.plaintext };
-		},
-		async decryptMessage(params: MessageDecryptParams): Promise<string> {
-			if (params.mode === "SECURE") {
-				throw createCryptoBridgeRequiredError();
-			}
-			return params.payload;
-		},
-	};
-
-	const files: FileTransferCryptoBridge = {
-		async encryptChunk(
-			params: FileChunkEncryptParams,
-		): Promise<FileChunkEncryptResult> {
-			if (params.mode === "SECURE") {
-				throw createCryptoBridgeRequiredError();
-			}
-			return {
-				nonce: null,
-				seq: null,
-				payloadBase64: bytesToBase64(params.chunk),
-			};
-		},
-		async decryptChunk(params: FileChunkDecryptParams): Promise<Uint8Array> {
-			if (params.mode === "SECURE") {
-				throw createCryptoBridgeRequiredError();
-			}
-			return base64ToBytes(params.payloadBase64);
-		},
-		computeSha256: computeFileSha256,
-	};
-
-	const identity: IdentityBridge = {
-		async getPublicKeyBase64(): Promise<string> {
-			throw createCryptoBridgeRequiredError();
-		},
-		async getFingerprintHex(): Promise<string> {
-			throw createCryptoBridgeRequiredError();
-		},
-	};
-
-	const signatures: SignatureBridge = {
-		async signBytes(): Promise<string> {
-			throw createCryptoBridgeRequiredError();
-		},
-		async verifyBytes(): Promise<boolean> {
-			return false;
-		},
-	};
-
-	return { handshake, messages, files, identity, signatures };
 }

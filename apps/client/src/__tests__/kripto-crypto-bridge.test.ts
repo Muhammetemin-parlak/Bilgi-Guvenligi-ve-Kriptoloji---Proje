@@ -13,6 +13,7 @@ import {
 	buildFileChunkAad,
 	buildHandshakeTranscriptBytes,
 	buildHkdfInfo,
+	buildMessageAad,
 	KEY_EXCHANGE_METHODS,
 	type KeyExchangeMethod,
 	PROTOCOL_VERSION,
@@ -107,8 +108,10 @@ class HandshakeMockSocket implements WebSocketLike {
 	private pendingServerPublicKeyBase64: string | null = null;
 	public serverSessionKey: Uint8Array | null = null;
 	public readonly clientId: string;
-	/** Set false to simulate a corrupted transcript signature. */
+	/** Set true to simulate a corrupted transcript signature. */
 	public corruptTranscript = false;
+	/** Set true to simulate swapping serverCert between round 1 and round 2. */
+	public swapCertOnComplete = false;
 
 	constructor(url: string, trustPromise?: Promise<TestTrustMaterial>) {
 		const parsed = new URL(url);
@@ -225,6 +228,12 @@ class HandshakeMockSocket implements WebSocketLike {
 				corrupted[0] = (corrupted[0] ?? 0) ^ 0xff;
 				transcriptSignature = bytesToBase64(corrupted);
 			}
+			const responseCert = this.swapCertOnComplete
+				? {
+						...trust.certificate,
+						issuedAt: trust.certificate.issuedAt - 1000,
+					}
+				: trust.certificate;
 			data = {
 				method,
 				serverPayload:
@@ -233,7 +242,7 @@ class HandshakeMockSocket implements WebSocketLike {
 				exchangeMs,
 				packetBytes: serverPubBytes + clientPayload.byteLength,
 				serverNonce,
-				serverCert: trust.certificate,
+				serverCert: responseCert,
 				transcriptSignature,
 			};
 		}
@@ -668,6 +677,339 @@ describe("FileTransferService active SHA-256 verification and file.available sta
 		assert.ok(missingEvent && missingEvent.type === "file.author-verification");
 		assert.equal(missingEvent.status, "missing");
 
+		// 5. Malicious relay overriding file.complete sha256 with forged bytes must be rejected
+		const overrideDownload = adapter2.downloadFile("room-1", "tf-override");
+		const malwareBytes = new Uint8Array(fileBytes).fill(0xde);
+		const malwareSha = createHash("sha256").update(malwareBytes).digest("hex");
+		const encMalware = await encryptServerChunk(malwareBytes, "tf-override");
+		socket2.simulatePush("file.start", {
+			transferId: "tf-override",
+			roomId: "room-1",
+			fileName: "rapor.pdf",
+			mimeType: "application/pdf",
+			sizeBytes: fileBytes.length,
+			totalChunks: 1,
+			sha256: realSha,
+			mode: "SECURE",
+			...(await signedFields("tf-override", "rapor.pdf")),
+		});
+		socket2.simulatePush("file.chunk", {
+			transferId: "tf-override",
+			roomId: "room-1",
+			chunkIndex: 0,
+			nonce: encMalware.nonce,
+			seq: encMalware.seq,
+			payload: encMalware.payload,
+		});
+		socket2.simulatePush("file.end", {
+			transferId: "tf-override",
+			sha256: malwareSha,
+		});
+		assert.equal(await overrideDownload, null);
+		const overrideFail = events2.find(
+			(e) => e.type === "file.complete" && e.transferId === "tf-override",
+		);
+		assert.ok(overrideFail && overrideFail.type === "file.complete");
+		assert.equal(overrideFail.blob, null);
+
+		// 6. Malicious relay sending forged authorSignatureBase64 in a burst with chunk + end must be rejected
+		const forgedDownload = adapter2.downloadFile("room-1", "tf-forged-burst");
+		const encForged = await encryptServerChunk(fileBytes, "tf-forged-burst");
+		const validFields = await signedFields("tf-forged-burst", "sahte.pdf");
+		const badSigBytes = base64ToBytes(validFields.authorSignatureBase64);
+		badSigBytes[0] = (badSigBytes[0] ?? 0) ^ 0xff;
+		socket2.simulatePush("file.start", {
+			transferId: "tf-forged-burst",
+			roomId: "room-1",
+			fileName: "sahte.pdf",
+			mimeType: "application/pdf",
+			sizeBytes: fileBytes.length,
+			totalChunks: 1,
+			sha256: realSha,
+			mode: "SECURE",
+			...validFields,
+			authorSignatureBase64: bytesToBase64(badSigBytes),
+		});
+		socket2.simulatePush("file.chunk", {
+			transferId: "tf-forged-burst",
+			roomId: "room-1",
+			chunkIndex: 0,
+			nonce: encForged.nonce,
+			seq: encForged.seq,
+			payload: encForged.payload,
+		});
+		socket2.simulatePush("file.end", {
+			transferId: "tf-forged-burst",
+			sha256: realSha,
+		});
+		assert.equal(await forgedDownload, null);
+
+		// 7. Malicious relay omitting file.start completely must be rejected (fail closed)
+		const omittedDownload = adapter2.downloadFile("room-1", "tf-no-start");
+		const encOmitted = await encryptServerChunk(fileBytes, "tf-no-start");
+		socket2.simulatePush("file.chunk", {
+			transferId: "tf-no-start",
+			roomId: "room-1",
+			chunkIndex: 0,
+			nonce: encOmitted.nonce,
+			seq: encOmitted.seq,
+			payload: encOmitted.payload,
+		});
+		socket2.simulatePush("file.end", { transferId: "tf-no-start" });
+		assert.equal(await omittedDownload, null);
+
 		await adapter2.disconnect();
+	});
+});
+
+describe("Malicious relay attacks against client crypto bridge", () => {
+	it("rejects serverCert swap between round 1 and round 2 without installing a key", async () => {
+		const trustMaterial = await createTestTrustMaterial();
+		const trustPromise = Promise.resolve(trustMaterial);
+		let latestSocket: HandshakeMockSocket | null = null;
+		class SwappingSocket extends HandshakeMockSocket {
+			constructor(url: string) {
+				super(url, trustPromise);
+				this.swapCertOnComplete = true;
+				latestSocket = this;
+			}
+		}
+
+		const rpc = new RpcSocket({
+			WebSocketImpl: SwappingSocket,
+		});
+		const connectPromise = rpc.connect(
+			"ws://relay.test/?clientId=client-swap&name=Tester",
+		);
+		assert.ok(latestSocket);
+		(latestSocket as HandshakeMockSocket).simulateOpen();
+		await connectPromise;
+
+		const bridge = createKriptoCryptoBridge({
+			trustedRootPublicKeyBase64: trustMaterial.caPublicKeyBase64,
+		});
+		await assert.rejects(
+			() =>
+				bridge.handshake.startHandshake({
+					rpc,
+					method: "RSA-2048",
+					clientId: "client-swap",
+				}),
+			/sertifikası|doğrulanamadı/i,
+		);
+		await assert.rejects(() =>
+			bridge.messages.encryptMessage({
+				plaintext: "should fail without key",
+				mode: "SECURE",
+				aesEngine: "LIBRARY",
+				messageId: "m-swap",
+				roomId: "room-1",
+				from: "client-swap",
+			}),
+		);
+		rpc.disconnect();
+	});
+
+	it("rejects server-to-client seq replay/reordering and nonce reuse, and clears seen nonces on rekey", async () => {
+		const trustMaterial = await createTestTrustMaterial();
+		const trustPromise = Promise.resolve(trustMaterial);
+		let latestSocket: HandshakeMockSocket | null = null;
+		class TrackedSocket extends HandshakeMockSocket {
+			constructor(url: string) {
+				super(url, trustPromise);
+				latestSocket = this;
+			}
+		}
+
+		const rpc = new RpcSocket({
+			WebSocketImpl: TrackedSocket,
+		});
+		const connectPromise = rpc.connect(
+			"ws://relay.test/?clientId=client-atk&name=Tester",
+		);
+		assert.ok(latestSocket);
+		const socket = latestSocket as HandshakeMockSocket;
+		socket.simulateOpen();
+		await connectPromise;
+
+		const bridge = createKriptoCryptoBridge({
+			trustedRootPublicKeyBase64: trustMaterial.caPublicKeyBase64,
+		});
+		await bridge.handshake.startHandshake({
+			rpc,
+			method: "ECDH",
+			clientId: "client-atk",
+		});
+		assert.ok(socket.serverSessionKey);
+		const serverKey = socket.serverSessionKey;
+		const serverCipher = new CipherEngine("LIBRARY");
+
+		const reusedNonce = serverCipher.generateNonce();
+		const reusedNonceB64 = bytesToBase64(reusedNonce);
+
+		async function encryptMsg(text: string, seq: number, nonce: Uint8Array) {
+			const aad = buildMessageAad({
+				messageId: `m-${seq}`,
+				roomId: "room-1",
+				from: "peer-1",
+				mode: "SECURE",
+				seq,
+			});
+			const ct = await serverCipher.encrypt(
+				new TextEncoder().encode(text),
+				serverKey as Uint8Array,
+				nonce,
+				aad,
+			);
+			return bytesToBase64(ct);
+		}
+
+		// seq 0 succeeds
+		const ct0 = await encryptMsg("first", 0, reusedNonce);
+		assert.equal(
+			await bridge.messages.decryptMessage({
+				payload: ct0,
+				nonce: reusedNonceB64,
+				seq: 0,
+				mode: "SECURE",
+				aesEngine: "LIBRARY",
+				messageId: "m-0",
+				roomId: "room-1",
+				from: "peer-1",
+			}),
+			"first",
+		);
+
+		// Replayed seq 0 is rejected
+		await assert.rejects(
+			() =>
+				bridge.messages.decryptMessage({
+					payload: ct0,
+					nonce: reusedNonceB64,
+					seq: 0,
+					mode: "SECURE",
+					aesEngine: "LIBRARY",
+					messageId: "m-0",
+					roomId: "room-1",
+					from: "peer-1",
+				}),
+			(err: unknown) => (err as { code?: string }).code === "DECRYPT_FAILED",
+		);
+
+		// Skipped seq 2 is rejected
+		const freshNonce = serverCipher.generateNonce();
+		const ct2 = await encryptMsg("skipped", 2, freshNonce);
+		await assert.rejects(
+			() =>
+				bridge.messages.decryptMessage({
+					payload: ct2,
+					nonce: bytesToBase64(freshNonce),
+					seq: 2,
+					mode: "SECURE",
+					aesEngine: "LIBRARY",
+					messageId: "m-2",
+					roomId: "room-1",
+					from: "peer-1",
+				}),
+			(err: unknown) => (err as { code?: string }).code === "DECRYPT_FAILED",
+		);
+
+		// Reused nonce with valid incremented seq 1 is rejected without advancing recvSeq
+		const ct1Reused = await encryptMsg("reused-nonce", 1, reusedNonce);
+		await assert.rejects(
+			() =>
+				bridge.messages.decryptMessage({
+					payload: ct1Reused,
+					nonce: reusedNonceB64,
+					seq: 1,
+					mode: "SECURE",
+					aesEngine: "LIBRARY",
+					messageId: "m-1",
+					roomId: "room-1",
+					from: "peer-1",
+				}),
+			(err: unknown) => (err as { code?: string }).code === "DECRYPT_FAILED",
+		);
+
+		// Reused nonce on a file chunk with valid seq 1 is also rejected
+		const chunkAad = buildFileChunkAad({
+			transferId: "tf-nonce",
+			chunkIndex: 0,
+			roomId: "room-1",
+			seq: 1,
+		});
+		const chunkCtReused = await serverCipher.encrypt(
+			new Uint8Array([1, 2, 3]),
+			serverKey,
+			reusedNonce,
+			chunkAad,
+		);
+		await assert.rejects(
+			() =>
+				bridge.files.decryptChunk({
+					nonce: reusedNonceB64,
+					seq: 1,
+					payloadBase64: bytesToBase64(chunkCtReused),
+					mode: "SECURE",
+					aesEngine: "LIBRARY",
+					transferId: "tf-nonce",
+					chunkIndex: 0,
+					roomId: "room-1",
+				}),
+			(err: unknown) => (err as { code?: string }).code === "DECRYPT_FAILED",
+		);
+
+		// Valid seq 1 with fresh nonce still succeeds (recvSeq did not advance on rejections)
+		const ct1Fresh = await encryptMsg("fresh-ok", 1, freshNonce);
+		assert.equal(
+			await bridge.messages.decryptMessage({
+				payload: ct1Fresh,
+				nonce: bytesToBase64(freshNonce),
+				seq: 1,
+				mode: "SECURE",
+				aesEngine: "LIBRARY",
+				messageId: "m-1",
+				roomId: "room-1",
+				from: "peer-1",
+			}),
+			"fresh-ok",
+		);
+
+		// After rekey, seen nonces and seq counters reset so a fresh session accepts seq 0
+		await bridge.handshake.rekey({
+			rpc,
+			method: "ECDH",
+			clientId: "client-atk",
+		});
+		assert.ok(socket.serverSessionKey);
+		const newKey = socket.serverSessionKey;
+		const rekeyAad = buildMessageAad({
+			messageId: "m-rekey",
+			roomId: "room-1",
+			from: "peer-1",
+			mode: "SECURE",
+			seq: 0,
+		});
+		const rekeyCt = await serverCipher.encrypt(
+			new TextEncoder().encode("after-rekey"),
+			newKey,
+			reusedNonce,
+			rekeyAad,
+		);
+		assert.equal(
+			await bridge.messages.decryptMessage({
+				payload: bytesToBase64(rekeyCt),
+				nonce: reusedNonceB64,
+				seq: 0,
+				mode: "SECURE",
+				aesEngine: "LIBRARY",
+				messageId: "m-rekey",
+				roomId: "room-1",
+				from: "peer-1",
+			}),
+			"after-rekey",
+		);
+
+		rpc.disconnect();
 	});
 });

@@ -17,6 +17,8 @@ function fakeSubtle() {
 		decrypt: () => undefined,
 		digest: () => undefined,
 		deriveBits: () => undefined,
+		sign: () => undefined,
+		verify: () => undefined,
 	};
 }
 

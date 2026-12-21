@@ -9,12 +9,15 @@ const REQUIRED_SUBTLE_METHODS = [
 	"decrypt",
 	"digest",
 	"deriveBits",
+	"sign",
+	"verify",
 ] as const;
 
 const WEBCRYPTO_ALGORITHMS = [
 	"AES-128-GCM (LIBRARY / WebCrypto)",
 	"SHA-256",
 	"ECDH (P-256)",
+	"ECDSA (P-256)",
 	"RSA-OAEP (SHA-256)",
 	"HKDF-SHA-256",
 ];
@@ -126,15 +129,21 @@ function missingSubtleMethods(subtle: unknown): string[] {
 	);
 }
 
+let cachedDefaultReport: BrowserCryptoCapabilityReport | null = null;
+
 /**
  * Synchronous browser capability probe. Must run before any WebSocket or
  * key-exchange initialization so unsupported contexts never start a handshake.
  */
 export function checkBrowserCryptoCapabilities(
-	probe: BrowserCryptoProbeInput = defaultProbe(),
+	probe?: BrowserCryptoProbeInput,
 ): BrowserCryptoCapabilityReport {
-	const origin = probe.origin ?? "";
-	const isSecureContext = probe.isSecureContext === true;
+	if (!probe && cachedDefaultReport) {
+		return cachedDefaultReport;
+	}
+	const resolvedProbe = probe ?? defaultProbe();
+	const origin = resolvedProbe.origin ?? "";
+	const isSecureContext = resolvedProbe.isSecureContext === true;
 	const missingCapabilities: BrowserCryptoCapabilityIssue[] = [];
 
 	if (!isSecureContext) {
@@ -146,7 +155,7 @@ export function checkBrowserCryptoCapabilities(
 		});
 	}
 
-	const cryptoObject = probe.crypto ?? null;
+	const cryptoObject = resolvedProbe.crypto ?? null;
 	const missingMethods = missingSubtleMethods(cryptoObject?.subtle);
 	if (!cryptoObject) {
 		missingCapabilities.push({
@@ -185,7 +194,7 @@ export function checkBrowserCryptoCapabilities(
 		});
 	}
 
-	if (typeof probe.bigInt !== "function") {
+	if (typeof resolvedProbe.bigInt !== "function") {
 		missingCapabilities.push({
 			id: "bigint",
 			label: "BigInt desteği",
@@ -194,7 +203,7 @@ export function checkBrowserCryptoCapabilities(
 		});
 	}
 
-	if (typeof probe.textEncoder !== "function") {
+	if (typeof resolvedProbe.textEncoder !== "function") {
 		missingCapabilities.push({
 			id: "text-encoder",
 			label: "TextEncoder",
@@ -204,7 +213,7 @@ export function checkBrowserCryptoCapabilities(
 		});
 	}
 
-	if (typeof probe.textDecoder !== "function") {
+	if (typeof resolvedProbe.textDecoder !== "function") {
 		missingCapabilities.push({
 			id: "text-decoder",
 			label: "TextDecoder",
@@ -217,7 +226,7 @@ export function checkBrowserCryptoCapabilities(
 		new Set(missingCapabilities.flatMap((issue) => issue.blocks)),
 	);
 
-	return {
+	const report: BrowserCryptoCapabilityReport = {
 		supported: missingCapabilities.length === 0,
 		origin,
 		isSecureContext,
@@ -226,6 +235,10 @@ export function checkBrowserCryptoCapabilities(
 		missingAlgorithms,
 		insecureOriginFlag: CHROMIUM_INSECURE_ORIGIN_FLAG,
 	};
+	if (!probe) {
+		cachedDefaultReport = report;
+	}
+	return report;
 }
 
 export function assertBrowserCryptoSupport(

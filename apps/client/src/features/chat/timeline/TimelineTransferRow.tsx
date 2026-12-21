@@ -116,6 +116,40 @@ export interface TimelineImageBatchRowProps {
 	onInspect: (transferId: string) => void;
 }
 
+function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (!Object.is(a[i], b[i])) return false;
+	}
+	return true;
+}
+
+function areImageBatchRowPropsEqual(
+	prev: TimelineImageBatchRowProps,
+	next: TimelineImageBatchRowProps,
+): boolean {
+	return (
+		prev.entryId === next.entryId &&
+		prev.from === next.from &&
+		prev.fromName === next.fromName &&
+		prev.mode === next.mode &&
+		prev.timestamp === next.timestamp &&
+		shallowArrayEqual(prev.items, next.items) &&
+		prev.isGrouped === next.isGrouped &&
+		prev.addTopSpacing === next.addTopSpacing &&
+		prev.isHighlighted === next.isHighlighted &&
+		prev.isInspected === next.isInspected &&
+		prev.currentClientId === next.currentClientId &&
+		prev.currentDisplayName === next.currentDisplayName &&
+		prev.sessionAvatarUrl === next.sessionAvatarUrl &&
+		prev.senderAvatarUrl === next.senderAvatarUrl &&
+		prev.onOpenMemberProfile === next.onOpenMemberProfile &&
+		prev.onOpenGallery === next.onOpenGallery &&
+		prev.onInspect === next.onInspect
+	);
+}
+
 export const TimelineImageBatchRow = memo(function TimelineImageBatchRow({
 	entryId,
 	from,
@@ -223,4 +257,4 @@ export const TimelineImageBatchRow = memo(function TimelineImageBatchRow({
 			</div>
 		</article>
 	);
-});
+}, areImageBatchRowPropsEqual);

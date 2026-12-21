@@ -1,14 +1,13 @@
 import { Store } from "@tanstack/react-store";
 
-export type RightPanelMode = "members" | "inspector" | null;
+export type RightPanelMode = "inspector" | null;
 
-export interface WorkspaceUiState {
+interface WorkspaceUiState {
 	isRoomsPanelOpen: boolean;
 	rightPanel: RightPanelMode;
 	isSearchPanelOpen: boolean;
 	isCreateRoomOpen: boolean;
 	isJoinByCodeOpen: boolean;
-	joinDialogRoomId: string | null;
 	roomFilterQuery: string;
 	isSecurityCenterOpen: boolean;
 	isProfileOpen: boolean;
@@ -20,7 +19,6 @@ export const workspaceUiStore = new Store<WorkspaceUiState>({
 	isSearchPanelOpen: false,
 	isCreateRoomOpen: false,
 	isJoinByCodeOpen: false,
-	joinDialogRoomId: null,
 	roomFilterQuery: "",
 	isSecurityCenterOpen: false,
 	isProfileOpen: false,
@@ -41,7 +39,7 @@ export function setRightPanel(rightPanel: RightPanelMode): void {
 	}));
 }
 
-export function toggleRightPanel(target: "members" | "inspector"): void {
+export function toggleRightPanel(target: "inspector"): void {
 	workspaceUiStore.setState((prev) => {
 		if (prev.isSearchPanelOpen) {
 			return {
@@ -76,15 +74,6 @@ export function setJoinByCodeOpen(isJoinByCodeOpen: boolean): void {
 	workspaceUiStore.setState((prev) => ({
 		...prev,
 		isJoinByCodeOpen,
-		joinDialogRoomId: isJoinByCodeOpen ? null : prev.joinDialogRoomId,
-	}));
-}
-
-export function openJoinDialogForRoom(joinDialogRoomId: string | null): void {
-	workspaceUiStore.setState((prev) => ({
-		...prev,
-		joinDialogRoomId,
-		isJoinByCodeOpen: false,
 	}));
 }
 

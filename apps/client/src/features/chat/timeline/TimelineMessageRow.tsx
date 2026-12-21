@@ -54,6 +54,45 @@ export interface TimelineMessageRowProps {
 	onRetryTransfer: (transferId: string) => void;
 }
 
+function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (!Object.is(a[i], b[i])) return false;
+	}
+	return true;
+}
+
+function areMessageRowPropsEqual(
+	prev: TimelineMessageRowProps,
+	next: TimelineMessageRowProps,
+): boolean {
+	return (
+		prev.message === next.message &&
+		shallowArrayEqual(prev.attachments, next.attachments) &&
+		prev.isGrouped === next.isGrouped &&
+		prev.addTopSpacing === next.addTopSpacing &&
+		prev.isHighlighted === next.isHighlighted &&
+		prev.isInspected === next.isInspected &&
+		prev.isInspectorActive === next.isInspectorActive &&
+		prev.inspectedEntryId === next.inspectedEntryId &&
+		prev.highlightedEntryId === next.highlightedEntryId &&
+		prev.currentClientId === next.currentClientId &&
+		prev.currentDisplayName === next.currentDisplayName &&
+		prev.sessionAvatarUrl === next.sessionAvatarUrl &&
+		prev.senderAvatarUrl === next.senderAvatarUrl &&
+		prev.onOpenMemberProfile === next.onOpenMemberProfile &&
+		prev.onInspect === next.onInspect &&
+		prev.onRetryMessage === next.onRetryMessage &&
+		prev.onDismissMessage === next.onDismissMessage &&
+		prev.onOpenGallery === next.onOpenGallery &&
+		prev.onDownloadTransfer === next.onDownloadTransfer &&
+		prev.onCancelTransfer === next.onCancelTransfer &&
+		prev.onCancelUploadBatch === next.onCancelUploadBatch &&
+		prev.onRetryTransfer === next.onRetryTransfer
+	);
+}
+
 export const TimelineMessageRow = memo(function TimelineMessageRow({
 	message,
 	attachments,
@@ -338,4 +377,4 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
 			) : null}
 		</article>
 	);
-});
+}, areMessageRowPropsEqual);

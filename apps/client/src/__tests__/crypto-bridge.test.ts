@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
-import {
-	base64ToBytes,
-	bytesToBase64,
-	createPassthroughCryptoBridge,
-} from "../transport/crypto-bridge.ts";
+import { base64ToBytes, bytesToBase64 } from "../lib/encoding.ts";
 import { RpcSocket } from "../transport/rpc-socket.ts";
+import { createPassthroughCryptoBridge } from "./test-crypto-bridge.ts";
 
 const CRYPTO_BRIDGE_REQUIRED = /@kripto\/crypto köprüsü bağlı değil/;
 

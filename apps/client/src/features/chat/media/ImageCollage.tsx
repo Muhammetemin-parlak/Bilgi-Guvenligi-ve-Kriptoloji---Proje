@@ -1,7 +1,10 @@
 import { Image as ImageIcon, Radar } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { Badge, Button } from "@/components/ui";
-import { useTransferPreviewUrl } from "@/features/files";
+import {
+	useTransferImageDimensions,
+	useTransferThumbnailUrl,
+} from "@/features/files";
 import { cn } from "@/lib/utils";
 import type { FileTransferItem } from "@/types/domain";
 
@@ -34,7 +37,8 @@ const ImageCollageCell = memo(function ImageCollageCell({
 	onOpenGallery,
 	onInspect,
 }: ImageCollageCellProps) {
-	const previewUrl = useTransferPreviewUrl(item.transferId);
+	const previewUrl = useTransferThumbnailUrl(item.transferId);
+	const dimensions = useTransferImageDimensions(item.transferId);
 	const isPendingOrTransferring =
 		item.status === "pending" || item.status === "transferring";
 	const isTransferring = item.status === "transferring";
@@ -60,6 +64,9 @@ const ImageCollageCell = memo(function ImageCollageCell({
 					<img
 						src={previewUrl}
 						alt={item.description || item.fileName}
+						width={single ? dimensions?.width : undefined}
+						height={single ? dimensions?.height : undefined}
+						loading="lazy"
 						decoding="async"
 						className={cn(
 							"transition-opacity",

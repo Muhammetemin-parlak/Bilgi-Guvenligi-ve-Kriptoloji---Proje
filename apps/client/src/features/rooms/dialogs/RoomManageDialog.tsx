@@ -7,7 +7,7 @@ import {
 	DialogContent,
 	ScrollArea,
 } from "@/components/ui";
-import { SECURITY_MODE_LABELS } from "@/lib/crypto-labels";
+import { ROOM_SECURITY_POLICY_LABELS } from "@/lib/crypto-labels";
 import type { RoomSummary, SystemMessageTone } from "@/types/domain";
 import {
 	RoomFormFields,
@@ -98,7 +98,7 @@ function RoomManageForm({
 			if (modeChanged) {
 				onSystemNotice?.(
 					room.id,
-					`Oda güvenlik modu ${SECURITY_MODE_LABELS[value.mode]} olarak değiştirildi.`,
+					`Oda güvenlik politikası ${ROOM_SECURITY_POLICY_LABELS[value.mode]} olarak değiştirildi.`,
 					value.mode === "SECURE" ? "success" : "warning",
 				);
 			}
@@ -268,7 +268,7 @@ export function RoomManageDialog({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
 				title={`${room.name} — Oda Ayarları`}
-				description="Oda bilgilerini, güvenlik modunu ve katılım kodlarını yönetin."
+				description="Oda bilgilerini, güvenlik politikasını ve katılım kodlarını yönetin."
 			>
 				<RoomManageForm
 					key={`${room.id}-${open}`}

@@ -13,12 +13,17 @@ export {
 	type InFlightUploadCardProps,
 } from "./components/InFlightUploadCard";
 export {
+	getTransferImageDimensions,
 	getTransferPreviewUrl,
+	getTransferThumbnailUrl,
 	hasTransferBlobUrl,
 	revokeTransferBlob,
 	revokeTransferBlobs,
 	storeTransferObjectUrl,
+	type TransferImageDimensions,
 	triggerTransferFileDownload,
 	useHasTransferBlob,
+	useTransferImageDimensions,
 	useTransferPreviewUrl,
+	useTransferThumbnailUrl,
 } from "./store/transfer-blob-registry";

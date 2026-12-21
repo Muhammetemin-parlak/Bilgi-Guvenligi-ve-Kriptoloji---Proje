@@ -1,24 +1,17 @@
 import {
 	AES_KEY_LENGTH_BYTES,
-	bytesToHex,
 	CipherEngine,
 	DEV_ROOT_CA_ISSUER,
 	DEV_ROOT_CA_PUBLIC_KEY_BASE64,
 	KeyExchangeOrchestrator,
-	randomBytes,
-	verifyCanonicalCertificate,
 	verifyEcdsaP256Sha256Base64,
 } from "@kripto/crypto";
 import {
+	type AesEngine,
 	buildFileChunkAad,
-	buildHandshakeTranscriptBytes,
-	buildHkdfInfo,
 	buildMessageAad,
-	handshakeCompleteResponseSchema,
-	handshakeServerKeyResponseSchema,
 } from "@kripto/protocol";
 import {
-	computePublicKeyFingerprintHex,
 	getClientFingerprintHex,
 	getClientPublicKeyBase64,
 	signWithClientIdentity,
@@ -26,6 +19,7 @@ import {
 import {
 	base64ToBytes,
 	bytesToBase64,
+	computeFileSha256,
 	utf8Decoder,
 	utf8Encoder,
 } from "../lib/encoding.ts";
@@ -43,16 +37,9 @@ import type {
 	MessageDecryptParams,
 	MessageEncryptParams,
 	MessageEncryptResult,
-	ServerTrustInfo,
 	SignatureBridge,
 } from "./crypto-bridge.ts";
-import { createAbortError } from "./parsers.ts";
-
-function throwIfAborted(signal?: AbortSignal): void {
-	if (signal?.aborted) {
-		throw createAbortError("El sıkışma iptal edildi.");
-	}
-}
+import { executeSignedHandshake } from "./handshake-client.ts";
 
 function codedError(message: string, code: string): Error {
 	const error = new Error(message) as Error & { code: string };
@@ -68,14 +55,10 @@ export interface KriptoCryptoBridgeOptions {
 }
 
 /**
- * Real `@kripto/crypto` implementation of `CryptoBridge`:
- * - all 4 key exchange methods (`ECDH`, `DH-2048`, `RSA-2048`, `KYBER-768`)
- *   with server-certificate + transcript-signature verification and
- *   nonce-bound HKDF (`salt = clientNonce || serverNonce`),
- * - AES-128-GCM (AEAD) for messages and file chunks in both engines
- *   (`MANUAL` and `LIBRARY`), canonical AAD from `@kripto/protocol`, and
- *   directional monotonic `seq` counters (reset on every key install),
- * - a persistent non-extractable ECDSA P-256 device identity (IndexedDB).
+ * Production `@kripto/crypto` implementation of `CryptoBridge`:
+ * - 4 key exchange methods with pinned Root CA certificate + transcript signature verification,
+ * - AES-128-GCM (MANUAL & LIBRARY) with canonical AAD, directional `seq`, and nonce-reuse guards,
+ * - persistent non-extractable ECDSA P-256 device identity backed by IndexedDB.
  */
 export function createKriptoCryptoBridge(
 	options: KriptoCryptoBridgeOptions = {},
@@ -88,8 +71,8 @@ export function createKriptoCryptoBridge(
 	let sessionAesKey: Uint8Array | null = null;
 	let sendSeq = 0;
 	let recvSeq = 0;
-	// Serializes encrypt/decrypt work so `seq` assignment order always
-	// matches WebSocket wire order even though WebCrypto is asynchronous.
+	const seenRecvNonces = new Set<string>();
+	// Serializes encrypt/decrypt work so `seq` assignment order always matches wire order.
 	let cryptoQueue: Promise<unknown> = Promise.resolve();
 
 	const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -101,6 +84,7 @@ export function createKriptoCryptoBridge(
 	const resetCounters = (): void => {
 		sendSeq = 0;
 		recvSeq = 0;
+		seenRecvNonces.clear();
 	};
 
 	const clearSessionKey = (): void => {
@@ -119,211 +103,107 @@ export function createKriptoCryptoBridge(
 		return sessionAesKey;
 	};
 
-	const verifyServerCertificate = async (
-		cert: unknown,
-	): Promise<{
-		subjectId: string;
-		issuer: string;
-		publicKeyBase64: string;
-		fingerprintHex: string;
-		issuedAt: number;
-		expiresAt: number;
-	}> => {
-		try {
-			return await verifyCanonicalCertificate(cert, {
-				trustedRootPublicKeyBase64,
-				expectedIssuer,
-				expectedRole: "server",
-			});
-		} catch {
-			throw codedError(
-				"Sunucu sertifikası doğrulanamadı (geçersiz veya süresi dolmuş).",
-				"INVALID_CERT",
-			);
-		}
-	};
-
-	const runHandshake = async (
-		params: HandshakeParams,
-	): Promise<HandshakeResult> => {
-		throwIfAborted(params.signal);
-		const clientId = params.clientId?.trim() || "client";
-		// 32-byte handshake nonce; never reuse the 12-byte GCM nonce generator.
-		const clientNonceBytes = randomBytes(32);
-		const clientNonce = bytesToBase64(clientNonceBytes);
-		let rawSecret: Uint8Array | null = null;
-
-		try {
-			await params.rpc.request(
-				"session.set-mode",
-				{ mode: "SECURE" },
-				{ signal: params.signal },
-			);
-
-			let serverPublicKey: Uint8Array | null = null;
-			let serverKeyGenMs = 0;
-			let firstServerNonce: string | null = null;
-			let firstCert: unknown = null;
-			let firstServerPublicKeyBase64: string | null = null;
-
-			if (orchestrator.requiresServerKeyRound(params.method)) {
-				const rawRes = await params.rpc.request(
-					"handshake.server-key",
-					{ method: params.method, clientNonce },
-					{ signal: params.signal },
+	const sealFrame = (
+		plainBytes: Uint8Array,
+		aesEngine: AesEngine,
+		buildAad: (seq: number) => Uint8Array,
+		zeroPlainAfter = false,
+	): Promise<{ nonce: string; seq: number; payloadBase64: string }> =>
+		enqueue(async () => {
+			const key = requireSessionKey();
+			const seq = sendSeq;
+			const nonce = cipherEngine.generateNonce();
+			const aad = buildAad(seq);
+			try {
+				const cipherBytes = await cipherEngine.encrypt(
+					plainBytes,
+					key,
+					nonce,
+					aad,
+					aesEngine,
 				);
-				const parsedRes = handshakeServerKeyResponseSchema.safeParse(rawRes);
-				if (!parsedRes.success) {
-					throw codedError(
-						"Sunucu açık anahtar yanıtı geçersiz.",
-						"INVALID_PAYLOAD",
-					);
-				}
-				// Certificate is verified before anything derived from it is trusted.
-				await verifyServerCertificate(parsedRes.data.serverCert);
-				serverPublicKey = base64ToBytes(parsedRes.data.serverPublicKey);
-				serverKeyGenMs = parsedRes.data.keyGenMs;
-				firstServerNonce = parsedRes.data.serverNonce;
-				firstCert = parsedRes.data.serverCert;
-				firstServerPublicKeyBase64 = parsedRes.data.serverPublicKey;
-			}
-
-			throwIfAborted(params.signal);
-
-			const strategy = orchestrator.getStrategy(params.method);
-			const clientStartedAt = performance.now();
-			const begin = await strategy.clientBegin(serverPublicKey);
-
-			throwIfAborted(params.signal);
-
-			const clientPayloadBase64 = bytesToBase64(begin.clientPayload);
-			const rawComplete = await params.rpc.request(
-				"handshake.complete",
-				{
-					method: params.method,
-					clientPayload: clientPayloadBase64,
-					clientNonce,
-				},
-				{ signal: params.signal },
-			);
-			const parsedComplete =
-				handshakeCompleteResponseSchema.safeParse(rawComplete);
-			if (!parsedComplete.success) {
-				throw codedError(
-					"El sıkışma tamamlama yanıtı geçersiz.",
-					"INVALID_PAYLOAD",
-				);
-			}
-			const complete = parsedComplete.data;
-
-			const certInfo = await verifyServerCertificate(complete.serverCert);
-			if (firstServerNonce !== null) {
-				const sameCert =
-					JSON.stringify(firstCert) === JSON.stringify(complete.serverCert);
-				if (!sameCert || complete.serverNonce !== firstServerNonce) {
-					throw codedError(
-						"Sunucu sertifikası el sıkışma turları arasında değişti.",
-						"INVALID_CERT",
-					);
+				sendSeq += 1;
+				return {
+					nonce: bytesToBase64(nonce),
+					seq,
+					payloadBase64: bytesToBase64(cipherBytes),
+				};
+			} finally {
+				if (zeroPlainAfter) {
+					plainBytes.fill(0);
 				}
 			}
+		});
 
-			const serverPublicKeyBase64 =
-				firstServerPublicKeyBase64 ?? complete.serverPayload;
-			if (serverPublicKeyBase64 === null) {
+	const openFrame = (params: {
+		nonceBase64: string | null;
+		seq: number | null;
+		payloadBase64: string;
+		aesEngine: AesEngine;
+		buildAad: (seq: number) => Uint8Array;
+		frameLabel: string;
+		history?: boolean;
+	}): Promise<Uint8Array> =>
+		enqueue(async () => {
+			const key = requireSessionKey();
+			if (!params.nonceBase64) {
 				throw codedError(
-					"Sunucu açık anahtarı yanıtta eksik.",
-					"INVALID_PAYLOAD",
+					`Şifreli ${params.frameLabel} içinde nonce eksik.`,
+					"DECRYPT_FAILED",
 				);
 			}
-
-			const transcriptBytes = buildHandshakeTranscriptBytes({
-				method: params.method,
-				clientId,
-				clientNonce,
-				serverNonce: complete.serverNonce,
-				serverPublicKeyBase64,
-				clientPayloadBase64,
-				serverCertSignatureBase64: complete.serverCert.signatureBase64,
-			});
-			const transcriptOk = await verifyEcdsaP256Sha256Base64(
-				complete.serverCert.publicKeyBase64,
-				transcriptBytes,
-				complete.transcriptSignature,
-			).catch(() => false);
-			if (!transcriptOk) {
+			if (params.seq === null) {
 				throw codedError(
-					"Sunucunun el sıkışma imzası doğrulanamadı.",
-					"INVALID_SIGNATURE",
+					`Şifreli ${params.frameLabel} içinde sıra numarası (seq) eksik.`,
+					"DECRYPT_FAILED",
 				);
 			}
-
-			const serverPayload =
-				complete.serverPayload === null
-					? null
-					: base64ToBytes(complete.serverPayload);
-			rawSecret = await strategy.clientFinish(begin.state, serverPayload);
-
-			const serverNonceBytes = base64ToBytes(complete.serverNonce);
-			if (serverNonceBytes.byteLength !== 32) {
-				throw codedError("Sunucu nonce'u geçersiz.", "INVALID_PAYLOAD");
+			if (!params.history && params.seq !== recvSeq) {
+				throw codedError(
+					`Sıra numarası beklenenden farklı (tekrar oynatma veya sıra bozulması): ${params.frameLabel}.`,
+					"DECRYPT_FAILED",
+				);
 			}
-			const salt = new Uint8Array(
-				clientNonceBytes.byteLength + serverNonceBytes.byteLength,
+			if (!params.history && seenRecvNonces.has(params.nonceBase64)) {
+				throw codedError(
+					`Aynı oturum anahtarıyla daha önce kullanılan ${params.frameLabel} nonce'u tekrar gönderildi.`,
+					"DECRYPT_FAILED",
+				);
+			}
+			const nonce = base64ToBytes(params.nonceBase64);
+			const cipherBytes = base64ToBytes(params.payloadBase64);
+			const aad = params.buildAad(params.seq);
+			const plainBytes = await cipherEngine.decrypt(
+				cipherBytes,
+				key,
+				nonce,
+				aad,
+				params.aesEngine,
 			);
-			salt.set(clientNonceBytes, 0);
-			salt.set(serverNonceBytes, clientNonceBytes.byteLength);
-			const info = buildHkdfInfo(params.method, clientId);
-			const aesKey = await orchestrator.deriveAesKey(rawSecret, salt, info);
-			rawSecret.fill(0);
-			rawSecret = null;
+			if (!params.history) {
+				seenRecvNonces.add(params.nonceBase64);
+				recvSeq += 1;
+			} else if (params.seq >= recvSeq) {
+				recvSeq = params.seq + 1;
+			}
+			return plainBytes;
+		});
 
-			const clientElapsedMs = performance.now() - clientStartedAt;
-			clearSessionKey();
-			sessionAesKey = aesKey;
-			resetCounters();
-
-			const trust: ServerTrustInfo = {
-				subjectId: certInfo.subjectId,
-				issuer: certInfo.issuer,
-				publicKeyBase64: certInfo.publicKeyBase64,
-				fingerprintHex:
-					certInfo.fingerprintHex ??
-					(await computePublicKeyFingerprintHex(certInfo.publicKeyBase64)),
-				issuedAt: certInfo.issuedAt,
-				expiresAt: certInfo.expiresAt,
-				verifiedAt: Date.now(),
-			};
-
-			const keyGenMs = Number.isFinite(complete.keyGenMs)
-				? complete.keyGenMs
-				: serverKeyGenMs;
-			const exchangeMs = Number.isFinite(complete.exchangeMs)
-				? complete.exchangeMs
-				: clientElapsedMs;
-			const packetBytes = Number.isFinite(complete.packetBytes)
-				? complete.packetBytes
-				: (serverPublicKey?.byteLength ?? serverPayload?.byteLength ?? 0) +
-					begin.clientPayload.byteLength;
-
-			return {
-				sessionKeyHex: bytesToHex(aesKey),
-				metrics: {
-					method: params.method,
-					keyGenMs,
-					exchangeMs,
-					packetBytes,
-				},
-				trust,
-			};
-		} catch (error) {
-			rawSecret?.fill(0);
-			// A failed handshake must never leave a usable key behind.
-			clearSessionKey();
-			resetCounters();
-			throw error;
-		}
-	};
+	const runHandshake = (params: HandshakeParams): Promise<HandshakeResult> =>
+		executeSignedHandshake(params, {
+			orchestrator,
+			trustedRootPublicKeyBase64,
+			expectedIssuer,
+			onSessionKeyInstalled: (aesKey) => {
+				clearSessionKey();
+				sessionAesKey = aesKey;
+				resetCounters();
+			},
+			onHandshakeFailed: () => {
+				clearSessionKey();
+				resetCounters();
+			},
+		});
 
 	const handshake: HandshakeBridge = {
 		startHandshake: runHandshake,
@@ -337,80 +217,47 @@ export function createKriptoCryptoBridge(
 			if (params.mode === "INSECURE") {
 				return { nonce: null, seq: null, payload: params.plaintext };
 			}
-			return enqueue(async () => {
-				const key = requireSessionKey();
-				const seq = sendSeq;
-				const nonce = cipherEngine.generateNonce();
-				const aad = buildMessageAad({
-					messageId: params.messageId,
-					roomId: params.roomId,
-					from: params.from,
-					mode: "SECURE",
-					seq,
-				});
-				const plainBytes = utf8Encoder.encode(params.plaintext);
-				try {
-					const cipherBytes = await cipherEngine.encrypt(
-						plainBytes,
-						key,
-						nonce,
-						aad,
-						params.aesEngine,
-					);
-					sendSeq += 1;
-					return {
-						nonce: bytesToBase64(nonce),
+			const sealed = await sealFrame(
+				utf8Encoder.encode(params.plaintext),
+				params.aesEngine,
+				(seq) =>
+					buildMessageAad({
+						messageId: params.messageId,
+						roomId: params.roomId,
+						from: params.from,
+						mode: "SECURE",
 						seq,
-						payload: bytesToBase64(cipherBytes),
-					};
-				} finally {
-					plainBytes.fill(0);
-				}
-			});
+					}),
+				true,
+			);
+			return {
+				nonce: sealed.nonce,
+				seq: sealed.seq,
+				payload: sealed.payloadBase64,
+			};
 		},
 
 		async decryptMessage(params: MessageDecryptParams): Promise<string> {
 			if (params.mode === "INSECURE") {
 				return params.payload;
 			}
-			return enqueue(async () => {
-				const key = requireSessionKey();
-				if (!params.nonce) {
-					throw new Error("Şifreli mesajda nonce eksik.");
-				}
-				if (params.seq === null) {
-					throw codedError(
-						"Şifreli mesajda sıra numarası (seq) eksik.",
-						"DECRYPT_FAILED",
-					);
-				}
-				if (!params.history && params.seq !== recvSeq) {
-					throw codedError(
-						"Mesaj sıra numarası beklenenden farklı (tekrar oynatma veya sıra bozulması).",
-						"DECRYPT_FAILED",
-					);
-				}
-				const nonce = base64ToBytes(params.nonce);
-				const cipherBytes = base64ToBytes(params.payload);
-				const aad = buildMessageAad({
-					messageId: params.messageId,
-					roomId: params.roomId,
-					from: params.from,
-					mode: "SECURE",
-					seq: params.seq,
-				});
-				const plainBytes = await cipherEngine.decrypt(
-					cipherBytes,
-					key,
-					nonce,
-					aad,
-					params.aesEngine,
-				);
-				if (!params.history) {
-					recvSeq += 1;
-				}
-				return utf8Decoder.decode(plainBytes);
+			const plainBytes = await openFrame({
+				nonceBase64: params.nonce,
+				seq: params.seq,
+				payloadBase64: params.payload,
+				aesEngine: params.aesEngine,
+				buildAad: (seq) =>
+					buildMessageAad({
+						messageId: params.messageId,
+						roomId: params.roomId,
+						from: params.from,
+						mode: "SECURE",
+						seq,
+					}),
+				frameLabel: "mesaj",
+				history: params.history,
 			});
+			return utf8Decoder.decode(plainBytes);
 		},
 	};
 
@@ -425,77 +272,37 @@ export function createKriptoCryptoBridge(
 					payloadBase64: bytesToBase64(params.chunk),
 				};
 			}
-			return enqueue(async () => {
-				const key = requireSessionKey();
-				const seq = sendSeq;
-				const nonce = cipherEngine.generateNonce();
-				const aad = buildFileChunkAad({
+			return sealFrame(params.chunk, params.aesEngine, (seq) =>
+				buildFileChunkAad({
 					transferId: params.transferId,
 					chunkIndex: params.chunkIndex,
 					roomId: params.roomId,
 					seq,
-				});
-				const cipherBytes = await cipherEngine.encrypt(
-					params.chunk,
-					key,
-					nonce,
-					aad,
-					params.aesEngine,
-				);
-				sendSeq += 1;
-				return {
-					nonce: bytesToBase64(nonce),
-					seq,
-					payloadBase64: bytesToBase64(cipherBytes),
-				};
-			});
+				}),
+			);
 		},
 
 		async decryptChunk(params: FileChunkDecryptParams): Promise<Uint8Array> {
 			if (params.mode === "INSECURE") {
 				return base64ToBytes(params.payloadBase64);
 			}
-			return enqueue(async () => {
-				const key = requireSessionKey();
-				if (!params.nonce) {
-					throw new Error("Şifreli dosya parçasında nonce eksik.");
-				}
-				if (params.seq === null) {
-					throw codedError(
-						"Şifreli dosya parçasında sıra numarası (seq) eksik.",
-						"DECRYPT_FAILED",
-					);
-				}
-				if (params.seq !== recvSeq) {
-					throw codedError(
-						"Dosya parçası sıra numarası beklenenden farklı (tekrar oynatma veya sıra bozulması).",
-						"DECRYPT_FAILED",
-					);
-				}
-				const nonce = base64ToBytes(params.nonce);
-				const cipherBytes = base64ToBytes(params.payloadBase64);
-				const aad = buildFileChunkAad({
-					transferId: params.transferId,
-					chunkIndex: params.chunkIndex,
-					roomId: params.roomId,
-					seq: params.seq,
-				});
-				const plain = await cipherEngine.decrypt(
-					cipherBytes,
-					key,
-					nonce,
-					aad,
-					params.aesEngine,
-				);
-				recvSeq += 1;
-				return plain;
+			return openFrame({
+				nonceBase64: params.nonce,
+				seq: params.seq,
+				payloadBase64: params.payloadBase64,
+				aesEngine: params.aesEngine,
+				buildAad: (seq) =>
+					buildFileChunkAad({
+						transferId: params.transferId,
+						chunkIndex: params.chunkIndex,
+						roomId: params.roomId,
+						seq,
+					}),
+				frameLabel: "dosya parçası",
 			});
 		},
 
-		async computeSha256(file: File): Promise<string> {
-			const buffer = await file.arrayBuffer();
-			return cipherEngine.sha256(new Uint8Array(buffer));
-		},
+		computeSha256: computeFileSha256,
 	};
 
 	const identity: IdentityBridge = {
@@ -505,24 +312,10 @@ export function createKriptoCryptoBridge(
 
 	const signatures: SignatureBridge = {
 		async signBytes(bytes: Uint8Array): Promise<string> {
-			const signature = await signWithClientIdentity(bytes);
-			return bytesToBase64(signature);
+			return bytesToBase64(await signWithClientIdentity(bytes));
 		},
-		async verifyBytes(
-			publicKeyBase64: string,
-			bytes: Uint8Array,
-			signatureBase64: string,
-		): Promise<boolean> {
-			try {
-				return await verifyEcdsaP256Sha256Base64(
-					publicKeyBase64,
-					bytes,
-					signatureBase64,
-				);
-			} catch {
-				return false;
-			}
-		},
+		verifyBytes: (publicKeyBase64, bytes, signatureBase64) =>
+			verifyEcdsaP256Sha256Base64(publicKeyBase64, bytes, signatureBase64),
 	};
 
 	return { handshake, messages, files, identity, signatures };

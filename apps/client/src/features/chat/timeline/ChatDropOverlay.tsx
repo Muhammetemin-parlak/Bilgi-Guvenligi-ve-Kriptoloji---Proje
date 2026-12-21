@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import type { DragEvent } from "react";
+import { type DragEvent, memo } from "react";
 import { FileDropzone } from "@/components/ui";
 import { MAX_STAGED_ATTACHMENTS } from "../composer/composer-validation";
 
@@ -10,7 +10,7 @@ export interface ChatDropOverlayProps {
 	onFilesChange: (files: File[]) => void;
 }
 
-export function ChatDropOverlay({
+export const ChatDropOverlay = memo(function ChatDropOverlay({
 	open,
 	reduceMotion,
 	onOverlayDrop,
@@ -50,4 +50,4 @@ export function ChatDropOverlay({
 			) : null}
 		</AnimatePresence>
 	);
-}
+});

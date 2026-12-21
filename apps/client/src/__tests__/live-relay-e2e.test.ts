@@ -437,6 +437,27 @@ describe("Live Client <-> Server End-to-End Integration", () => {
 				);
 				assert.deepEqual(charlieFileBytes, fileBytes);
 
+				// Regression: a client connected via skipHandshake:true must still
+				// have its publicKeyBase64 registered so signed file uploads succeed.
+				await charlie.updateProfile({ displayName: "Charlie" });
+				const charlieUploadBytes = new Uint8Array(4096);
+				for (let i = 0; i < charlieUploadBytes.length; i += 1) {
+					charlieUploadBytes[i] = (i * 7 + 13) % 251;
+				}
+				const charlieUploadFile = new File(
+					[charlieUploadBytes],
+					"charlie-signed.bin",
+					{ type: "application/octet-stream" },
+				);
+				const charlieUpload = await charlie.sendFile({
+					transferId: "live-file-charlie-1",
+					roomId: "live-private",
+					file: charlieUploadFile,
+					mode: "SECURE",
+					aesEngine: "LIBRARY",
+				});
+				assert.equal(charlieUpload.status, "completed");
+
 				// Joining another room automatically removes Charlie from live-private
 				await waitForEvent(
 					aliceEvents,

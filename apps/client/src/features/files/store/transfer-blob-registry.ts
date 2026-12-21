@@ -1,21 +1,60 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
+import { generateImageThumbnail } from "../../../lib/image-thumbnail.ts";
 import type { FileTransferItem } from "../../../types/domain.ts";
 
-const transferPreviewUrls = new Map<string, string>();
-const transferBlobUrls = new Map<string, string>();
-const listeners = new Set<() => void>();
+const CHAT_THUMBNAIL_MAX_DIMENSION = 768;
 
-function notify(): void {
-	for (const listener of listeners) {
+export interface TransferImageDimensions {
+	width: number;
+	height: number;
+}
+
+const transferPreviewUrls = new Map<string, string>();
+const transferThumbnailUrls = new Map<string, string>();
+const transferImageDimensions = new Map<string, TransferImageDimensions>();
+const transferBlobUrls = new Map<string, string>();
+const transferGenerations = new Map<string, number>();
+const listenersByTransferId = new Map<string, Set<() => void>>();
+
+function notifyTransfer(transferId: string): void {
+	const bucket = listenersByTransferId.get(transferId);
+	if (!bucket) {
+		return;
+	}
+	for (const listener of bucket) {
 		listener();
 	}
 }
 
-function subscribe(listener: () => void): () => void {
-	listeners.add(listener);
+function subscribeTransfer(
+	transferId: string,
+	listener: () => void,
+): () => void {
+	if (!transferId) {
+		return () => {};
+	}
+	let bucket = listenersByTransferId.get(transferId);
+	if (!bucket) {
+		bucket = new Set();
+		listenersByTransferId.set(transferId, bucket);
+	}
+	bucket.add(listener);
 	return () => {
-		listeners.delete(listener);
+		const current = listenersByTransferId.get(transferId);
+		if (!current) {
+			return;
+		}
+		current.delete(listener);
+		if (current.size === 0) {
+			listenersByTransferId.delete(transferId);
+		}
 	};
+}
+
+function bumpTransferGeneration(transferId: string): number {
+	const next = (transferGenerations.get(transferId) ?? 0) + 1;
+	transferGenerations.set(transferId, next);
+	return next;
 }
 
 function revokeUrlFromMap(
@@ -33,8 +72,24 @@ function revokeUrlFromMap(
 	return true;
 }
 
+/** Full-resolution image object URL (for lightbox zoom and downloads). */
 export function getTransferPreviewUrl(transferId: string): string | undefined {
 	return transferPreviewUrls.get(transferId);
+}
+
+/** Downsampled WebP thumbnail URL when available, falling back to full-res. */
+export function getTransferThumbnailUrl(
+	transferId: string,
+): string | undefined {
+	return (
+		transferThumbnailUrls.get(transferId) ?? transferPreviewUrls.get(transferId)
+	);
+}
+
+export function getTransferImageDimensions(
+	transferId: string,
+): TransferImageDimensions | undefined {
+	return transferImageDimensions.get(transferId);
 }
 
 export function hasTransferBlobUrl(transferId: string): boolean {
@@ -51,34 +106,60 @@ export function storeTransferObjectUrl(
 	if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
 		return;
 	}
+	const generation = bumpTransferGeneration(transferId);
 	revokeUrlFromMap(transferPreviewUrls, transferId);
+	revokeUrlFromMap(transferThumbnailUrls, transferId);
 	revokeUrlFromMap(transferBlobUrls, transferId);
+	transferImageDimensions.delete(transferId);
+
 	const objectUrl = URL.createObjectURL(file);
 	if (mimeType.startsWith("image/")) {
 		transferPreviewUrls.set(transferId, objectUrl);
+		notifyTransfer(transferId);
+
+		void generateImageThumbnail(file, CHAT_THUMBNAIL_MAX_DIMENSION, mimeType)
+			.then((result) => {
+				if (!result) {
+					return;
+				}
+				if (transferGenerations.get(transferId) !== generation) {
+					if (!result.isOriginal && result.url) {
+						URL.revokeObjectURL(result.url);
+					}
+					return;
+				}
+				transferImageDimensions.set(transferId, {
+					width: result.width,
+					height: result.height,
+				});
+				if (!result.isOriginal && result.url) {
+					transferThumbnailUrls.set(transferId, result.url);
+				}
+				notifyTransfer(transferId);
+			})
+			.catch(() => {
+				// Keep using full-resolution preview URL on thumbnail failure.
+			});
 	} else {
 		transferBlobUrls.set(transferId, objectUrl);
+		notifyTransfer(transferId);
 	}
-	notify();
 }
 
 export function revokeTransferBlob(transferId: string): void {
+	bumpTransferGeneration(transferId);
 	const removedPreview = revokeUrlFromMap(transferPreviewUrls, transferId);
+	const removedThumb = revokeUrlFromMap(transferThumbnailUrls, transferId);
 	const removedBlob = revokeUrlFromMap(transferBlobUrls, transferId);
-	if (removedPreview || removedBlob) {
-		notify();
+	const removedDims = transferImageDimensions.delete(transferId);
+	if (removedPreview || removedThumb || removedBlob || removedDims) {
+		notifyTransfer(transferId);
 	}
 }
 
 export function revokeTransferBlobs(transferIds: Iterable<string>): void {
-	let changed = false;
 	for (const transferId of transferIds) {
-		const removedPreview = revokeUrlFromMap(transferPreviewUrls, transferId);
-		const removedBlob = revokeUrlFromMap(transferBlobUrls, transferId);
-		changed = changed || removedPreview || removedBlob;
-	}
-	if (changed) {
-		notify();
+		revokeTransferBlob(transferId);
 	}
 }
 
@@ -102,6 +183,10 @@ export function triggerTransferFileDownload(item: FileTransferItem): boolean {
 }
 
 export function useTransferPreviewUrl(transferId: string): string | undefined {
+	const subscribe = useCallback(
+		(listener: () => void) => subscribeTransfer(transferId, listener),
+		[transferId],
+	);
 	return useSyncExternalStore(
 		subscribe,
 		() => getTransferPreviewUrl(transferId),
@@ -109,7 +194,39 @@ export function useTransferPreviewUrl(transferId: string): string | undefined {
 	);
 }
 
+export function useTransferThumbnailUrl(
+	transferId: string,
+): string | undefined {
+	const subscribe = useCallback(
+		(listener: () => void) => subscribeTransfer(transferId, listener),
+		[transferId],
+	);
+	return useSyncExternalStore(
+		subscribe,
+		() => getTransferThumbnailUrl(transferId),
+		() => undefined,
+	);
+}
+
+export function useTransferImageDimensions(
+	transferId: string,
+): TransferImageDimensions | undefined {
+	const subscribe = useCallback(
+		(listener: () => void) => subscribeTransfer(transferId, listener),
+		[transferId],
+	);
+	return useSyncExternalStore(
+		subscribe,
+		() => getTransferImageDimensions(transferId),
+		() => undefined,
+	);
+}
+
 export function useHasTransferBlob(transferId: string): boolean {
+	const subscribe = useCallback(
+		(listener: () => void) => subscribeTransfer(transferId, listener),
+		[transferId],
+	);
 	return useSyncExternalStore(
 		subscribe,
 		() => hasTransferBlobUrl(transferId),

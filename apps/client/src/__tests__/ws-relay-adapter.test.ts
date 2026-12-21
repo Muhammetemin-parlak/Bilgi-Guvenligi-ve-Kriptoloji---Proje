@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, it } from "node:test";
-import {
-	base64ToBytes,
-	createPassthroughCryptoBridge,
-} from "../transport/crypto-bridge.ts";
+import { base64ToBytes } from "../lib/encoding.ts";
 import { WS_FILE_CHUNK_SIZE_BYTES } from "../transport/file-transfer-service.ts";
 import type {
 	RelayPushEvent,
@@ -16,6 +13,7 @@ import {
 	type WebSocketLike,
 } from "../transport/rpc-socket.ts";
 import { WsRelayAdapter } from "../transport/ws-relay-adapter.ts";
+import { createPassthroughCryptoBridge } from "./test-crypto-bridge.ts";
 
 type Listener = (event: unknown) => void;
 
@@ -193,7 +191,6 @@ describe("WsRelayAdapter", () => {
 		assert.equal(url.searchParams.get("clientId"), "client-42");
 		assert.equal(url.searchParams.get("name"), "Ada Lovelace");
 
-		assert.equal(adapter.getMode(), "ws");
 		assert.equal(adapter.getClientId(), "client-42");
 		assert.equal(adapter.getStatus(), "connected");
 		assert.deepEqual(statuses, ["connecting", "connected"]);

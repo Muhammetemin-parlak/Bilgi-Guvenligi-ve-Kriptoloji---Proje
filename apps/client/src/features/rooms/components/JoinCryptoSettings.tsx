@@ -7,7 +7,7 @@ import {
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useState } from "react";
-import { motionTokens } from "@/components/arc/lib/motion-tokens";
+import { motionTokens } from "@/components/arc/motion-tokens";
 import { Button, SegmentedControl } from "@/components/ui";
 import {
 	AES_ENGINE_LABELS,

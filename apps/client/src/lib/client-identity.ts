@@ -1,23 +1,20 @@
-import { base64ToBytes, bytesToBase64 } from "./encoding.ts";
+import {
+	computeDeviceFingerprintHex,
+	generateDeviceIdentity,
+	signEcdsaP256Sha256,
+} from "@kripto/crypto";
 
 /**
- * Persistent per-device ECDSA P-256 client identity.
+ * Persistent per-device ECDSA P-256 client identity backed by IndexedDB.
  *
- * The private key is generated non-extractable (`extractable: false`) and the
- * resulting `CryptoKey` object is stored in IndexedDB via structured clone.
- * The raw secret bytes never leave the browser key store: there is no JWK
- * export path and nothing secret is kept in `localStorage`. The public key
- * (65-byte uncompressed SEC1 point) is extractable and published through
- * `session.profile.publicKeyBase64`.
- *
- * Limitation: clearing site data deletes the identity and a fresh
- * fingerprint is generated on next load. An XSS payload still cannot export
- * the key bytes, but it can ask the page to sign while the page is open.
+ * Key generation, ECDSA signing, and SHA-256 fingerprinting are delegated to
+ * `@kripto/crypto`. Private keys are non-extractable (`extractable: false`)
+ * and stored as structured-cloned `CryptoKey` handles in IndexedDB.
  */
 
-export const CLIENT_IDENTITY_DB_NAME = "kripto-identity-v1";
-export const CLIENT_IDENTITY_STORE_NAME = "identity";
-export const CLIENT_IDENTITY_RECORD_KEY = "device-identity";
+const CLIENT_IDENTITY_DB_NAME = "kripto-identity-v1";
+const CLIENT_IDENTITY_STORE_NAME = "identity";
+const CLIENT_IDENTITY_RECORD_KEY = "device-identity";
 
 export interface ClientIdentity {
 	publicKeyBase64: string;
@@ -42,62 +39,8 @@ export interface ClientIdentityStorage {
 	clear(): Promise<void>;
 }
 
-function getSubtle(): SubtleCrypto {
-	const subtle = globalThis.crypto?.subtle;
-	if (!subtle) {
-		throw new Error(
-			"Tarayıcıda WebCrypto kullanılamıyor; cihaz kimliği oluşturulamıyor.",
-		);
-	}
-	return subtle;
-}
-
-function bytesToHexLower(bytes: Uint8Array): string {
-	let hex = "";
-	for (const byte of bytes) {
-		hex += byte.toString(16).padStart(2, "0");
-	}
-	return hex;
-}
-
-/** SHA-256 of the raw 65-byte uncompressed public key, lowercase hex. */
-export async function computePublicKeyFingerprintHex(
-	publicKeyBase64: string,
-): Promise<string> {
-	const raw = base64ToBytes(publicKeyBase64);
-	if (raw.byteLength !== 65 || raw[0] !== 0x04) {
-		throw new Error(
-			"Parmak izi için 65 baytlık P-256 açık anahtarı gereklidir.",
-		);
-	}
-	const digest = await getSubtle().digest("SHA-256", raw as BufferSource);
-	return bytesToHexLower(new Uint8Array(digest));
-}
-
-async function createIdentityKeyPair(): Promise<ClientIdentity> {
-	const subtle = getSubtle();
-	const keyPair = (await subtle.generateKey(
-		{ name: "ECDSA", namedCurve: "P-256" },
-		false,
-		["sign", "verify"],
-	)) as CryptoKeyPair;
-	const rawPublic = new Uint8Array(
-		await subtle.exportKey("raw", keyPair.publicKey),
-	);
-	if (rawPublic.byteLength !== 65 || rawPublic[0] !== 0x04) {
-		throw new Error("Cihaz açık anahtarı beklenmeyen biçimde üretildi.");
-	}
-	const publicKeyBase64 = bytesToBase64(rawPublic);
-	return {
-		publicKeyBase64,
-		fingerprintHex: bytesToHexLower(
-			new Uint8Array(await subtle.digest("SHA-256", rawPublic as BufferSource)),
-		),
-		privateKey: keyPair.privateKey,
-		publicKey: keyPair.publicKey,
-		createdAt: Date.now(),
-	};
-}
+/** SHA-256 of the raw 65-byte uncompressed P-256 public key (lowercase hex). */
+export const computePublicKeyFingerprintHex = computeDeviceFingerprintHex;
 
 /** Default IndexedDB-backed storage. Falls back to in-memory when unavailable. */
 export function createIndexedDbIdentityStorage(
@@ -171,8 +114,7 @@ export function createIndexedDbIdentityStorage(
 					db.close();
 				}
 			} catch {
-				// In-memory fallback keeps the session usable; identity will not
-				// survive a reload in environments without IndexedDB.
+				// In-memory fallback keeps the session usable without IndexedDB.
 			}
 		},
 		async clear(): Promise<void> {
@@ -237,15 +179,15 @@ function isUsableRecord(
 /**
  * Loads the persistent device identity, creating and storing a fresh
  * non-extractable key pair on first use (or when stored data is missing).
+ * Clears the cached promise on failure so subsequent callers can retry.
  */
 export function getClientIdentity(): Promise<ClientIdentity> {
 	if (!cachedIdentity) {
-		cachedIdentity = (async () => {
+		const pending = (async (): Promise<ClientIdentity> => {
 			const stored = await identityStorage.load().catch(() => null);
 			if (isUsableRecord(stored)) {
-				// Re-derive the fingerprint defensively in case stored metadata drifted.
 				try {
-					const fingerprintHex = await computePublicKeyFingerprintHex(
+					const fingerprintHex = await computeDeviceFingerprintHex(
 						stored.publicKeyBase64,
 					);
 					return toIdentity({ ...stored, fingerprintHex });
@@ -253,7 +195,15 @@ export function getClientIdentity(): Promise<ClientIdentity> {
 					// Fall through and regenerate below.
 				}
 			}
-			const created = await createIdentityKeyPair();
+
+			const generated = await generateDeviceIdentity();
+			const created: ClientIdentity = {
+				publicKeyBase64: generated.publicKeyBase64,
+				fingerprintHex: generated.fingerprintHex,
+				privateKey: generated.privateKey as unknown as CryptoKey,
+				publicKey: generated.publicKey as unknown as CryptoKey,
+				createdAt: Date.now(),
+			};
 			await identityStorage.save({
 				key: CLIENT_IDENTITY_RECORD_KEY,
 				publicKeyBase64: created.publicKeyBase64,
@@ -263,7 +213,13 @@ export function getClientIdentity(): Promise<ClientIdentity> {
 				createdAt: created.createdAt,
 			});
 			return created;
-		})();
+		})().catch((error) => {
+			if (cachedIdentity === pending) {
+				cachedIdentity = null;
+			}
+			throw error;
+		});
+		cachedIdentity = pending;
 	}
 	return cachedIdentity;
 }
@@ -281,12 +237,10 @@ export async function signWithClientIdentity(
 	bytes: Uint8Array,
 ): Promise<Uint8Array> {
 	const identity = await getClientIdentity();
-	const signature = await getSubtle().sign(
-		{ name: "ECDSA", hash: "SHA-256" },
-		identity.privateKey,
-		bytes as BufferSource,
+	return signEcdsaP256Sha256(
+		identity.privateKey as unknown as Parameters<typeof signEcdsaP256Sha256>[0],
+		bytes,
 	);
-	return new Uint8Array(signature);
 }
 
 /** Test seam: drop the cached identity promise. */

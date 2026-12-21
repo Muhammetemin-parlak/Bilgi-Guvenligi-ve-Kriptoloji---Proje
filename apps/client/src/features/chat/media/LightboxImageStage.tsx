@@ -47,6 +47,7 @@ export function LightboxImageStage({
 					<img
 						src={previewUrl}
 						alt={alt}
+						decoding="async"
 						draggable={false}
 						onLoad={
 							onImageLoad
@@ -59,8 +60,10 @@ export function LightboxImageStage({
 						}
 						className={cn(
 							imageMaxClassName,
-							"rounded-md object-contain shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] transform-gpu will-change-transform select-none",
-							isZoomed ? "cursor-zoom-out" : "cursor-zoom-in",
+							"rounded-md object-contain shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] select-none",
+							isZoomed
+								? "cursor-zoom-out transform-gpu will-change-transform"
+								: "cursor-zoom-in",
 						)}
 						style={{
 							transform: isZoomed

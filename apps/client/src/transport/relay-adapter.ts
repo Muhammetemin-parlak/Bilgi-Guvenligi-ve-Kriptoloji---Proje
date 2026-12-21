@@ -10,6 +10,7 @@ import type {
 	FileTransferItem,
 	HandshakeMetrics,
 	JoinRoomInput,
+	ResolvedTransferAuthorVerification,
 	RoomJoinCode,
 	RoomMember,
 	RoomSummary,
@@ -18,9 +19,8 @@ import type {
 	SessionStatus,
 	UpdateRoomInput,
 } from "../types/domain.ts";
+import type { ServerTrustInfo } from "./crypto-bridge.ts";
 import type { WireFrameEvent } from "./rpc-socket.ts";
-
-export type RelayMode = "ws";
 
 export interface RelayConnectParams {
 	clientId: string;
@@ -62,15 +62,6 @@ export interface SendFileCallbacks {
 	signal?: AbortSignal;
 }
 
-export interface SendMessageWithAttachmentsInput {
-	roomId: string;
-	text: string;
-	files: File[];
-	mode: SecurityMode;
-	aesEngine: AesEngine;
-	to?: string | null;
-}
-
 export type RelayPushEvent =
 	| { type: "clients.list"; clients: RelayClientPresence[] }
 	| { type: "chat.message"; message: ChatMessage }
@@ -89,7 +80,7 @@ export type RelayPushEvent =
 	| {
 			type: "file.author-verification";
 			transferId: string;
-			status: "verified" | "invalid" | "missing";
+			status: ResolvedTransferAuthorVerification;
 			errorReason?: string;
 			senderFingerprintHex?: string;
 	  }
@@ -102,19 +93,12 @@ export type RelayPushEvent =
 	  }
 	| { type: "file.available"; transfer: FileTransferItem };
 
-/**
- * Transport/crypto boundary shared by the mock and live WebSocket adapters.
- *
- * Stores depend on this interface only, so Wave 2 can swap implementations
- * without importing transport internals.
- */
+/** Transport/crypto client boundary consumed by feature stores. */
 export interface RelayClientAdapter {
-	getMode(): RelayMode;
 	getStatus(): SessionStatus;
 	getHandshakeMetrics?(): HandshakeMetrics | null;
 	getSessionKeyHex?(): string | null;
-	getServerTrust?(): import("./crypto-bridge.ts").ServerTrustInfo | null;
-	getClientPublicKeyBase64?(): string | null;
+	getServerTrust?(): ServerTrustInfo | null;
 	hasSessionKey?(): boolean;
 	connect(params: RelayConnectParams): Promise<void>;
 	disconnect(): Promise<void>;
@@ -154,9 +138,6 @@ export interface RelayClientAdapter {
 		transfers: FileTransferItem[];
 	}>;
 	sendMessage(input: SendMessageInput): Promise<ChatMessage>;
-	sendMessageWithAttachments(
-		input: SendMessageWithAttachmentsInput,
-	): Promise<{ message: ChatMessage; transfers: FileTransferItem[] }>;
 	sendFile(
 		input: SendFileInput,
 		callbacks?: SendFileCallbacks,
@@ -166,7 +147,6 @@ export interface RelayClientAdapter {
 		transferId: string,
 		callbacks?: SendFileCallbacks,
 	): Promise<Blob | null>;
-	cancelTransfer(roomId: string, transferId: string): Promise<void>;
 	onEvent(listener: (event: RelayPushEvent) => void): () => void;
 	onWireFrame(listener: (event: WireFrameEvent) => void): () => void;
 	onStatusChange(listener: (status: SessionStatus) => void): () => void;
@@ -181,7 +161,6 @@ export function setRelayAdapterFactory(
 	relayAdapterFactory = factory;
 }
 
-// singleton instance of the relay adapter, created lazily on first use
 export function getRelayAdapter(): RelayClientAdapter {
 	if (relayAdapter) {
 		return relayAdapter;
@@ -195,10 +174,6 @@ export function getRelayAdapter(): RelayClientAdapter {
 
 	relayAdapter = relayAdapterFactory();
 	return relayAdapter;
-}
-
-export function getRelayMode(): RelayMode {
-	return getRelayAdapter().getMode();
 }
 
 export function isRelayConnected(): boolean {

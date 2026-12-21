@@ -1,3 +1,4 @@
+import { computeDeviceFingerprintHex, concatBytes } from "@kripto/crypto";
 import {
 	type AesEngine,
 	buildFileAuthorshipSigningBytes,
@@ -5,11 +6,15 @@ import {
 	type SecurityMode,
 } from "@kripto/protocol";
 import { allowMissingFileSignature } from "../lib/app-config.ts";
-import { computePublicKeyFingerprintHex } from "../lib/client-identity.ts";
-import type { FileTransferItem, SendFileInput } from "../types/domain.ts";
+import type {
+	FileTransferItem,
+	ResolvedTransferAuthorVerification,
+	SendFileInput,
+} from "../types/domain.ts";
 import type { CryptoBridge } from "./crypto-bridge.ts";
 import {
 	asNumber,
+	asSeq,
 	asString,
 	createAbortError,
 	createId,
@@ -22,11 +27,10 @@ import type { RpcSocket } from "./rpc-socket.ts";
 /** Payload size of a single `file.chunk` frame: 64 KiB. */
 export const WS_FILE_CHUNK_SIZE_BYTES = FILE_CHUNK_SIZE_BYTES;
 
-export interface FileTransferServiceOptions {
+interface FileTransferServiceOptions {
 	rpc: RpcSocket;
 	cryptoBridge: CryptoBridge;
 	fileTransferTimeoutMs: number;
-	requestTimeoutMs?: number;
 	getDisplayName: () => string;
 	getActiveRoomId: () => string | null;
 	getSecurityMode: () => SecurityMode;
@@ -41,6 +45,7 @@ interface PendingDownload {
 	transferId: string;
 	resolve: (blob: Blob | null) => void;
 	metadata: FileTransferItem | null;
+	authorVerificationPromise: Promise<ResolvedTransferAuthorVerification> | null;
 	chunks: Uint8Array[];
 	receivedBytes: number;
 	queue: Promise<void>;
@@ -56,34 +61,21 @@ function throwIfAborted(signal: AbortSignal): void {
 	}
 }
 
-function createBlobFromChunks(
-	chunks: Uint8Array[],
-	mimeType: string,
-): Blob | null {
+function createBlobFromBytes(bytes: Uint8Array, mimeType: string): Blob | null {
 	if (typeof Blob === "undefined") {
 		return null;
 	}
-	const parts = chunks.map((chunk) => {
-		const copy = new Uint8Array(chunk.byteLength);
-		copy.set(chunk);
-		return copy;
-	});
-	return new Blob(parts, { type: mimeType });
+	return new Blob([bytes as BlobPart], { type: mimeType });
 }
 
 /**
- * Chunked, 64 KiB upload and streaming download reassembly for the WebSocket
- * relay transport.
- *
- * The service owns the in-flight transfer bookkeeping; the adapter forwards
- * `file.*` push frames here and delegates `sendFile` / `downloadFile` /
- * `cancelTransfer` calls.
+ * Chunked 64 KiB upload and streaming download reassembly for the WebSocket
+ * relay transport, with end-to-end ECDSA P-256 authorship & SHA-256 checks.
  */
 export class FileTransferService {
 	private readonly rpc: RpcSocket;
 	private readonly cryptoBridge: CryptoBridge;
 	private readonly fileTransferTimeoutMs: number;
-	private readonly requestTimeoutMs?: number;
 	private readonly getDisplayName: () => string;
 	private readonly getActiveRoomId: () => string | null;
 	private readonly getSecurityMode: () => SecurityMode;
@@ -98,7 +90,6 @@ export class FileTransferService {
 		this.rpc = options.rpc;
 		this.cryptoBridge = options.cryptoBridge;
 		this.fileTransferTimeoutMs = options.fileTransferTimeoutMs;
-		this.requestTimeoutMs = options.requestTimeoutMs;
 		this.getDisplayName = options.getDisplayName;
 		this.getActiveRoomId = options.getActiveRoomId;
 		this.getSecurityMode = options.getSecurityMode;
@@ -130,9 +121,7 @@ export class FileTransferService {
 			if (parentSignal.aborted) {
 				controller.abort();
 			} else {
-				parentSignal.addEventListener("abort", onParentAbort, {
-					once: true,
-				});
+				parentSignal.addEventListener("abort", onParentAbort, { once: true });
 			}
 		}
 
@@ -308,9 +297,7 @@ export class FileTransferService {
 			this.finishDownload(existing, null, "Yeni indirme isteği başlatıldı.");
 		}
 
-		let resolveCompletion: (blob: Blob | null) => void = () => {
-			// Replaced synchronously by the promise executor below.
-		};
+		let resolveCompletion: (blob: Blob | null) => void = () => {};
 		const completion = new Promise<Blob | null>((resolve) => {
 			resolveCompletion = resolve;
 		});
@@ -331,6 +318,7 @@ export class FileTransferService {
 			transferId,
 			resolve: resolveCompletion,
 			metadata: null,
+			authorVerificationPromise: null,
 			chunks: [],
 			receivedBytes: 0,
 			queue: Promise.resolve(),
@@ -343,9 +331,7 @@ export class FileTransferService {
 			pending.onAbort = () => {
 				this.finishDownload(pending, null, "Dosya indirme iptal edildi.");
 			};
-			signal.addEventListener("abort", pending.onAbort, {
-				once: true,
-			});
+			signal.addEventListener("abort", pending.onAbort, { once: true });
 		}
 
 		this.pendingDownloads.set(transferId, pending);
@@ -383,8 +369,13 @@ export class FileTransferService {
 		}
 		const pending = this.pendingDownloads.get(transfer.transferId);
 
+		const verificationPromise = this.verifyIncomingAuthorship(transfer).catch(
+			() => "invalid" as const,
+		);
+
 		if (pending) {
 			pending.metadata = transfer;
+			pending.authorVerificationPromise = verificationPromise;
 			pending.callbacks?.onStatusChange?.("transferring");
 			pending.callbacks?.onProgress?.(0);
 		}
@@ -393,9 +384,7 @@ export class FileTransferService {
 			type: available ? "file.available" : "file.start",
 			transfer,
 		});
-		void this.verifyIncomingAuthorship(transfer).catch(() => {
-			// Verification failures surface through the author-verification event.
-		});
+		void verificationPromise;
 	}
 
 	/**
@@ -405,14 +394,14 @@ export class FileTransferService {
 	 */
 	public async verifyIncomingAuthorship(
 		transfer: FileTransferItem,
-	): Promise<"verified" | "invalid" | "missing"> {
+	): Promise<ResolvedTransferAuthorVerification> {
 		const senderPublicKeyBase64 = transfer.senderPublicKeyBase64 ?? null;
 		const authorSignatureBase64 = transfer.authorSignatureBase64 ?? null;
 		const totalChunks = transfer.totalChunks;
 		let senderFingerprintHex: string | undefined;
 		if (senderPublicKeyBase64) {
 			try {
-				senderFingerprintHex = await computePublicKeyFingerprintHex(
+				senderFingerprintHex = await computeDeviceFingerprintHex(
 					senderPublicKeyBase64,
 				);
 			} catch {
@@ -496,56 +485,22 @@ export class FileTransferService {
 			status === "invalid"
 				? "Dosya yazar imzası doğrulanamadı."
 				: "Dosya yazar imzası bulunamadı; indirme engellendi.";
-		this.finishDownload(pending, null, reason);
-		this.emitEvent({
-			type: "file.complete",
-			transferId: transfer.transferId,
-			blob: null,
-			errorReason: reason,
-		});
+		this.failPendingDownload(pending, reason);
 	}
 
 	public handleFileChunkPush(data: Record<string, unknown>): void {
 		const transferId = asString(data.transferId);
-		const chunkIndex = asNumber(data.chunkIndex, 0);
-		const nonce = typeof data.nonce === "string" ? data.nonce : null;
-		const seq =
-			typeof data.seq === "number" &&
-			Number.isSafeInteger(data.seq) &&
-			data.seq >= 0
-				? data.seq
-				: null;
-		const payload = asString(data.payload);
-		const wireRoomId = typeof data.roomId === "string" ? data.roomId : "";
 		const pending = this.pendingDownloads.get(transferId);
-
 		if (!pending) {
-			void this.cryptoBridge.files
-				.decryptChunk({
-					nonce,
-					seq,
-					payloadBase64: payload,
-					mode: this.getSecurityMode(),
-					aesEngine: this.getAesEngine(),
-					transferId,
-					chunkIndex,
-					roomId: wireRoomId,
-				})
-				.then((chunk) => {
-					this.emitEvent({
-						type: "file.chunk",
-						transferId,
-						chunkIndex,
-						nonce,
-						seq,
-						chunk,
-					});
-				})
-				.catch(() => {
-					// An unsolicited chunk without a download cannot be surfaced.
-				});
+			// Ignore unsolicited chunks so unknown frames cannot mutate `recvSeq` or `seenRecvNonces`.
 			return;
 		}
+
+		const chunkIndex = asNumber(data.chunkIndex, 0);
+		const nonce = typeof data.nonce === "string" ? data.nonce : null;
+		const seq = asSeq(data.seq);
+		const payload = asString(data.payload);
+		const wireRoomId = typeof data.roomId === "string" ? data.roomId : "";
 
 		const mode = pending.metadata?.mode ?? this.getSecurityMode();
 		const aesEngine = pending.metadata?.aesEngine ?? this.getAesEngine();
@@ -591,14 +546,7 @@ export class FileTransferService {
 				});
 			})
 			.catch((error) => {
-				const reason = toErrorMessage(error);
-				this.finishDownload(pending, null, reason);
-				this.emitEvent({
-					type: "file.complete",
-					transferId,
-					blob: null,
-					errorReason: reason,
-				});
+				this.failPendingDownload(pending, toErrorMessage(error));
 			});
 	}
 
@@ -623,87 +571,107 @@ export class FileTransferService {
 					return;
 				}
 
-				const mimeType =
-					pending.metadata?.mimeType ?? "application/octet-stream";
-				const fileName = pending.metadata?.fileName ?? transferId;
-				const blob = createBlobFromChunks(pending.chunks, mimeType);
-				const expectedSha256 = (sha256 || pending.metadata?.sha256 || "")
-					.trim()
-					.toLowerCase();
-
-				if (blob && expectedSha256.length > 0 && typeof File !== "undefined") {
-					const actualSha256 = (
-						await this.cryptoBridge.files.computeSha256(
-							new File([blob], fileName, { type: mimeType }),
-						)
-					).toLowerCase();
-					if (actualSha256 !== expectedSha256) {
-						const reason = "Dosya SHA-256 bütünlük doğrulaması başarısız oldu.";
-						this.finishDownload(pending, null, reason);
-						this.emitEvent({
-							type: "file.complete",
-							transferId,
-							blob: null,
-							sha256: actualSha256,
-							errorReason: reason,
-						});
-						return;
-					}
+				if (!pending.metadata) {
+					this.failPendingDownload(
+						pending,
+						"Dosya başlangıç üst verisi eksik; aktarım reddedildi.",
+					);
+					return;
 				}
+
+				const verification = pending.authorVerificationPromise
+					? await pending.authorVerificationPromise
+					: await this.verifyIncomingAuthorship(pending.metadata);
+				if (this.pendingDownloads.get(transferId) !== pending) {
+					return;
+				}
+				if (
+					verification === "invalid" ||
+					(verification === "missing" && !allowMissingFileSignature())
+				) {
+					this.failPendingDownload(
+						pending,
+						verification === "invalid"
+							? "Dosya yazar imzası doğrulanamadı."
+							: "Dosya yazar imzası bulunamadı; indirme engellendi.",
+					);
+					return;
+				}
+
+				const signedSha256 = pending.metadata.sha256.trim().toLowerCase();
+				const completeSha256 = (sha256 ?? "").trim().toLowerCase();
+
+				if (!signedSha256) {
+					this.failPendingDownload(
+						pending,
+						"Dosya SHA-256 özeti eksik; aktarım reddedildi.",
+					);
+					return;
+				}
+
+				if (completeSha256 && completeSha256 !== signedSha256) {
+					this.failPendingDownload(
+						pending,
+						"Dosya SHA-256 özeti imzalanan başlıkla uyuşmuyor.",
+						completeSha256,
+					);
+					return;
+				}
+
+				const assembledBytes = concatBytes(...pending.chunks);
+				const actualSha256 = (
+					await this.cryptoBridge.files.computeSha256(assembledBytes)
+				).toLowerCase();
+				if (actualSha256 !== signedSha256) {
+					this.failPendingDownload(
+						pending,
+						"Dosya SHA-256 bütünlük doğrulaması başarısız oldu.",
+						actualSha256,
+					);
+					return;
+				}
+
+				const mimeType =
+					pending.metadata.mimeType ?? "application/octet-stream";
+				const blob = createBlobFromBytes(assembledBytes, mimeType);
 
 				this.finishDownload(pending, blob);
 				this.emitEvent({
 					type: "file.complete",
 					transferId,
 					blob,
-					...(expectedSha256 ? { sha256: expectedSha256 } : {}),
+					sha256: signedSha256,
 				});
 			})
 			.catch((error) => {
-				const reason = toErrorMessage(error);
-				this.finishDownload(pending, null, reason);
-				this.emitEvent({
-					type: "file.complete",
-					transferId,
-					blob: null,
-					errorReason: reason,
-				});
+				this.failPendingDownload(pending, toErrorMessage(error));
 			});
 	}
 
-	public async cancelTransfer(
-		roomId: string,
-		transferId: string,
-	): Promise<void> {
-		const controller = this.activeUploads.get(transferId);
-		if (controller) {
-			controller.abort();
-			this.activeUploads.delete(transferId);
-		}
-
-		const pending = this.pendingDownloads.get(transferId);
-		if (pending) {
-			this.finishDownload(pending, null, "Aktarım iptal edildi.");
-		}
-
-		if (this.rpc.status === "open") {
-			try {
-				await this.rpc.request(
-					"file.cancel",
-					{ roomId, transferId },
-					{ timeoutMs: this.requestTimeoutMs },
-				);
-			} catch {
-				// Cancellation is best-effort; the local abort is authoritative.
-			}
-		}
-	}
-
-	/** Fails every in-flight download; called when the socket goes away. */
+	/** Fails every in-flight download and aborts active uploads when the socket closes. */
 	public dispose(reason = "Bağlantı kapatıldı."): void {
+		for (const controller of this.activeUploads.values()) {
+			controller.abort();
+		}
+		this.activeUploads.clear();
 		for (const pending of [...this.pendingDownloads.values()]) {
 			this.finishDownload(pending, null, reason);
 		}
+	}
+
+	private failPendingDownload(
+		pending: PendingDownload,
+		errorReason: string,
+		sha256?: string,
+	): void {
+		this.finishDownload(pending, null, errorReason);
+		this.emitEvent({
+			type: "file.complete",
+			transferId: pending.transferId,
+			blob: null,
+			...(sha256 ? { sha256 } : {}),
+			errorReason,
+		});
 	}
 
 	private finishDownload(
@@ -727,7 +695,6 @@ export class FileTransferService {
 		} else {
 			pending.callbacks?.onStatusChange?.("failed");
 			if (errorReason) {
-				// The caller receives `null`; the callbacks carry the reason.
 				pending.callbacks?.onProgress?.(0);
 			}
 		}

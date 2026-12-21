@@ -11,6 +11,7 @@ import {
 	type ChangeEvent,
 	type ClipboardEvent,
 	type KeyboardEvent,
+	memo,
 	type Ref,
 	type SubmitEvent,
 	useCallback,
@@ -19,7 +20,11 @@ import {
 	useState,
 } from "react";
 import { Button, ScrollArea } from "@/components/ui";
-import { sessionStore, setAesEngine } from "@/features/session";
+import {
+	sessionStore,
+	setAesEngine,
+	setSecurityMode,
+} from "@/features/session";
 import { useDismissibleLayer } from "@/hooks";
 import {
 	AES_ENGINE_LABELS,
@@ -81,7 +86,7 @@ const ENCRYPTION_OPTIONS: Array<{
 
 const EMPTY_FILES: File[] = [];
 
-export function ChatComposer({
+export const ChatComposer = memo(function ChatComposer({
 	roomId,
 	onSubmit,
 	placeholder = "Mesaj yazın veya dosya ekleyin...",
@@ -91,6 +96,8 @@ export function ChatComposer({
 }: ChatComposerProps) {
 	const sessionEngine = useSelector(sessionStore, (state) => state.aesEngine);
 	const sessionMode = useSelector(sessionStore, (state) => state.mode);
+	const sessionStatus = useSelector(sessionStore, (state) => state.status);
+	const isHandshaking = sessionStatus === "handshaking";
 	const draft = useSelector(
 		chatUiStore,
 		(state) => state.rooms[roomId]?.draft ?? "",
@@ -223,11 +230,20 @@ export function ChatComposer({
 	}
 
 	function handleSelectEncryption(option: ComposerEncryptionOption) {
-		if (resolution.options[option].disabled) {
+		if (isHandshaking) {
 			return;
 		}
-		if (option !== "NONE") {
-			setAesEngine(option);
+		if (option === "NONE") {
+			if (sessionMode !== "INSECURE") {
+				setSecurityMode("INSECURE");
+			}
+		} else {
+			if (sessionEngine !== option) {
+				setAesEngine(option);
+			}
+			if (sessionMode !== "SECURE") {
+				setSecurityMode("SECURE");
+			}
 		}
 		setMenuOpen(false);
 	}
@@ -317,7 +333,7 @@ export function ChatComposer({
 								type="button"
 								variant={isInsecure ? "warning" : "secondary"}
 								size="sm"
-								disabled={disabled}
+								disabled={disabled || isHandshaking}
 								onClick={() => setMenuOpen((previous) => !previous)}
 								aria-expanded={menuOpen}
 								aria-haspopup="menu"
@@ -348,8 +364,6 @@ export function ChatComposer({
 									className="absolute right-0 bottom-full z-30 mb-2 w-64 space-y-0.5 rounded-xl border border-border bg-surface-3 p-1.5 shadow-xl"
 								>
 									{ENCRYPTION_OPTIONS.map((option) => {
-										const optionState = resolution.options[option.value];
-										const isDisabled = optionState.disabled;
 										const isSelected = option.value === effectiveEncryption;
 										const optionInsecure = option.value === "NONE";
 										return (
@@ -358,15 +372,10 @@ export function ChatComposer({
 												type="button"
 												role="menuitemradio"
 												aria-checked={isSelected}
-												disabled={isDisabled}
-												title={optionState.disabledReason}
 												onClick={() => handleSelectEncryption(option.value)}
 												className={cn(
-													"flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
-													isDisabled
-														? "cursor-not-allowed opacity-50"
-														: "hover:bg-surface-4",
-													isSelected && !isDisabled && "bg-surface-4/70",
+													"flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-4",
+													isSelected && "bg-surface-4/70",
 												)}
 											>
 												<span className="flex min-w-0 items-center gap-2">
@@ -379,13 +388,8 @@ export function ChatComposer({
 														<span className="block truncate text-sm font-medium text-foreground">
 															{option.label}
 														</span>
-														<span
-															className={cn(
-																"block text-[13px] leading-snug text-muted-foreground",
-																!isDisabled && "truncate",
-															)}
-														>
-															{optionState.disabledReason ?? option.description}
+														<span className="block truncate text-[13px] leading-snug text-muted-foreground">
+															{option.description}
 														</span>
 													</span>
 												</span>
@@ -415,4 +419,4 @@ export function ChatComposer({
 			</form>
 		</div>
 	);
-}
+});

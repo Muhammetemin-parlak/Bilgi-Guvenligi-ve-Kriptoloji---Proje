@@ -99,6 +99,7 @@ function ModifyAttachmentForm({
 					<img
 						src={previewUrl}
 						alt={description.trim() || filename || file.name}
+						decoding="async"
 						className="size-auto max-h-full max-w-full rounded-lg object-contain"
 					/>
 				) : (

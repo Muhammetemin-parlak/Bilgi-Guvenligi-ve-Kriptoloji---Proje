@@ -15,8 +15,12 @@ import {
 	getClientIdentity,
 	getClientPublicKeyBase64,
 } from "@/lib/client-identity";
-import { getRelayAdapter, isRelayConnected, syncRelay } from "@/transport";
-import type { ServerTrustInfo } from "@/transport/crypto-bridge";
+import {
+	getRelayAdapter,
+	isRelayConnected,
+	type ServerTrustInfo,
+	syncRelay,
+} from "@/transport";
 import type { HandshakeMetrics, SessionStatus } from "@/types/domain";
 import {
 	readSetupComplete,

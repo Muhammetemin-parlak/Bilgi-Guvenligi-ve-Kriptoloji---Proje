@@ -63,7 +63,7 @@ export function CreateRoomDialog() {
 		<Dialog open={open} onOpenChange={handleOpenChange}>
 			<DialogContent
 				title="Yeni Oda Oluştur"
-				description="Oda bilgilerini ve güvenlik modunu belirleyin."
+				description="Oda bilgilerini ve güvenlik politikasını belirleyin."
 			>
 				<form
 					onSubmit={(event) => {

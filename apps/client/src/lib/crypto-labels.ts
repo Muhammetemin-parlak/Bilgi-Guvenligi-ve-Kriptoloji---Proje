@@ -11,30 +11,32 @@ export const AES_ENGINE_LABELS: Record<AesEngine, string> = {
 	LIBRARY: "Kütüphane AES",
 };
 
-export const SECURITY_MODE_LABELS: Record<SecurityMode, string> = {
-	SECURE: "Şifreli (AES-128-GCM)",
-	INSECURE: "Açık (Şifresiz)",
-};
-
 export const SECURITY_MODE_SHORT_LABELS: Record<SecurityMode, string> = {
 	SECURE: "Şifreli",
 	INSECURE: "Şifresiz",
 };
 
-export const SECURITY_MODE_OPTIONS: ReadonlyArray<{
+export const ROOM_SECURITY_POLICY_LABELS: Record<SecurityMode, string> = {
+	SECURE: "Korumalı",
+	INSECURE: "Esnek",
+};
+
+export const ROOM_SECURITY_POLICY_DESCRIPTIONS: Record<SecurityMode, string> = {
+	SECURE: "Odada yalnızca şifreli gönderim kabul edilir.",
+	INSECURE: "Üyeler şifreli veya şifresiz gönderim seçebilir.",
+};
+
+export const ROOM_SECURITY_POLICY_OPTIONS: ReadonlyArray<{
 	value: SecurityMode;
 	label: string;
-	shortLabel: string;
 }> = [
 	{
 		value: "SECURE",
-		label: SECURITY_MODE_LABELS.SECURE,
-		shortLabel: SECURITY_MODE_SHORT_LABELS.SECURE,
+		label: ROOM_SECURITY_POLICY_LABELS.SECURE,
 	},
 	{
 		value: "INSECURE",
-		label: SECURITY_MODE_LABELS.INSECURE,
-		shortLabel: SECURITY_MODE_SHORT_LABELS.INSECURE,
+		label: ROOM_SECURITY_POLICY_LABELS.INSECURE,
 	},
 ];
 
@@ -121,6 +123,6 @@ export function formatTransferSecurityMode(
 		return "Güvensiz (Düz Metin)";
 	}
 	return aesEngine
-		? `Güvenli (AES-128) · ${AES_ENGINE_LABELS[aesEngine]}`
-		: "Güvenli (AES-128)";
+		? `Güvenli (AES-128-GCM) · ${AES_ENGINE_LABELS[aesEngine]}`
+		: "Güvenli (AES-128-GCM)";
 }

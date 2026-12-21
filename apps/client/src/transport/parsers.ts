@@ -30,7 +30,7 @@ import type { RelayClientPresence } from "./relay-adapter.ts";
  * dragging in the socket implementation.
  */
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -46,21 +46,24 @@ export function asNumber(value: unknown, fallback = 0): number {
 	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-export function asBoolean(value: unknown, fallback = false): boolean {
+export function asSeq(value: unknown): number | null {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+		? value
+		: null;
+}
+
+function asBoolean(value: unknown, fallback = false): boolean {
 	return typeof value === "boolean" ? value : fallback;
 }
 
-export function asSecurityMode(
-	value: unknown,
-	fallback: SecurityMode,
-): SecurityMode {
+function asSecurityMode(value: unknown, fallback: SecurityMode): SecurityMode {
 	return typeof value === "string" &&
 		(SECURITY_MODES as readonly string[]).includes(value)
 		? (value as SecurityMode)
 		: fallback;
 }
 
-export function asAesEngine(value: unknown, fallback: AesEngine): AesEngine {
+function asAesEngine(value: unknown, fallback: AesEngine): AesEngine {
 	return typeof value === "string" &&
 		(AES_ENGINES as readonly string[]).includes(value)
 		? (value as AesEngine)
@@ -94,12 +97,8 @@ export function toErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : "Bilinmeyen bir hata oluştu.";
 }
 
-export function compact<T>(values: Array<T | null>): T[] {
+function compact<T>(values: Array<T | null>): T[] {
 	return values.filter((value): value is T => value !== null);
-}
-
-export function isRoomSummary(value: unknown): value is RoomSummary {
-	return roomSummarySchema.safeParse(value).success;
 }
 
 /** Accepts either a bare room or a `{ room }` wrapper validated against `roomSummarySchema`. */
@@ -113,10 +112,6 @@ export function parseRoomSummary(value: unknown): RoomSummary | null {
 	return nested.success ? nested.data : null;
 }
 
-export function isRoomJoinCode(value: unknown): value is RoomJoinCode {
-	return roomJoinCodeSchema.safeParse(value).success;
-}
-
 /** Accepts either a bare join code or a `{ joinCode }` wrapper validated against `roomJoinCodeSchema`. */
 export function parseRoomJoinCode(value: unknown): RoomJoinCode | null {
 	const direct = roomJoinCodeSchema.safeParse(value);
@@ -128,7 +123,7 @@ export function parseRoomJoinCode(value: unknown): RoomJoinCode | null {
 	return nested.success ? nested.data : null;
 }
 
-export function parseRoomMember(value: unknown): RoomMember | null {
+function parseRoomMember(value: unknown): RoomMember | null {
 	const strict = roomMemberSchema.safeParse(value);
 	if (strict.success) {
 		return {
@@ -245,12 +240,7 @@ export function parseRawHistory(
 			mode,
 			aesEngine: asAesEngine(item.aesEngine, defaults.aesEngine),
 			nonce: typeof item.nonce === "string" ? item.nonce : null,
-			seq:
-				typeof item.seq === "number" &&
-				Number.isSafeInteger(item.seq) &&
-				item.seq >= 0
-					? item.seq
-					: null,
+			seq: asSeq(item.seq),
 			payload: asString(item.payload),
 			...(typeof item.text === "string" ? { text: item.text } : {}),
 			timestamp: asNumber(item.timestamp, Date.now()),
@@ -403,12 +393,7 @@ export function parseChatMessage(
 		mode,
 		aesEngine: asAesEngine(record.aesEngine, defaults.aesEngine),
 		nonce: typeof record.nonce === "string" ? record.nonce : null,
-		seq:
-			typeof record.seq === "number" &&
-			Number.isSafeInteger(record.seq) &&
-			record.seq >= 0
-				? record.seq
-				: null,
+		seq: asSeq(record.seq),
 		payload: asString(record.payload),
 		timestamp: asNumber(record.timestamp, asNumber(record.ts, Date.now())),
 	};

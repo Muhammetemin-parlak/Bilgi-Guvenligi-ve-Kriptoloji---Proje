@@ -21,16 +21,12 @@ import {
 import { allowMissingFileSignature } from "@/lib/app-config";
 import { formatTransferSecurityMode } from "@/lib/crypto-labels";
 import { getFileIconVisual } from "@/lib/file-visuals";
-import {
-	formatFileSize,
-	formatFingerprintGroups,
-	formatTime,
-} from "@/lib/formatters";
+import { formatFileSize, formatHexGroups, formatTime } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
 import type { FileTransferItem } from "@/types/domain";
 import {
 	useHasTransferBlob,
-	useTransferPreviewUrl,
+	useTransferThumbnailUrl,
 } from "../store/transfer-blob-registry";
 import { TransferCardFrame } from "./TransferCardFrame";
 
@@ -64,7 +60,7 @@ export const FileTransferCard = memo(function FileTransferCard({
 	const isTransferring = item.status === "transferring";
 	const isCompleted = item.status === "completed";
 	const isFailed = item.status === "failed";
-	const previewUrl = useTransferPreviewUrl(item.transferId);
+	const previewUrl = useTransferThumbnailUrl(item.transferId);
 	const hasLocalBlob = useHasTransferBlob(item.transferId);
 	const authorVerification = item.authorVerification;
 	const authorBlocked =
@@ -77,7 +73,7 @@ export const FileTransferCard = memo(function FileTransferCard({
 		!authorBlocked &&
 		(!isOwn || Boolean(canSaveLocal || hasLocalBlob));
 
-	const modeLabel = isSecure ? "AES-128" : "Düz Metin";
+	const modeLabel = isSecure ? "AES-128-GCM" : "Düz Metin";
 	const subtitle = embedded
 		? `${formatFileSize(item.sizeBytes)} · ${modeLabel}`
 		: `${item.fromName} · ${formatFileSize(item.sizeBytes)} · ${modeLabel} · ${formatTime(item.timestamp)}`;
@@ -111,6 +107,8 @@ export const FileTransferCard = memo(function FileTransferCard({
 						<img
 							src={previewUrl}
 							alt={item.fileName}
+							loading="lazy"
+							decoding="async"
 							className={cn(
 								"max-h-56 w-full object-contain transition-opacity",
 								isTransferring && "opacity-75",
@@ -321,24 +319,24 @@ export const FileTransferCard = memo(function FileTransferCard({
 				<div className="mt-1">
 					{authorVerification === "verified" ? (
 						<p
-							className="inline-flex items-center gap-1 text-[12px] font-medium text-success"
+							className="inline-flex items-center gap-1 text-[13px] font-medium text-success"
 							title={item.senderFingerprintHex ?? undefined}
 						>
 							<ShieldCheck className="h-3.5 w-3.5" />
 							Yazar imzası doğrulandı
 							{item.senderFingerprintHex
-								? ` · ${formatFingerprintGroups(item.senderFingerprintHex.slice(0, 16))}`
+								? ` · ${formatHexGroups(item.senderFingerprintHex.slice(0, 16))}`
 								: ""}
 						</p>
 					) : authorVerification === "invalid" ? (
-						<p className="inline-flex items-center gap-1 text-[12px] font-medium text-danger">
+						<p className="inline-flex items-center gap-1 text-[13px] font-medium text-destructive">
 							<ShieldAlert className="h-3.5 w-3.5" />
 							Yazar imzası geçersiz — indirme engellendi
 						</p>
 					) : authorVerification === "missing" ? (
 						<p
 							className={cn(
-								"inline-flex items-center gap-1 text-[12px] font-medium",
+								"inline-flex items-center gap-1 text-[13px] font-medium",
 								allowMissingFileSignature()
 									? "text-warning"
 									: "text-muted-foreground",
@@ -351,7 +349,7 @@ export const FileTransferCard = memo(function FileTransferCard({
 								: " — indirme engellendi"}
 						</p>
 					) : (
-						<p className="text-[12px] text-muted-foreground">
+						<p className="text-[13px] text-muted-foreground">
 							Yazar imzası doğrulanıyor…
 						</p>
 					)}

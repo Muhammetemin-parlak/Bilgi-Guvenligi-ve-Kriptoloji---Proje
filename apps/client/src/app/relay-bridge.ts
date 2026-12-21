@@ -38,7 +38,6 @@ export function startRelayBridge(): () => void {
 		}
 	});
 
-	// could be more scalable with typed handler map
 	const unsubEvents = adapter.onEvent((event) => {
 		switch (event.type) {
 			case "chat.message":
