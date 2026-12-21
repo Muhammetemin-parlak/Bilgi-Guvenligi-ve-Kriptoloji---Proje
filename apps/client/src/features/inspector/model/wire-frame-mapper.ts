@@ -1,3 +1,4 @@
+import { AES_GCM_TAG_LENGTH_BYTES } from "@kripto/crypto";
 import type {
 	AesEngine,
 	Envelope,
@@ -11,14 +12,16 @@ import {
 import { KEY_EXCHANGE_SPECS } from "../../../lib/crypto-labels.ts";
 import {
 	bytesToBase64,
-	bytesToHex,
 	tryBase64ToBytes,
 	utf8ByteLength,
 } from "../../../lib/encoding.ts";
 import { WS_FILE_CHUNK_SIZE_BYTES } from "../../../transport/file-transfer-service.ts";
-import { asKeyExchangeMethod, asRecord } from "../../../transport/parsers.ts";
+import {
+	asKeyExchangeMethod,
+	asRecord,
+	asSeq,
+} from "../../../transport/parsers.ts";
 import type { WireFrameEvent } from "../../../transport/rpc-socket.ts";
-import { splitGcmPayload } from "./crypto-sim.ts";
 import type { InspectorPacket, PacketKind } from "./types.ts";
 
 export interface WireFrameMapperOptions {
@@ -26,6 +29,20 @@ export interface WireFrameMapperOptions {
 	method: KeyExchangeMethod;
 	aesEngine: AesEngine;
 	clientId?: string;
+}
+
+/** Splits a combined AES-128-GCM `ciphertext || 16-byte tag` buffer. */
+export function splitGcmPayload(
+	combined: Uint8Array,
+): { ciphertext: Uint8Array; tag: Uint8Array } | null {
+	if (combined.byteLength < AES_GCM_TAG_LENGTH_BYTES) {
+		return null;
+	}
+	const splitAt = combined.byteLength - AES_GCM_TAG_LENGTH_BYTES;
+	return {
+		ciphertext: combined.subarray(0, splitAt),
+		tag: combined.subarray(splitAt),
+	};
 }
 
 function readString(
@@ -183,21 +200,14 @@ export function wireFrameToInspectorPacket(
 
 	const isSecurePayload = kind !== "handshake" && mode === "SECURE";
 	const nonceBase64 = isSecurePayload ? readString(data, "nonce") : null;
-	const seqValue = readNumber(data, "seq");
-	const seq =
-		seqValue !== null && Number.isSafeInteger(seqValue) && seqValue >= 0
-			? seqValue
-			: null;
+	const seq = asSeq(data?.seq);
 	const decodedNonce =
 		isSecurePayload && nonceBase64 ? tryBase64ToBytes(nonceBase64) : null;
-	const nonceHex = decodedNonce ? bytesToHex(decodedNonce) : null;
 
 	const decodedCipher =
 		isSecurePayload && rawPayload ? tryBase64ToBytes(rawPayload) : null;
 	const ciphertextBase64 = isSecurePayload ? rawPayload : null;
 	const split = decodedCipher ? splitGcmPayload(decodedCipher) : null;
-	const ciphertextHex = split ? bytesToHex(split.ciphertext) : null;
-	const tagHex = split ? bytesToHex(split.tag) : null;
 	const tagBase64 = split && ciphertextBase64 ? bytesToBase64(split.tag) : null;
 	const ciphertextBytes = split ? split.ciphertext.byteLength : 0;
 	const gcmParts = split
@@ -248,16 +258,6 @@ export function wireFrameToInspectorPacket(
 
 	const fileMeta = buildFileMeta(envelopeType, event.direction, data);
 	const spec = KEY_EXCHANGE_SPECS[method];
-	const handshakeMeta =
-		kind === "handshake"
-			? {
-					rounds: spec.rounds,
-					keyGenMs: readNumber(data, "keyGenMs") ?? 0,
-					exchangeMs: readNumber(data, "exchangeMs") ?? 0,
-					packetBytes: readNumber(data, "packetBytes") ?? wireBytes,
-					standard: spec.standard,
-				}
-			: undefined;
 
 	let plaintextPreview: string;
 	let wirePreview: string;
@@ -308,19 +308,15 @@ export function wireFrameToInspectorPacket(
 		wireBytes,
 		plaintextBytes,
 		ciphertextBytes,
-		nonceHex,
 		nonceBase64: isSecurePayload ? nonceBase64 : null,
 		seq: isSecurePayload ? seq : null,
-		tagHex,
 		tagBase64,
 		aadJson,
 		gcmParts,
-		ciphertextHex,
 		ciphertextBase64,
 		plaintextPreview,
 		wirePreview,
 		envelopeJson,
 		fileMeta,
-		handshakeMeta,
 	};
 }

@@ -53,8 +53,9 @@ const SECURE_WIRE_EXAMPLE = `{
   "type": "message.send",
   "data": {
     "mode": "SECURE",
-    "iv": "ABEiM0RVZneImaq7zN3u/w==",
-    "payload": "BZQynldb1Oher10o3hB2ew=="
+    "seq": 14,
+    "nonce": "ABEiM0RVZneImaq7",
+    "payload": "BZQynldb1Oher10o3hB2e7+M9xK4pL2vR8nQ1wT5"
   }
 }`;
 
@@ -64,8 +65,8 @@ const INSECURE_WIRE_EXAMPLE = `{
   "type": "message.send",
   "data": {
     "mode": "INSECURE",
-    "iv": null,
-    "payload": "Merhaba Dunya"
+    "nonce": null,
+    "payload": "Merhaba Dünya"
   }
 }`;
 
@@ -77,7 +78,7 @@ export function ModesComparisonSection() {
 		>
 			<div className="mb-10 max-w-2xl space-y-2.5">
 				<h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-					Çalışma Modları
+					Çalışma modları
 				</h2>
 				<p className="text-base leading-relaxed text-pretty text-muted-foreground">
 					Ağ trafiği analiz aracı Wireshark ile şifreli ve açık metin paketleri
@@ -87,8 +88,8 @@ export function ModesComparisonSection() {
 
 			<Tabs defaultValue="secure">
 				<TabsList>
-					<TabsTrigger value="secure">Güvenli Mod</TabsTrigger>
-					<TabsTrigger value="insecure">Güvensiz Mod</TabsTrigger>
+					<TabsTrigger value="secure">Şifreli mod</TabsTrigger>
+					<TabsTrigger value="insecure">Şifresiz mod</TabsTrigger>
 				</TabsList>
 
 				<TabsContent value="secure">
@@ -114,7 +115,7 @@ export function ModesComparisonSection() {
 						icon={<ShieldAlert className="h-4 w-4" />}
 						label="Açık metin karşılaştırması"
 						title="Şifresiz trafiği ağda doğrudan görün"
-						description="Üye seçimli bir odada Şifresiz mod seçildiğinde mesaj başlangıç değeri olmadan (iv: null) açık metin olarak iletilir. Böylece şifreli ve şifresiz paketlerin ağdaki farkını yan yana kıyaslayabilirsiniz."
+						description="Esnek bir odada Şifresiz mod seçildiğinde mesaj tek kullanımlık değer olmadan (nonce: null) açık metin olarak iletilir. Böylece şifreli ve şifresiz paketlerin ağdaki farkını yan yana kıyaslayabilirsiniz."
 					>
 						<CodeBlock
 							filename="message.send"

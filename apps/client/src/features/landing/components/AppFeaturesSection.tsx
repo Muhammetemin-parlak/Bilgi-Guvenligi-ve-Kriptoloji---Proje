@@ -30,7 +30,7 @@ export function AppFeaturesSection() {
 		>
 			<div className="mb-10 max-w-2xl space-y-2.5">
 				<h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-					Sohbet, medya ve oda yönetimi bir arada.
+					Sohbet, medya ve oda yönetimi bir arada
 				</h2>
 				<p className="text-base leading-relaxed text-pretty text-muted-foreground">
 					Hesap açmadan saniyeler içinde oda kurun; görselleri kolaj halinde

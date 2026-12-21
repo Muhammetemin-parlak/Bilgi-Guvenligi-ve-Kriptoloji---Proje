@@ -1,16 +1,9 @@
 import { useSelector } from "@tanstack/react-store";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-	chatStore,
-	setInspectedEntryId,
-	useRoomMessages,
-	useRoomTransfers,
-} from "@/features/chat";
+import { chatStore, setInspectedEntryId } from "@/features/chat";
 import { sessionStore } from "@/features/session";
-import { getRelayMode, wireFrameStore } from "@/transport";
+import { type WireFrameEvent, wireFrameStore } from "@/transport";
 import {
-	buildRoomPacketStream,
-	computeStreamStats,
 	filterPackets,
 	type InspectorPacket,
 	type InspectorTab,
@@ -18,114 +11,81 @@ import {
 	wireFrameToInspectorPacket,
 } from "../model/packet-model";
 
+interface CachedWirePacketEntry {
+	contextKey: string;
+	packet: InspectorPacket;
+}
+
+const wirePacketCache = new WeakMap<WireFrameEvent, CachedWirePacketEntry>();
+
+function getCachedWirePacket(
+	frame: WireFrameEvent,
+	contextKey: string,
+	options: Parameters<typeof wireFrameToInspectorPacket>[1],
+): InspectorPacket {
+	const cached = wirePacketCache.get(frame);
+	if (cached && cached.contextKey === contextKey) {
+		return cached.packet;
+	}
+	const packet = wireFrameToInspectorPacket(frame, options);
+	wirePacketCache.set(frame, { contextKey, packet });
+	return packet;
+}
+
+interface PausedSnapshot {
+	packets: InspectorPacket[];
+	totalCapturedCount: number;
+}
+
 export function useInspectorPackets(roomId: string) {
-	const messages = useRoomMessages(roomId);
-	const transfers = useRoomTransfers(roomId);
 	const inspectedEntryId = useSelector(
 		chatStore,
 		(state) => state.inspectedEntryId,
 	);
 	const inspectNonce = useSelector(chatStore, (state) => state.inspectNonce);
 	const wireFrames = useSelector(wireFrameStore, (state) => state.frames);
+	const totalCapturedCount = useSelector(
+		wireFrameStore,
+		(state) => state.totalCapturedCount,
+	);
 	const liveFrameCount = wireFrames.length;
 
 	const clientId = useSelector(sessionStore, (state) => state.clientId);
-	const displayName = useSelector(sessionStore, (state) => state.displayName);
 	const method = useSelector(sessionStore, (state) => state.method);
 	const aesEngine = useSelector(sessionStore, (state) => state.aesEngine);
-	const metrics = useSelector(sessionStore, (state) => state.metrics);
-	const handshakeCount = useSelector(
-		sessionStore,
-		(state) => state.handshakeCount,
-	);
-	const lastHandshakeAt = useSelector(
-		sessionStore,
-		(state) => state.lastHandshakeAt,
-	);
 
 	const [activeTab, setActiveTab] = useState<InspectorTab>("stream");
 	const [streamFilter, setStreamFilter] = useState<StreamFilter>("all");
+	const [searchQuery, setSearchQuery] = useState("");
 	const [isPaused, setIsPaused] = useState(false);
-	const [pausedPackets, setPausedPackets] = useState<InspectorPacket[] | null>(
+	const [pausedSnapshot, setPausedSnapshot] = useState<PausedSnapshot | null>(
 		null,
 	);
 	const [selectedPacketId, setSelectedPacketId] = useState<string | null>(null);
 
 	const lastHandledInspectNonceRef = useRef(0);
 
-	const roomPackets = useMemo(
-		() =>
-			buildRoomPacketStream({
-				roomId,
-				messages,
-				transfers,
-				method,
-				defaultAesEngine: aesEngine,
-				metrics,
-				clientId,
-				clientName: displayName,
-				handshakeCount,
-				lastHandshakeAt,
-			}),
-		[
-			roomId,
-			messages,
-			transfers,
-			method,
-			aesEngine,
-			metrics,
-			clientId,
-			displayName,
-			handshakeCount,
-			lastHandshakeAt,
-		],
-	);
-
 	const livePackets = useMemo(() => {
-		if (wireFrames.length === 0) {
-			return roomPackets;
+		if (isPaused || wireFrames.length === 0) {
+			return [];
 		}
-
-		const mappedWirePackets = wireFrames.map((frame) =>
-			wireFrameToInspectorPacket(frame, {
-				roomId,
-				method,
-				aesEngine,
-				clientId,
-			}),
-		);
-		const capturedEntryIds = new Set<string>();
-		let hasLiveHandshake = false;
-		for (const packet of mappedWirePackets) {
-			if (packet.sourceEntryId) {
-				capturedEntryIds.add(packet.sourceEntryId);
-			}
-			if (packet.kind === "handshake") {
-				hasLiveHandshake = true;
-			}
-		}
-
-		const isWsRelay = getRelayMode() === "ws";
-		const remainingRoomPackets = roomPackets.filter((packet) => {
-			if (isWsRelay && hasLiveHandshake && packet.kind === "handshake") {
-				return false;
-			}
-			if (packet.sourceEntryId && capturedEntryIds.has(packet.sourceEntryId)) {
-				return false;
-			}
-			return true;
-		});
-
-		return [...mappedWirePackets, ...remainingRoomPackets].sort(
-			(a, b) => b.timestamp - a.timestamp,
-		);
-	}, [wireFrames, roomPackets, roomId, method, aesEngine, clientId]);
+		const contextKey = `${roomId}|${method}|${aesEngine}|${clientId}`;
+		const mapperOptions = { roomId, method, aesEngine, clientId };
+		return wireFrames
+			.map((frame) => getCachedWirePacket(frame, contextKey, mapperOptions))
+			.sort((a, b) => b.timestamp - a.timestamp);
+	}, [isPaused, wireFrames, roomId, method, aesEngine, clientId]);
 
 	useEffect(() => {
 		if (
 			!inspectedEntryId ||
 			inspectNonce <= lastHandledInspectNonceRef.current
 		) {
+			return;
+		}
+		if (isPaused) {
+			setIsPaused(false);
+			setPausedSnapshot(null);
 			return;
 		}
 		const targetPacket = livePackets.find(
@@ -135,24 +95,19 @@ export function useInspectorPackets(roomId: string) {
 			return;
 		}
 		lastHandledInspectNonceRef.current = inspectNonce;
-		setIsPaused(false);
-		setPausedPackets(null);
 		setSelectedPacketId(targetPacket.id);
 		setActiveTab("frame");
-	}, [inspectedEntryId, inspectNonce, livePackets]);
+	}, [inspectedEntryId, inspectNonce, isPaused, livePackets]);
 
-	const activePackets = isPaused && pausedPackets ? pausedPackets : livePackets;
+	const activePackets =
+		isPaused && pausedSnapshot ? pausedSnapshot.packets : livePackets;
 	const bufferedCount =
-		isPaused && pausedPackets
-			? Math.max(0, livePackets.length - pausedPackets.length)
+		isPaused && pausedSnapshot
+			? Math.max(0, totalCapturedCount - pausedSnapshot.totalCapturedCount)
 			: 0;
 	const filteredPackets = useMemo(
-		() => filterPackets(activePackets, streamFilter),
-		[activePackets, streamFilter],
-	);
-	const streamStats = useMemo(
-		() => computeStreamStats(activePackets),
-		[activePackets],
+		() => filterPackets(activePackets, streamFilter, searchQuery),
+		[activePackets, streamFilter, searchQuery],
 	);
 
 	const resolvedFrameIndex = useMemo(() => {
@@ -184,12 +139,15 @@ export function useInspectorPackets(roomId: string) {
 	const handleTogglePause = useCallback(() => {
 		if (isPaused) {
 			setIsPaused(false);
-			setPausedPackets(null);
+			setPausedSnapshot(null);
 		} else {
 			setIsPaused(true);
-			setPausedPackets(livePackets);
+			setPausedSnapshot({
+				packets: livePackets,
+				totalCapturedCount,
+			});
 		}
-	}, [isPaused, livePackets]);
+	}, [isPaused, livePackets, totalCapturedCount]);
 
 	const handleSelectPreviousFrame = useCallback(() => {
 		if (resolvedFrameIndex <= 0) {
@@ -223,12 +181,13 @@ export function useInspectorPackets(roomId: string) {
 		setActiveTab,
 		streamFilter,
 		setStreamFilter,
+		searchQuery,
+		setSearchQuery,
 		isPaused,
 		bufferedCount,
 		liveFrameCount,
 		activePackets,
 		filteredPackets,
-		streamStats,
 		resolvedFrameIndex,
 		selectedPacket,
 		selectPacketAndInspect,

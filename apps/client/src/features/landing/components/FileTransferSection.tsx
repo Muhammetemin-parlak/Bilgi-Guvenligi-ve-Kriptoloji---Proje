@@ -37,19 +37,19 @@ const TRANSFER_STEPS: readonly TransferStepSpec[] = [
 	{
 		id: "prepare",
 		number: "1",
-		tag: "Hazırlık",
-		title: "Dosya özeti oluşturulur",
+		tag: "Hazırlık ve imza",
+		title: "Dosya özeti ve yazar imzası hazırlanır",
 		description:
-			"Gönderim başlamadan önce boyut, parça sayısı ve dosyanın benzersiz parmak izi (SHA-256) hesaplanır.",
+			"Gönderim başlamadan önce dosyanın parmak izi hesaplanır ve göndericinin cihaz anahtarıyla imzalanır.",
 		badge: "Hazırlanıyor",
 		badgeTone: "neutral",
 		progress: 12,
-		progressLabel: "Özet ve 64 KB dilim planı hazırlandı",
+		progressLabel: "Özet, yazar imzası ve dilim planı hazırlandı",
 	},
 	{
 		id: "encrypt",
 		number: "2",
-		tag: "64 KB Dilimler",
+		tag: "64 KB dilimler",
 		title: "Parçala, şifrele ve gönder",
 		description:
 			"İçerik 64 KB parçalara bölünür; güvenli modda her parça yeni bir nonce ile şifrelenir.",
@@ -61,14 +61,14 @@ const TRANSFER_STEPS: readonly TransferStepSpec[] = [
 	{
 		id: "verify",
 		number: "3",
-		tag: "Parmak İzi",
-		title: "Bütünlük doğrulanır",
+		tag: "Bütünlük ve yazar",
+		title: "Bütünlük ve gönderici doğrulanır",
 		description:
-			"Tüm parçalar ulaştığında SHA-256 özeti yeniden hesaplanır; tek bir bayt bozulduysa aktarım reddedilir.",
+			"Tüm parçalar ulaştığında dosya özeti yeniden hesaplanır ve göndericinin imzası alıcı cihazında doğrudan doğrulanır.",
 		badge: "Doğrulandı",
 		badgeTone: "success",
 		progress: 100,
-		progressLabel: "SHA-256 parmak izi doğrulandı",
+		progressLabel: "Dosya bütünlüğü ve gönderici imzası doğrulandı",
 	},
 	{
 		id: "deliver",
@@ -109,12 +109,18 @@ function ProcessStageContent({
 						{SAMPLE_FILE.chunkCount} × 64 KB
 					</dd>
 				</div>
-				<div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+				<div className="flex items-center justify-between gap-4 py-3">
 					<dt className="text-sm text-muted-foreground">
 						Parmak izi (SHA-256)
 					</dt>
 					<dd className="text-sm font-medium text-foreground tabular-nums">
 						{SAMPLE_FILE.fingerprint}
+					</dd>
+				</div>
+				<div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+					<dt className="text-sm text-muted-foreground">Gönderici imzası</dt>
+					<dd className="text-sm font-medium text-foreground">
+						Cihaz anahtarıyla imzalandı
 					</dd>
 				</div>
 			</dl>
@@ -182,18 +188,25 @@ function ProcessStageContent({
 							{SAMPLE_FILE.fingerprint}
 						</dd>
 					</div>
-					<div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+					<div className="flex items-center justify-between gap-4 py-3">
 						<dt className="text-sm text-muted-foreground">Alıcı özeti</dt>
 						<dd className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 tabular-nums">
 							<Check className="h-4 w-4 shrink-0" />
 							<span>{SAMPLE_FILE.fingerprint}</span>
 						</dd>
 					</div>
+					<div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+						<dt className="text-sm text-muted-foreground">Yazar imzası</dt>
+						<dd className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400">
+							<Check className="h-4 w-4 shrink-0" />
+							<span>Uçtan uca doğrulandı</span>
+						</dd>
+					</div>
 				</dl>
 
 				<p className="text-[13px] text-muted-foreground">
-					İki SHA-256 özeti birebir eşleşti; aktarım sırasında tek bir bayt bile
-					değişmedi.
+					Dosya özeti birebir eşleşti ve göndericinin imzası doğrudan alıcı
+					tarafında doğrulandı.
 				</p>
 			</div>
 		);
@@ -211,7 +224,7 @@ function ProcessStageContent({
 							{SAMPLE_FILE.name}
 						</p>
 						<p className="text-[13px] text-muted-foreground tabular-nums">
-							{SAMPLE_FILE.sizeLabel} · SHA-256 doğrulandı
+							{SAMPLE_FILE.sizeLabel} · Bütünlük ve yazar doğrulandı
 						</p>
 					</div>
 				</div>
@@ -244,11 +257,12 @@ export function FileTransferSection() {
 		>
 			<div className="mb-10 max-w-2xl space-y-2.5">
 				<h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-					Dosya Aktarım Süreci
+					Dosya aktarım süreci
 				</h2>
 				<p className="text-base leading-relaxed text-pretty text-muted-foreground">
-					Gönderilen dosyalar tek parça halinde değil; 64 KB'lık dilimlere
-					ayrılıp şifrelenerek ve SHA-256 parmak iziyle doğrulanarak aktarılır.
+					Gönderilen dosyalar 64 KB'lık dilimlere ayrılıp şifrelenir; alıcıya
+					ulaştığında hem bütünlüğü hem de göndericinin cihaz imzası uçtan uca
+					doğrulanır.
 				</p>
 			</div>
 
@@ -337,7 +351,7 @@ export function FileTransferSection() {
 					<div className="flex min-w-0 flex-col p-6 sm:p-8">
 						<div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
 							<h3 className="text-base font-semibold text-foreground">
-								Adım Adım Aktarım
+								Adım adım aktarım
 							</h3>
 							<span className="text-[13px] text-muted-foreground">
 								Adımları seçerek inceleyin

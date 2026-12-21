@@ -53,7 +53,7 @@ const MESSAGES: ReadonlyArray<ShowcaseMessage> = [
 		time: "14:22",
 		text: "gta 6 erken erişimi şifreli attım rockstar ağı dinliyorsa boşuna uğraşmasın",
 		envelopeType: "file.chunk",
-		nonce: "fK9mR2xQp4vL8nT1wQ==",
+		nonce: "fK9mR2xQp4vL8nT1",
 		wirePayload: "9xQ2mV7kP4nB8wR1tL5zC0aJ3hF6yD==",
 		attachment: {
 			name: "gta6_full_indir_virussuz_gercek.exe",
@@ -186,7 +186,7 @@ export function HeroWorkspacePreview() {
 										</span>
 									</div>
 									<span className="text-[13px] text-muted-foreground">
-										Güvenli · Özel oda
+										Korumalı · Özel oda
 									</span>
 								</div>
 

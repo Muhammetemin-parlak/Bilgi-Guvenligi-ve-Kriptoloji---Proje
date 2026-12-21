@@ -291,12 +291,12 @@ export function FileDropzone({ accept, multiple = true, maxFiles = 5, onFilesCha
     }).then(() => {
       if (controller.signal.aborted) return;
       patch(item.id, current => ({ ...current, status: "uploaded", progress: 100 }));
-      setAnnouncement(`${item.name} uploaded`);
+      setAnnouncement(`${item.name} yüklendi`);
     }, (reason: unknown) => {
       if (controller.signal.aborted) return;
-      const message = reason instanceof Error && reason.message ? reason.message : "Upload failed";
+      const message = reason instanceof Error && reason.message ? reason.message : "Yükleme başarısız";
       patch(item.id, current => ({ ...current, status: "failed", error: message, retryable: true }));
-      setAnnouncement(`${item.name} failed. ${message}`);
+      setAnnouncement(`${item.name} başarısız oldu. ${message}`);
     }).finally(() => { if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id); });
   }
 
@@ -313,11 +313,11 @@ export function FileDropzone({ accept, multiple = true, maxFiles = 5, onFilesCha
       const id = `${file.name}-${file.size}-${file.lastModified}-${nextId.current++}`;
       const preview = file.type.startsWith("image/") && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
       if (preview) ownedPreviews.current.set(id, preview);
-      return { id, name: file.name, size: file.size, file, preview, status: tooLarge ? "failed" : onUpload ? "uploading" : undefined, progress: 0, error: tooLarge ? `File is larger than ${formatFileSize(maxSize)}` : undefined, retryable: !tooLarge };
+      return { id, name: file.name, size: file.size, file, preview, status: tooLarge ? "failed" : onUpload ? "uploading" : undefined, progress: 0, error: tooLarge ? `Dosya ${formatFileSize(maxSize)} sınırından büyük` : undefined, retryable: !tooLarge };
     });
     const rejected = matching.length !== list.length;
     const overflow = fresh.length > added.length;
-    setError(rejected ? (list.length - matching.length === 1 && list.length === 1 ? `${list[0]!.name} is not an accepted file type.` : "Some files were not added because their type is not accepted.") : overflow ? `You can add up to ${maxFiles} ${maxFiles === 1 ? "file" : "files"}.` : "");
+    setError(rejected ? (list.length - matching.length === 1 && list.length === 1 ? `${list[0]!.name} desteklenen bir dosya türü değil.` : "Bazı dosyalar türleri desteklenmediği için eklenmedi.") : overflow ? `En fazla ${maxFiles} dosya ekleyebilirsiniz.` : "");
     if (rejected || overflow) shakeZone();
     if (!added.length) return;
     if (!multiple) { controllers.current.forEach(controller => controller.abort()); controllers.current.clear(); }
@@ -327,7 +327,7 @@ export function FileDropzone({ accept, multiple = true, maxFiles = 5, onFilesCha
     setItems(current => multiple ? [...current, ...added] : added);
     onFilesChange?.(filesOf(next));
     const failed = added.filter(item => item.status === "failed");
-    setAnnouncement(`${added.length} ${added.length === 1 ? "file" : "files"} added.${failed.length ? ` ${failed.map(item => `${item.name}: ${item.error}`).join(". ")}.` : ""}`);
+    setAnnouncement(`${added.length} dosya eklendi.${failed.length ? ` ${failed.map(item => `${item.name}: ${item.error}`).join(". ")}.` : ""}`);
     added.filter(item => item.status === "uploading").forEach(startUpload);
   }
 

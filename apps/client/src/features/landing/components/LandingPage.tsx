@@ -28,10 +28,11 @@ import { FileTransferSection } from "./FileTransferSection";
 import { HeroWorkspacePreview } from "./HeroWorkspacePreview";
 import { HopByHopFlowSection } from "./HopByHopFlowSection";
 import { ModesComparisonSection } from "./ModesComparisonSection";
+import { SecurityPropertiesSection } from "./SecurityPropertiesSection";
 
 const HEADER_NAV_ITEMS: SiteHeaderItem[] = [
 	{ value: "ozellikler", label: "Özellikler", href: "#ozellikler" },
-	{ value: "mimari", label: "Çalışma Modları", href: "#mimari" },
+	{ value: "guvenlik", label: "Güvenlik", href: "#guvenlik" },
 	{ value: "yontemler", label: "Anahtar Yöntemleri", href: "#yontemler" },
 	{ value: "sss", label: "Sıkça Sorulanlar", href: "#sss" },
 ];
@@ -146,16 +147,17 @@ export function LandingPage() {
 					<section className="py-20 md:py-24">
 						<div className={PAGE_CONTAINER}>
 							<StatsBand
-								className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0 [&_h2]:!text-2xl md:[&_h2]:!text-3xl"
+								className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0 [&_h2]:!text-2xl [&_h2]:!font-semibold [&_h2]:!tracking-tight md:[&_h2]:!text-3xl"
 								stats={LANDING_STATS}
 								layout="divided"
 								locale="tr-TR"
-								title="Protokol ve Performans Özeti"
-								description="Dört farklı asimetrik anahtar değişimi ve tek tip 128-bit simetrik aktarım katmanı."
+								title="Protokol özeti"
+								description="Anahtar değişimi, simetrik şifreleme, kimlik doğrulama ve dosya aktarımı için temel protokol değerleri."
 							/>
 						</div>
 					</section>
 
+					<SecurityPropertiesSection />
 					<HopByHopFlowSection />
 					<ModesComparisonSection />
 					<FileTransferSection />
@@ -171,9 +173,9 @@ export function LandingPage() {
 					>
 						<div className={PAGE_CONTAINER}>
 							<FaqSection
-								className="[&>div]:!px-0 [&>div]:!py-0"
+								className="[&>div]:!px-0 [&>div]:!py-0 [&_h2]:!text-2xl [&_h2]:!font-semibold [&_h2]:!tracking-tight md:[&_h2]:!text-3xl"
 								variant="accordion"
-								title="Sıkça Sorulan Sorular"
+								title="Sıkça sorulan sorular"
 								description="Protokol, şifreleme motoru, dosya aktarımı ve odalar hakkında temel yanıtlar."
 								items={FAQ_ITEMS}
 								contact={null}

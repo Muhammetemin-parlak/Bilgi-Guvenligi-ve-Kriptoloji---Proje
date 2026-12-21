@@ -1,4 +1,4 @@
-import { ArrowRight, KeyRound, Lock, Server } from "lucide-react";
+import { ArrowRight, KeyRound, Lock, Server, ShieldCheck } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { motionTokens } from "@/components/arc/motion-tokens";
 import { PAGE_CONTAINER } from "../data/landing-content";
@@ -18,17 +18,17 @@ const HOP_STEPS: readonly HopStep[] = [
 	{
 		step: "01",
 		mobileActor: "İstemci A · Anahtar A",
-		title: "Şifrele ve Gönder",
+		title: "Şifrele ve gönder",
 		description:
 			"Gönderici, mesajı yalnızca kendisinin ve sunucunun bildiği Anahtar A ile şifreler.",
-		before: "“Merhaba Dunya”",
+		before: "“Merhaba Dünya”",
 		after: "BZQynldb…",
 		highlightBefore: true,
 	},
 	{
 		step: "02",
 		mobileActor: "Sunucu · Anahtar A → B",
-		title: "Çöz ve Yeniden Şifrele",
+		title: "Çöz ve yeniden şifrele",
 		description:
 			"Sunucu paketi Anahtar A ile çözer, alıcının anahtarı ve yeni bir nonce ile tekrar şifreler.",
 		before: "BZQynldb…",
@@ -37,11 +37,11 @@ const HOP_STEPS: readonly HopStep[] = [
 	{
 		step: "03",
 		mobileActor: "İstemci B · Anahtar B",
-		title: "Al ve Çöz",
+		title: "Al ve çöz",
 		description:
 			"Alıcı mesajı kendi Anahtar B’si ile okur; istemciler birbirlerinin anahtarını hiç görmez.",
 		before: "9xQ2mV7k…",
-		after: "“Merhaba Dunya”",
+		after: "“Merhaba Dünya”",
 		highlightAfter: true,
 	},
 ];
@@ -56,7 +56,7 @@ export function HopByHopFlowSection() {
 		>
 			<div className="mb-10 max-w-2xl space-y-2.5">
 				<h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-					Her Geçişte Yeniden Şifrelenen Aktarım
+					Her geçişte yeniden şifrelenen aktarım
 				</h2>
 				<p className="text-base leading-relaxed text-pretty text-muted-foreground">
 					Her istemci sunucuyla yalnızca kendine ait bir oturum anahtarı kurar.
@@ -176,6 +176,19 @@ export function HopByHopFlowSection() {
 						</motion.li>
 					))}
 				</ol>
+
+				<div className="flex flex-col gap-2 border-t border-border/70 bg-surface-2/30 px-6 py-4 text-[13px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-7">
+					<span className="inline-flex items-center gap-2 text-foreground">
+						<ShieldCheck
+							className="h-4 w-4 shrink-0 text-emerald-400"
+							aria-hidden="true"
+						/>
+						<span>
+							El sıkışma öncesi sunucu sertifikası doğrulanır; dosya yazarlık
+							imzaları sunucudan dokunulmadan alıcıya ulaşır.
+						</span>
+					</span>
+				</div>
 			</div>
 		</section>
 	);

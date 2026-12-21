@@ -97,7 +97,7 @@
 	border-radius: calc(var(--radius-control) - 4px);
 	background: var(--surface);
 	color: var(--foreground);
-	font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+	font-family: var(--font-body);
 	font-size: var(--text-xs);
 	line-height: var(--leading-body);
 	overflow-wrap: anywhere;
@@ -121,7 +121,7 @@
 	border-radius: 6px;
 	background: var(--surface);
 	color: var(--foreground);
-	font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+	font-family: var(--font-body);
 	font-size: inherit;
 	overflow-wrap: anywhere;
 }

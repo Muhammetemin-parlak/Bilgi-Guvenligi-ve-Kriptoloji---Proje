@@ -1,5 +1,7 @@
 import { CopyButton } from "@/components/ui";
-import type { GcmParts } from "../model/packet-model";
+import { bytesToBase64, tryBase64ToBytes } from "@/lib/encoding";
+import { formatFileSize } from "@/lib/formatters";
+import { type GcmParts, splitGcmPayload } from "../model/packet-model";
 
 export interface GcmFrameViewProps {
 	nonceBase64: string | null;
@@ -10,7 +12,35 @@ export interface GcmFrameViewProps {
 	gcmParts: GcmParts | null;
 }
 
-function Chip({
+function shrinkMiddle(value: string, maxLength = 72): string {
+	if (value.length <= maxLength) {
+		return value;
+	}
+	return `${value.slice(0, 40)}…${value.slice(-24)}`;
+}
+
+/** Extracts the ciphertext-only Base64 when given a combined `CT || tag` payload. */
+function resolveCiphertextOnlyBase64(
+	ciphertextBase64: string | null,
+	gcmParts: GcmParts,
+): string | null {
+	if (!ciphertextBase64) {
+		return null;
+	}
+	const decoded = tryBase64ToBytes(ciphertextBase64);
+	if (
+		decoded &&
+		decoded.byteLength === gcmParts.ciphertextBytes + gcmParts.tagBytes
+	) {
+		const split = splitGcmPayload(decoded);
+		if (split) {
+			return bytesToBase64(split.ciphertext);
+		}
+	}
+	return ciphertextBase64;
+}
+
+function FieldRow({
 	label,
 	value,
 	copyable,
@@ -20,22 +50,22 @@ function Chip({
 	copyable?: string;
 }) {
 	return (
-		<div className="rounded-lg border border-border bg-surface-1/90 px-2 py-1.5">
-			<div className="flex items-center gap-1 text-[12px] font-medium text-muted-foreground">
-				<span>{label}</span>
+		<div className="min-w-0 px-3 py-2">
+			<div className="flex items-center justify-between gap-2">
+				<dt className="text-[13px] text-muted-foreground">{label}</dt>
 				{copyable ? (
 					<CopyButton
 						value={copyable}
 						label={`${label} kopyala`}
 						iconOnly
 						variant="plain"
-						className="h-5 w-5 shrink-0"
+						className="h-6 w-6 shrink-0"
 					/>
 				) : null}
 			</div>
-			<div className="mt-0.5 truncate font-mono text-[12px] text-foreground">
+			<dd className="mt-0.5 break-all text-[13px] leading-snug text-foreground">
 				{value}
-			</div>
+			</dd>
 		</div>
 	);
 }
@@ -51,37 +81,46 @@ export function GcmFrameView({
 	if (!gcmParts) {
 		return null;
 	}
+	const ciphertextOnlyBase64 = resolveCiphertextOnlyBase64(
+		ciphertextBase64,
+		gcmParts,
+	);
 	return (
-		<section className="space-y-2 rounded-xl border border-border bg-surface-2/60 p-3">
+		<section className="space-y-1.5">
 			<div className="flex items-center justify-between gap-2">
-				<span className="text-[13px] font-semibold text-foreground">
-					AES-128-GCM (AEAD)
-				</span>
-				<span className="text-[13px] text-muted-foreground tabular-nums">
-					{seq !== null ? `seq ${seq}` : "seq yok"}
-				</span>
+				<h3 className="text-[13px] font-semibold text-foreground">
+					Şifreleme Alanları
+				</h3>
+				{seq !== null ? (
+					<span className="text-[13px] text-muted-foreground tabular-nums">
+						seq {seq}
+					</span>
+				) : null}
 			</div>
-			<div className="grid gap-1.5">
-				<Chip
+			<dl className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-surface-2/60">
+				<FieldRow
 					label="Nonce (12 B)"
 					value={nonceBase64 ?? "—"}
 					copyable={nonceBase64 ?? undefined}
 				/>
-				<Chip
+				<FieldRow
 					label="AAD (Bağlam)"
 					value={aadJson ?? "—"}
 					copyable={aadJson ?? undefined}
 				/>
-				<Chip
-					label={`Şifreli Metin (${gcmParts.ciphertextBytes} B)`}
-					value={ciphertextBase64 ?? "—"}
+				<FieldRow
+					label={`Şifreli Metin (${formatFileSize(gcmParts.ciphertextBytes)})`}
+					value={
+						ciphertextOnlyBase64 ? shrinkMiddle(ciphertextOnlyBase64) : "—"
+					}
+					copyable={ciphertextOnlyBase64 ?? undefined}
 				/>
-				<Chip
-					label={`Kimlik Etiketi (${gcmParts.tagBytes} B)`}
+				<FieldRow
+					label={`Kimlik Etiketi (${formatFileSize(gcmParts.tagBytes)})`}
 					value={tagBase64 ?? "—"}
 					copyable={tagBase64 ?? undefined}
 				/>
-			</div>
+			</dl>
 		</section>
 	);
 }

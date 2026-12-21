@@ -1,69 +1,138 @@
 import {
 	ArrowDownLeft,
 	ArrowUpRight,
+	Check,
 	KeyRound,
-	Pause,
-	Play,
 	Radar,
 	ShieldAlert,
 	ShieldCheck,
-	Trash2,
 } from "lucide-react";
 import { memo } from "react";
-import { Button, EmptyState, Select } from "@/components/ui";
+import { EmptyState, SearchField, Select } from "@/components/ui";
 import { formatFileSize, formatTime } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
-import type {
-	InspectorPacket,
-	StreamFilter,
-	StreamStats,
-} from "../model/packet-model";
+import type { InspectorPacket, StreamFilter } from "../model/packet-model";
+
+export interface InspectorStreamHeaderProps {
+	activeFilter: StreamFilter;
+	onFilterChange: (filter: StreamFilter) => void;
+	isSearchOpen: boolean;
+	searchQuery: string;
+	onSearchQueryChange: (query: string) => void;
+	isPaused: boolean;
+	bufferedCount: number;
+}
 
 export interface InspectorStreamTabProps {
 	packets: InspectorPacket[];
-	stats: StreamStats;
-	activeFilter: StreamFilter;
-	onFilterChange: (filter: StreamFilter) => void;
-	selectedPacketId: string | null;
 	onSelectPacket: (packet: InspectorPacket) => void;
-	isPaused: boolean;
-	bufferedCount: number;
-	onTogglePause: () => void;
-	liveFrameCount?: number;
-	onClearLiveFrames?: () => void;
+	scrollTop?: number;
+	viewportHeight?: number;
 }
+
+const ROW_HEIGHT_PX = 60;
+const VIRTUAL_OVERSCAN = 6;
+const LIST_TOP_PADDING_PX = 12;
 
 const STREAM_FILTER_OPTIONS = [
 	{ value: "all", label: "Tüm çerçeveler" },
+	{ value: "messages", label: "Mesajlar" },
+	{ value: "files", label: "Dosya aktarımı" },
+	{ value: "handshake", label: "El sıkışma" },
 	{ value: "secure", label: "Yalnızca şifreli" },
 	{ value: "insecure", label: "Yalnızca düz metin" },
-	{ value: "handshake", label: "El sıkışma" },
+	{ value: "errors", label: "Hatalar" },
 ];
+
+function resolveRowPreview(packet: InspectorPacket): string | null {
+	const trimmed = packet.wirePreview.trim();
+	if (!trimmed) {
+		return null;
+	}
+	if (
+		trimmed === packet.envelopeType ||
+		trimmed.startsWith(`${packet.envelopeType} · `)
+	) {
+		return null;
+	}
+	return trimmed;
+}
+
+export function InspectorStreamHeader({
+	activeFilter,
+	onFilterChange,
+	isSearchOpen,
+	searchQuery,
+	onSearchQueryChange,
+	isPaused,
+	bufferedCount,
+}: InspectorStreamHeaderProps) {
+	const showPausedBanner = isPaused && bufferedCount > 0;
+
+	return (
+		<div className="shrink-0 space-y-2 border-b border-border/80 bg-surface-1 px-4 py-2.5">
+			<Select
+				label="Çerçeve filtresi"
+				hideLabel
+				value={activeFilter}
+				onValueChange={(next) => onFilterChange(next as StreamFilter)}
+				options={STREAM_FILTER_OPTIONS}
+			/>
+
+			{isSearchOpen ? (
+				<SearchField
+					label="Çerçeve ara"
+					placeholder="Tür, gönderen veya seq ara..."
+					value={searchQuery}
+					onValueChange={onSearchQueryChange}
+					autoFocus
+				/>
+			) : null}
+
+			{showPausedBanner ? (
+				<p className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-1 text-[13px] text-warning">
+					Duraklatıldı · {bufferedCount} yeni çerçeve bekliyor
+				</p>
+			) : null}
+		</div>
+	);
+}
 
 interface InspectorPacketRowProps {
 	packet: InspectorPacket;
-	isSelected: boolean;
+	isLast: boolean;
 	onSelect: (packet: InspectorPacket) => void;
+	offsetTop: number;
 }
 
 const InspectorPacketRow = memo(function InspectorPacketRow({
 	packet,
-	isSelected,
+	isLast,
 	onSelect,
+	offsetTop,
 }: InspectorPacketRowProps) {
 	const isSecure = packet.mode === "SECURE";
 	const isHandshake = packet.kind === "handshake";
+	const isAck = packet.envelopeType === "res.ok";
+	const preview = resolveRowPreview(packet);
 
 	return (
-		<li>
+		<li
+			style={{
+				position: "absolute",
+				top: 0,
+				left: 0,
+				right: 0,
+				height: ROW_HEIGHT_PX,
+				transform: `translateY(${offsetTop}px)`,
+			}}
+		>
 			<button
 				type="button"
 				onClick={() => onSelect(packet)}
 				className={cn(
-					"flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2 text-left transition-colors",
-					isSelected
-						? "border-primary/50 bg-primary/10"
-						: "border-border/70 bg-surface-2/40 hover:border-border-strong hover:bg-surface-2/80",
+					"flex h-full w-full min-w-0 cursor-pointer flex-col justify-center gap-0.5 px-3 text-left transition-colors hover:bg-surface-2/80",
+					!isLast && "border-b border-border/60",
 				)}
 			>
 				<div className="flex min-w-0 items-center justify-between gap-2">
@@ -83,7 +152,14 @@ const InspectorPacketRow = memo(function InspectorPacketRow({
 						<span className="text-[13px] text-muted-foreground tabular-nums">
 							{formatTime(packet.timestamp)}
 						</span>
-						{isSecure ? (
+						{isAck ? (
+							<span
+								title="Sunucu onayı (ACK)"
+								className="inline-flex text-muted-foreground"
+							>
+								<Check className="h-3.5 w-3.5" aria-hidden="true" />
+							</span>
+						) : isSecure ? (
 							<span
 								title="Şifreli (AES-128-GCM)"
 								className="inline-flex text-success"
@@ -104,8 +180,7 @@ const InspectorPacketRow = memo(function InspectorPacketRow({
 				<div className="flex min-w-0 items-center justify-between gap-2 text-[13px] text-muted-foreground">
 					<span className="min-w-0 truncate">
 						<span className="text-foreground/80">{packet.senderName}</span>
-						{" · "}
-						{packet.wirePreview}
+						{preview ? ` · ${preview}` : null}
 					</span>
 					<span className="shrink-0 tabular-nums">
 						{formatFileSize(packet.wireBytes)}
@@ -118,107 +193,54 @@ const InspectorPacketRow = memo(function InspectorPacketRow({
 
 export function InspectorStreamTab({
 	packets,
-	stats,
-	activeFilter,
-	onFilterChange,
-	selectedPacketId,
 	onSelectPacket,
-	isPaused,
-	bufferedCount,
-	onTogglePause,
-	liveFrameCount = 0,
-	onClearLiveFrames,
+	scrollTop = 0,
+	viewportHeight = 600,
 }: InspectorStreamTabProps) {
-	return (
-		<div className="space-y-3">
-			<div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface-2/50 px-3 py-2 text-[13px]">
-				<span className="font-medium text-foreground tabular-nums">
-					{stats.totalCount} çerçeve
-				</span>
-				<span
-					className={cn(
-						"font-medium tabular-nums",
-						stats.secureRatioPercent === 100 ? "text-success" : "text-warning",
-					)}
-				>
-					%{stats.secureRatioPercent} şifreli
-				</span>
-				<span className="text-muted-foreground tabular-nums">
-					{formatFileSize(stats.totalWireBytes)}
-				</span>
-			</div>
-
-			<div className="flex items-end gap-1.5">
-				<div className="min-w-0 flex-1">
-					<Select
-						label="Çerçeve filtresi"
-						value={activeFilter}
-						onValueChange={(next) => onFilterChange(next as StreamFilter)}
-						options={STREAM_FILTER_OPTIONS}
-					/>
-				</div>
-
-				<Button
-					type="button"
-					variant={isPaused ? "secondary" : "ghost"}
-					size="sm"
-					onClick={onTogglePause}
-					aria-label={isPaused ? "Akışı devam ettir" : "Akışı duraklat"}
-					title={
-						isPaused
-							? bufferedCount > 0
-								? `Devam ettir (+${bufferedCount} yeni)`
-								: "Devam ettir"
-							: "Akışı duraklat"
-					}
-					className="size-10 shrink-0 p-0"
-				>
-					{isPaused ? (
-						<Play className="h-4 w-4" />
-					) : (
-						<Pause className="h-4 w-4" />
-					)}
-				</Button>
-
-				{liveFrameCount > 0 && onClearLiveFrames ? (
-					<Button
-						type="button"
-						variant="ghost"
-						size="sm"
-						onClick={onClearLiveFrames}
-						aria-label="Canlı çerçeveleri temizle"
-						title="Canlı çerçeveleri temizle"
-						className="size-10 shrink-0 p-0 text-muted-foreground hover:text-destructive"
-					>
-						<Trash2 className="h-4 w-4" />
-					</Button>
-				) : null}
-			</div>
-
-			{isPaused && bufferedCount > 0 ? (
-				<p className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-1.5 text-[13px] text-warning">
-					Akış duraklatıldı · {bufferedCount} yeni çerçeve bekliyor
-				</p>
-			) : null}
-
-			{packets.length === 0 ? (
+	if (packets.length === 0) {
+		return (
+			<div className="px-4 py-6">
 				<EmptyState
 					icon={<Radar className="h-6 w-6" />}
 					title="Çerçeve bulunamadı"
 					description="Bu filtreye uyan paket yok. Mesaj veya dosya göndererek akışı izleyebilirsiniz."
 				/>
-			) : (
-				<ul className="space-y-1.5">
-					{packets.map((packet) => (
+			</div>
+		);
+	}
+
+	const totalHeight = packets.length * ROW_HEIGHT_PX;
+	const relativeScrollTop = Math.max(0, scrollTop - LIST_TOP_PADDING_PX);
+	const startIndex = Math.max(
+		0,
+		Math.floor(relativeScrollTop / ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN,
+	);
+	const endIndex = Math.min(
+		packets.length,
+		Math.ceil((relativeScrollTop + viewportHeight) / ROW_HEIGHT_PX) +
+			VIRTUAL_OVERSCAN,
+	);
+	const visiblePackets = packets.slice(startIndex, endIndex);
+
+	return (
+		<div className="px-4 pt-3 pb-4">
+			<ul
+				className="relative overflow-hidden rounded-xl border border-border bg-surface-2/60"
+				style={{ height: totalHeight }}
+			>
+				{visiblePackets.map((packet, i) => {
+					const index = startIndex + i;
+					return (
 						<InspectorPacketRow
 							key={packet.id}
 							packet={packet}
-							isSelected={packet.id === selectedPacketId}
+							isLast={index === packets.length - 1}
 							onSelect={onSelectPacket}
+							offsetTop={index * ROW_HEIGHT_PX}
 						/>
-					))}
-				</ul>
-			)}
+					);
+				})}
+			</ul>
 		</div>
 	);
 }

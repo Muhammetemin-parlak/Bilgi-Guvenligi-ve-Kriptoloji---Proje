@@ -83,7 +83,7 @@ function FileRow({ item, upload, reduce, onRemove, onRetry, removeRef }: { item:
     <span className={styles.fileCopy}>
       <strong title={item.file.name}>{item.file.name}</strong>
       <span className={styles.meta}>{formatSize(item.file.size)}{shownStatus ? <><span className={styles.dot} aria-hidden="true">·</span><span className={styles.phase}><AnimatePresence mode="popLayout" initial={false}>
-        <Swap key={shownStatus} className={shownStatus === "failed" ? `${styles.phaseText} ${styles.error}` : styles.phaseText} {...swap}>{shownStatus === "uploading" ? <>Uploading <motion.span className={styles.percent}>{percent}</motion.span></> : shownStatus === "done" ? "Uploaded" : "Upload failed"}</Swap>
+        <Swap key={shownStatus} className={shownStatus === "failed" ? `${styles.phaseText} ${styles.error}` : styles.phaseText} {...swap}>{shownStatus === "uploading" ? <>Yükleniyor <motion.span className={styles.percent}>{percent}</motion.span></> : shownStatus === "done" ? "Yüklendi" : "Yükleme başarısız"}</Swap>
       </AnimatePresence></span></> : null}</span>
       {item.error && <span className={styles.error}>{item.error}</span>}
       {/* The bar fills on a spring, then folds away once the file lands. */}
@@ -95,24 +95,24 @@ function FileRow({ item, upload, reduce, onRemove, onRetry, removeRef }: { item:
       <AnimatePresence mode="popLayout" initial={false}>
         {(phase === "ready" || phase === "done") && <motion.span key="ready" className={styles.ready} initial={reduce ? { opacity: 0 } : { opacity: 0, scale: .8 }} animate={{ opacity: 1, scale: 1 }} exit={fadeOut} transition={reduce ? instant : motionTokens.spring.snappy}>
           <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><motion.path d="M4 12.5l5 5L20 6.5" initial={reduce ? false : { pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ ...enter, delay: .08 }} /></svg>
-          <span className={styles.srOnly}>{phase === "done" ? "Uploaded" : "Ready"}</span>
+          <span className={styles.srOnly}>{phase === "done" ? "Yüklendi" : "Hazır"}</span>
         </motion.span>}
         {/* The wrapper carries the entrance, so the button's own press scale never competes with it. */}
         {phase === "failed" && <motion.span key="retry" className={styles.retrySlot} initial={reduce ? { opacity: 0 } : iconIn} animate={shown} exit={reduce ? fadeOut : { ...iconIn, transition: exitFast }} transition={reduce ? instant : motionTokens.spring.snappy}>
-          <button type="button" className={styles.retry} aria-label={`Retry ${item.file.name}`} onClick={onRetry}><RotateCw size={14} strokeWidth={1.8} aria-hidden="true" /></button>
+          <button type="button" className={styles.retry} aria-label={`${item.file.name} yeniden dene`} onClick={onRetry}><RotateCw size={14} strokeWidth={1.8} aria-hidden="true" /></button>
         </motion.span>}
       </AnimatePresence>
     </span>
-    <button ref={removeRef} type="button" className={styles.remove} aria-label={`Remove ${item.file.name}`} onClick={onRemove}><X size={15} aria-hidden="true" /></button>
+    <button ref={removeRef} type="button" className={styles.remove} aria-label={`${item.file.name} kaldır`} onClick={onRemove}><X size={15} aria-hidden="true" /></button>
   </div>;
 }
 
 export function FileUpload({
   accept,
   disabled = false,
-  label = "Upload files",
+  label = "Dosya yükle",
   description,
-  browseLabel = "Browse",
+  browseLabel = "Gözat",
   multiple = true,
   maxSize,
   value,
@@ -156,11 +156,11 @@ export function FileUpload({
     }).then(() => {
       if (controller.signal.aborted) return;
       set(() => ({ status: "done", progress: 100 }));
-      setStatus(`${item.file.name} uploaded.`);
+      setStatus(`${item.file.name} yüklendi.`);
     }, () => {
       if (controller.signal.aborted) return;
       set(current => ({ status: "failed", progress: current?.progress ?? 0 }));
-      setStatus(`${item.file.name} could not be uploaded.`);
+      setStatus(`${item.file.name} yüklenemedi.`);
     }).finally(() => { if (controllers.current.get(item.id) === controller) controllers.current.delete(item.id); });
   }
 
@@ -174,15 +174,15 @@ export function FileUpload({
       id: `${file.name}-${file.lastModified}-${nextId.current++}`,
       file,
       error: !matchesAccept(file)
-        ? "This file type is not accepted."
-        : maxSize && file.size > maxSize ? `File is larger than ${formatSize(maxSize)}.` : undefined,
+        ? "Bu dosya türü desteklenmiyor."
+        : maxSize && file.size > maxSize ? `Dosya ${formatSize(maxSize)} sınırından büyük.` : undefined,
     }));
     if (!multiple) controllers.current.forEach(controller => controller.abort());
     update(multiple ? [...files, ...accepted] : accepted);
     const invalidCount = accepted.filter(item => item.error).length;
     const validCount = accepted.length - invalidCount;
-    const added = `${validCount} file${validCount === 1 ? "" : "s"} added.`;
-    const attention = `${invalidCount} file${invalidCount === 1 ? " needs" : "s need"} attention.`;
+    const added = `${validCount} dosya eklendi.`;
+    const attention = `${invalidCount} dosya kontrol gerektiriyor.`;
     setStatus(!invalidCount ? added : validCount ? `${added} ${attention}` : attention);
     accepted.filter(item => !item.error).forEach(startUpload);
   }
@@ -194,7 +194,7 @@ export function FileUpload({
     const index = files.findIndex(file => file.id === item.id);
     const neighbor = files[index + 1] ?? files[index - 1];
     update(files.filter(file => file.id !== item.id));
-    setStatus(`${item.file.name} removed.`);
+    setStatus(`${item.file.name} kaldırıldı.`);
     requestAnimationFrame(() => (neighbor ? removeRefs.current.get(neighbor.id) : dropzoneRef.current)?.focus());
   }
 
@@ -251,7 +251,7 @@ export function FileUpload({
     >
       <span className={styles.uploadIcon}><UploadCloud size={20} strokeWidth={1.8} aria-hidden="true" /></span>
       {/* While a file hovers over the target the label says what releasing it will do. */}
-      <span className={styles.copy}><strong className={styles.label}><AnimatePresence mode="popLayout" initial={false}><Swap key={dragging ? "drop" : "idle"} className={styles.labelText} initial={reduce ? { opacity: 0 } : textIn} animate={shown} exit={reduce ? fadeOut : textOut} transition={reduce ? instant : enter}>{dragging ? `Drop to add ${multiple ? "files" : "a file"}` : label}</Swap></AnimatePresence></strong>{description ? <span id={`${inputId}-description`}>{description}</span> : null}</span>
+      <span className={styles.copy}><strong className={styles.label}><AnimatePresence mode="popLayout" initial={false}><Swap key={dragging ? "drop" : "idle"} className={styles.labelText} initial={reduce ? { opacity: 0 } : textIn} animate={shown} exit={reduce ? fadeOut : textOut} transition={reduce ? instant : enter}>{dragging ? (multiple ? "Eklemek için dosyaları bırakın" : "Eklemek için dosyayı bırakın") : label}</Swap></AnimatePresence></strong>{description ? <span id={`${inputId}-description`}>{description}</span> : null}</span>
       <span className={styles.browse}>{browseLabel}</span>
     </div>
     {/* The live region stays mounted; its frame opens on the first message and each new message rises in. */}
@@ -259,7 +259,7 @@ export function FileUpload({
       <p className={styles.status} aria-live="polite" aria-atomic="true"><AnimatePresence mode="popLayout" initial={false}>{status ? <Swap key={status} className={styles.statusText} initial={reduce ? { opacity: 0 } : textIn} animate={shown} exit={reduce ? fadeOut : textOut} transition={reduce ? instant : enter}>{status}</Swap> : null}</AnimatePresence></p>
     </motion.div>
     {/* Rows open and close their own height, so the list closes the gap when a file is removed. */}
-    <motion.ul className={styles.fileList} aria-label="Selected files" aria-hidden={files.length === 0 ? true : undefined} initial={false} animate={{ paddingTop: files.length ? 6 : 0 }} transition={reduce ? instant : motionTokens.spring.smooth}>
+    <motion.ul className={styles.fileList} aria-label="Seçilen dosyalar" aria-hidden={files.length === 0 ? true : undefined} initial={false} animate={{ paddingTop: files.length ? 6 : 0 }} transition={reduce ? instant : motionTokens.spring.smooth}>
       <AnimatePresence initial={false}>
         {files.map(item => <motion.li key={item.id} className={styles.fileRow} initial={reduce ? { opacity: 0 } : { height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={reduce ? fadeOut : { height: 0, opacity: 0, transition: { height: motionTokens.spring.smooth, opacity: exitFast } }} transition={height}>
           <FileRow item={item} upload={uploads[item.id]} reduce={reduce} onRemove={() => removeFile(item)} onRetry={() => startUpload(item)} removeRef={node => { if (node) removeRefs.current.set(item.id, node); else removeRefs.current.delete(item.id); }} />

@@ -10,7 +10,5 @@ export type {
 	PacketDirection,
 	PacketKind,
 	StreamFilter,
-	StreamStats,
-	TamperSimulationResult,
 	WireFrameMapperOptions,
 } from "./model/packet-model";

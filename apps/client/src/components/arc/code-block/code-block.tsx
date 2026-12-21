@@ -5,11 +5,14 @@ import { ChevronDown, FileCode2 } from "lucide-react";
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from "motion/react";
 import { motionTokens } from "../lib/motion-tokens";
 import { CopyButton } from "../copy-button/copy-button";
+import { ScrollArea } from "../scroll-area/scroll-area";
 import styles from "./code-block.module.css";
 
 export interface CodeBlockProps {
   /** Source shown in the block and copied by the action. */
   code: string;
+  /** Optional full value to copy instead of the displayed `code` (e.g. when long values are truncated for display). */
+  copyValue?: string;
   /** File name displayed in the header. */
   filename?: string;
   /** Used for the header label and lightweight syntax highlighting. */
@@ -105,7 +108,7 @@ function FileName({ name, reduced }: { name: string; reduced: boolean }) {
   </motion.span>;
 }
 
-export function CodeBlock({ code, filename, language = "tsx", maxLines, copyButtonMode = "full" }: CodeBlockProps) {
+export function CodeBlock({ code, copyValue, filename, language = "tsx", maxLines, copyButtonMode = "full" }: CodeBlockProps) {
   const displayLanguage = normaliseLanguage(language);
   const reduced = useReducedMotion() ?? false;
   const preId = useId();
@@ -154,14 +157,16 @@ export function CodeBlock({ code, filename, language = "tsx", maxLines, copyButt
           <FileName name={filename ?? "Kaynak kodu"} reduced={reduced} />
           <span className={styles.language}>{displayLanguage}</span>
         </div>
-        <CopyButton value={code} label="Kodu kopyala" iconOnly={copyButtonMode === "icon"} />
+        <CopyButton value={copyValue ?? code} label="Kodu kopyala" iconOnly={copyButtonMode === "icon"} />
       </header>
       <motion.div className={styles.viewport} style={{ height }}>
-        <pre ref={preRef} id={preId} className={styles.pre} tabIndex={0} aria-label="Seçilebilir kaynak kodu">
-          <AnimatePresence initial={false} mode="popLayout">
-            <motion.code key={code} className={styles.code} initial={reduced ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, transition: textExit }} transition={reduced ? { duration: 0 } : textEnter}>{highlight(code, displayLanguage)}</motion.code>
-          </AnimatePresence>
-        </pre>
+        <ScrollArea orientation="horizontal" fade={14} wheelToHorizontal={false} label="Seçilebilir kaynak kodu">
+          <pre ref={preRef} id={preId} className={styles.pre}>
+            <AnimatePresence initial={false} mode="popLayout">
+              <motion.code key={code} className={styles.code} initial={reduced ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, transition: textExit }} transition={reduced ? { duration: 0 } : textEnter}>{highlight(code, displayLanguage)}</motion.code>
+            </AnimatePresence>
+          </pre>
+        </ScrollArea>
       </motion.div>
       {collapsible && <button type="button" className={styles.expand} aria-expanded={expanded} aria-controls={preId} onClick={() => setExpanded(value => !value)}>
         {/* Both labels reserve the cell, so the chevron never moves when the words change. */}
