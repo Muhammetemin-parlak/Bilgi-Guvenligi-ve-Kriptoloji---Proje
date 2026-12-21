@@ -1,6 +1,7 @@
 import { useForm } from "@tanstack/react-form";
 import { useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
+import { useState } from "react";
 import { setCreateRoomOpen, workspaceUiStore } from "@/app/workspace-ui-store";
 import { Button, Dialog, DialogContent, ScrollArea } from "@/components/ui";
 import {
@@ -15,11 +16,12 @@ import {
 	validateRoomNameField,
 	valueToTtl,
 } from "../lib/room-presets";
-import { createRoom, setRoomLifetime } from "../store/room-store";
+import { createRoomWithRelay, setRoomLifetime } from "../store/room-store";
 
 export function CreateRoomDialog() {
 	const open = useSelector(workspaceUiStore, (state) => state.isCreateRoomOpen);
 	const navigate = useNavigate();
+	const [submitError, setSubmitError] = useState<string | null>(null);
 
 	const form = useForm({
 		defaultValues: {
@@ -32,8 +34,9 @@ export function CreateRoomDialog() {
 			isPrivate: false,
 		} as RoomFormValues,
 		onSubmit: async ({ value }) => {
+			setSubmitError(null);
 			const ttlMs = valueToTtl(value.ttlValue);
-			const created = createRoom({
+			const result = await createRoomWithRelay({
 				name: value.name,
 				description: value.description,
 				banner: value.banner,
@@ -42,17 +45,22 @@ export function CreateRoomDialog() {
 				mode: value.mode,
 				ttlMs,
 			});
-			setRoomLifetime(created.id, ttlMs);
+			if (!result.ok) {
+				setSubmitError(result.error);
+				return;
+			}
+			setRoomLifetime(result.room.id, ttlMs);
 			setCreateRoomOpen(false);
 			form.reset();
 			await navigate({
 				to: "/rooms/$roomId",
-				params: { roomId: created.id },
+				params: { roomId: result.room.id },
 			});
 		},
 	});
 
 	function handleOpenChange(nextOpen: boolean) {
+		setSubmitError(null);
 		setCreateRoomOpen(nextOpen);
 		if (!nextOpen) {
 			form.reset();
@@ -115,6 +123,15 @@ export function CreateRoomDialog() {
 							)}
 						</form.Subscribe>
 					</ScrollArea>
+
+					{submitError ? (
+						<p
+							role="alert"
+							className="mt-3 text-sm font-medium text-destructive"
+						>
+							{submitError}
+						</p>
+					) : null}
 
 					<form.Subscribe selector={(state) => state.isSubmitting}>
 						{(isSubmitting) => (

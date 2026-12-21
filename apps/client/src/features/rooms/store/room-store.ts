@@ -2,6 +2,7 @@ export {
 	banRoomMember,
 	createRoom,
 	createRoomJoinCode,
+	createRoomWithRelay,
 	destroyRoom,
 	joinRoomByCode,
 	joinRoomByCodeWithRelay,

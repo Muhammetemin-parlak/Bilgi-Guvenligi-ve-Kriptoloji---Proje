@@ -17,6 +17,7 @@ import {
 	setRoomMembers,
 	stripSelfFromOtherRooms,
 	suppressRoomEviction,
+	upsertRoomEntry,
 	withoutRoomKey,
 } from "./room-state";
 import { applyRemoteRoomDestroyed } from "./room-sync";
@@ -86,6 +87,75 @@ export function createRoom(input: CreateRoomInput): RoomSummary {
 	);
 
 	return newRoom;
+}
+
+export async function createRoomWithRelay(
+	input: CreateRoomInput,
+): Promise<{ ok: true; room: RoomSummary } | { ok: false; error: string }> {
+	if (!isRelayConnected()) {
+		return { ok: true, room: createRoom(input) };
+	}
+
+	const id = createSlugId(input.name);
+	const prevSyncedRoomId = roomStore.state.relaySyncedRoomId;
+	const releaseSuppression = prevSyncedRoomId
+		? suppressRoomEviction(prevSyncedRoomId)
+		: undefined;
+
+	try {
+		const remoteRoom = await getRelayAdapter().createRoom({ ...input, id });
+		const session = sessionStore.state;
+		const initialMember: RoomMember = {
+			clientId: session.clientId,
+			name: session.displayName,
+			secure: remoteRoom.mode === "SECURE",
+			method: remoteRoom.mode === "SECURE" ? session.method : null,
+			online: true,
+		};
+
+		roomStore.setState((prev) => {
+			const stripped = stripSelfFromOtherRooms(prev, remoteRoom.id, (member) =>
+				isSelfMember(member, session),
+			);
+			const upserted = upsertRoomEntry(
+				{
+					rooms: stripped.rooms,
+					roomExpiresAtByRoom: prev.roomExpiresAtByRoom,
+				},
+				remoteRoom,
+			);
+			const existingMembers = stripped.membersByRoom[remoteRoom.id];
+			return {
+				...prev,
+				...upserted,
+				membersByRoom: {
+					...stripped.membersByRoom,
+					[remoteRoom.id]:
+						existingMembers && existingMembers.length > 0
+							? existingMembers
+							: [initialMember],
+				},
+				joinedRoomIds: [remoteRoom.id],
+				activeRoomJoinCode: remoteRoom.joinCode
+					? {
+							roomId: remoteRoom.id,
+							joinCode: remoteRoom.joinCode,
+						}
+					: null,
+				relaySyncedRoomId: remoteRoom.id,
+				kickedRoomsById: withoutRoomKey(prev.kickedRoomsById, remoteRoom.id),
+			};
+		});
+
+		return { ok: true, room: remoteRoom };
+	} catch (error) {
+		return {
+			ok: false,
+			error: error instanceof Error ? error.message : "Oda oluşturulamadı.",
+		};
+	} finally {
+		releaseSuppression?.();
+	}
 }
 
 export function joinRoomById(
