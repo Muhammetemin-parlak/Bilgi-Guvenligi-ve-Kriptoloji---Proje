@@ -26,6 +26,8 @@ export class Session {
   public aesKey: Uint8Array | null;
   public sendSeq: number;
   public recvSeq: number;
+  /** Tracks received 12-byte GCM nonces under the active session key to prevent nonce reuse. */
+  public readonly seenRecvNonces = new Set<string>();
   public pendingKxState: PendingKxState | null;
   public readonly connectedAt: Date;
   private sendQueue: Promise<void> = Promise.resolve();
@@ -84,6 +86,7 @@ export class Session {
     }
     this.sendSeq = 0;
     this.recvSeq = 0;
+    this.seenRecvNonces.clear();
     this.pendingKxState = null;
   }
 }

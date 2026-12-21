@@ -1,6 +1,16 @@
-import type { webcrypto } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  ecdsaP256PublicKeyRawFromJwk,
+  encodeBase64,
+  importEcdsaP256PrivateKeyJwk,
+  importEcdsaP256PublicKey,
+  parseP256PublicKeyBase64,
+  signEcdsaP256Sha256,
+  verifyEcdsaP256Sha256Base64,
+} from "@kripto/crypto";
+import type { EcdsaP256PrivateKeyJwk } from "@kripto/crypto";
 import {
   buildHandshakeTranscriptBytes,
   canonicalCertificateSchema,
@@ -11,16 +21,8 @@ import type {
   CanonicalCertificate,
   HandshakeTranscriptInput,
 } from "@kripto/protocol";
-import { encodeBase64 } from "./base64.ts";
-import {
-  importP256PublicKey,
-  p256PublicKeyBase64FromJwk,
-  signP256,
-  verifyP256Signature,
-} from "./ecdsa.ts";
 
-type CryptoKey = webcrypto.CryptoKey;
-type JsonWebKey = webcrypto.JsonWebKey;
+type CryptoKeyLike = Parameters<typeof signEcdsaP256Sha256>[0];
 
 /**
  * Holds the server's public ECDSA P-256 certificate and non-exportable private signing key.
@@ -28,16 +30,16 @@ type JsonWebKey = webcrypto.JsonWebKey;
  */
 export class ServerIdentity {
   public readonly cert: CanonicalCertificate;
-  private readonly privateKey: CryptoKey;
+  private readonly privateKey: CryptoKeyLike;
 
-  constructor(cert: CanonicalCertificate, privateKey: CryptoKey) {
+  constructor(cert: CanonicalCertificate, privateKey: CryptoKeyLike) {
     this.cert = cert;
     this.privateKey = privateKey;
   }
 
   /** Signs raw bytes with the server's ECDSA P-256 key, returning a 64-byte IEEE P1363 signature. */
   public async signBytes(data: Uint8Array): Promise<Uint8Array> {
-    return signP256(this.privateKey, data);
+    return signEcdsaP256Sha256(this.privateKey, data);
   }
 
   /** Signs the canonical handshake transcript and returns the 64-byte signature in Base64. */
@@ -52,19 +54,19 @@ export class ServerIdentity {
   /** Creates a validated ServerIdentity from an in-memory certificate and private key (for tests). */
   public static async fromKeyPair(
     cert: CanonicalCertificate,
-    privateKey: CryptoKey,
+    privateKey: CryptoKeyLike,
     nowMs = Date.now(),
   ): Promise<ServerIdentity> {
     validateCertificateFields(cert, nowMs);
-    await importP256PublicKey(cert.publicKeyBase64);
+    await importEcdsaP256PublicKey(parseP256PublicKeyBase64(cert.publicKeyBase64));
 
     // Confirm the private key actually signs for cert.publicKeyBase64.
     const probe = new TextEncoder().encode("kripto-server-identity-probe-v1");
-    const sig = await signP256(privateKey, probe);
-    const valid = await verifyP256Signature(
+    const sig = await signEcdsaP256Sha256(privateKey, probe);
+    const valid = await verifyEcdsaP256Sha256Base64(
       cert.publicKeyBase64,
-      encodeBase64(sig),
       probe,
+      encodeBase64(sig),
     );
     if (!valid) {
       throw new Error(
@@ -95,9 +97,9 @@ function validateCertificateFields(
       "Sunucu sertifikasındaki signatureBase64 64 baytlık Base64 imza olmalıdır.",
     );
   }
-  if (cert.issuedAt > cert.expiresAt) {
+  if (cert.issuedAt >= cert.expiresAt) {
     throw new Error(
-      "Sunucu sertifikası geçerlilik aralığı hatalı (issuedAt > expiresAt).",
+      "Sunucu sertifikası geçerlilik aralığı hatalı (issuedAt >= expiresAt).",
     );
   }
   if (nowMs > cert.expiresAt) {
@@ -112,26 +114,46 @@ function validateCertificateFields(
   }
 }
 
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../..",
+);
+
+async function resolveReadablePath(filePath: string): Promise<string> {
+  if (path.isAbsolute(filePath)) {
+    return filePath;
+  }
+  const cwdCandidate = path.resolve(process.cwd(), filePath);
+  try {
+    await access(cwdCandidate);
+    return cwdCandidate;
+  } catch {
+    return path.resolve(REPO_ROOT, filePath);
+  }
+}
+
 async function readJsonFile(
   filePath: string,
   label: string,
-): Promise<unknown> {
-  const resolved = path.resolve(filePath);
+): Promise<{ data: unknown; resolvedPath: string }> {
+  const resolvedPath = await resolveReadablePath(filePath);
   let raw: string;
   try {
-    raw = await readFile(resolved, "utf8");
+    raw = await readFile(resolvedPath, "utf8");
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `${label} dosyası okunamadı (${resolved}): ${reason}. ` +
+      `${label} dosyası okunamadı (${resolvedPath}): ${reason}. ` +
         "Güven kökü ve sunucu özel anahtarının .local/ altında bulunduğundan emin olun.",
     );
   }
 
   try {
-    return JSON.parse(raw) as unknown;
+    return { data: JSON.parse(raw) as unknown, resolvedPath };
   } catch {
-    throw new Error(`${label} dosyası geçerli bir JSON değil (${resolved}).`);
+    throw new Error(
+      `${label} dosyası geçerli bir JSON değil (${resolvedPath}).`,
+    );
   }
 }
 
@@ -144,7 +166,10 @@ export async function loadServerIdentityFromFiles(
   privateKeyPath: string,
   nowMs = Date.now(),
 ): Promise<ServerIdentity> {
-  const rawCert = await readJsonFile(certPath, "Sunucu sertifikası");
+  const { data: rawCert, resolvedPath: resolvedCertPath } = await readJsonFile(
+    certPath,
+    "Sunucu sertifikası",
+  );
   if (
     rawCert !== null &&
     typeof rawCert === "object" &&
@@ -159,44 +184,48 @@ export async function loadServerIdentityFromFiles(
   const parsedCert = canonicalCertificateSchema.safeParse(rawCert);
   if (!parsedCert.success) {
     throw new Error(
-      `Sunucu sertifikası şema doğrulamasından geçemedi (${path.resolve(certPath)}).`,
+      `Sunucu sertifikası şema doğrulamasından geçemedi (${resolvedCertPath}).`,
     );
   }
   const cert = parsedCert.data;
-  validateCertificateFields(cert, nowMs);
-  await importP256PublicKey(cert.publicKeyBase64);
 
-  const rawJwk = await readJsonFile(privateKeyPath, "Sunucu özel anahtarı");
+  const { data: rawJwk, resolvedPath: resolvedKeyPath } = await readJsonFile(
+    privateKeyPath,
+    "Sunucu özel anahtarı",
+  );
   if (rawJwk === null || typeof rawJwk !== "object") {
     throw new Error("Sunucu özel anahtar JWK nesnesi geçersiz.");
   }
-  const jwk = rawJwk as JsonWebKey;
-  if (jwk.kty !== "EC" || jwk.crv !== "P-256" || typeof jwk.d !== "string") {
+  const jwk = rawJwk as Partial<EcdsaP256PrivateKeyJwk>;
+  if (
+    jwk.kty !== "EC" ||
+    jwk.crv !== "P-256" ||
+    typeof jwk.d !== "string" ||
+    typeof jwk.x !== "string" ||
+    typeof jwk.y !== "string"
+  ) {
     throw new Error(
       "Sunucu özel anahtarı geçerli bir ECDSA P-256 private JWK olmalıdır.",
     );
   }
 
-  const derivedPublicKeyBase64 = p256PublicKeyBase64FromJwk(jwk);
+  const validJwk = jwk as EcdsaP256PrivateKeyJwk;
+  const derivedPublicKeyBase64 = encodeBase64(
+    ecdsaP256PublicKeyRawFromJwk(validJwk),
+  );
   if (derivedPublicKeyBase64 !== cert.publicKeyBase64) {
     throw new Error(
       "Sunucu özel anahtarı (.local JWK), sertifikadaki açık anahtarla eşleşmiyor.",
     );
   }
 
-  let privateKey: CryptoKey;
+  let privateKey: CryptoKeyLike;
   try {
-    privateKey = await globalThis.crypto.subtle.importKey(
-      "jwk",
-      jwk,
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["sign"],
-    );
+    privateKey = await importEcdsaP256PrivateKeyJwk(validJwk);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `Sunucu özel anahtarı içe aktarılamadı (${path.resolve(privateKeyPath)}): ${reason}`,
+      `Sunucu özel anahtarı içe aktarılamadı (${resolvedKeyPath}): ${reason}`,
     );
   }
 

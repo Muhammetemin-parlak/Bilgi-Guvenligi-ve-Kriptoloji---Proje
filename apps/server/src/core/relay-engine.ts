@@ -1,3 +1,4 @@
+import { bytesToHex, encodeBase64 } from "@kripto/crypto";
 import {
   buildFileChunkAad,
   buildMessageAad,
@@ -7,17 +8,13 @@ import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { Session } from "../store/session.ts";
 import type { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
-import { decodeBase64, encodeBase64, toHex } from "./base64.ts";
 import { RelayError } from "./errors.ts";
-import {
-  AES_GCM_NONCE_LENGTH_BYTES,
-  AES_GCM_TAG_LENGTH_BYTES,
-  GcmDecryptError,
-} from "./gcm-cipher.ts";
-import type { AeadCipher } from "./gcm-cipher.ts";
 import type { ServerLogger } from "./server-logger.ts";
-
-export { RelayError } from "./errors.ts";
+import {
+  decryptFromSession,
+  encryptForSession,
+  type ServerCipher,
+} from "./session-aead.ts";
 
 export interface RelayTextRequest {
   messageId: string;
@@ -58,13 +55,12 @@ export interface FileTransferMeta {
 
 export interface RelayEngineDeps {
   sessionStore: SessionStore;
-  cipherEngine: AeadCipher;
+  cipherEngine: ServerCipher;
   sender: PacketSender;
   logger: ServerLogger;
   roomStore?: RoomStore;
 }
 
-const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 
 /**
@@ -76,7 +72,7 @@ const utf8Decoder = new TextDecoder();
  */
 export class RelayEngine {
   private readonly sessionStore: SessionStore;
-  private readonly cipherEngine: AeadCipher;
+  private readonly cipherEngine: ServerCipher;
   private readonly sender: PacketSender;
   private readonly logger: ServerLogger;
   private readonly roomStore?: RoomStore;
@@ -111,7 +107,7 @@ export class RelayEngine {
 
     try {
       const plainText =
-        request.mode === "INSECURE" ? request.payload : utf8Decoder.decode(plain);
+        plain === null ? request.payload : utf8Decoder.decode(plain);
       return await this.deliverTextToRecipients({
         sender,
         recipients,
@@ -120,7 +116,7 @@ export class RelayEngine {
         plainText,
       });
     } finally {
-      plain.fill(0);
+      plain?.fill(0);
     }
   }
 
@@ -306,29 +302,27 @@ export class RelayEngine {
                 "Dosya aktarımı sırasında oturum anahtarı değişti.",
               );
             }
-            const outSeq = target.sendSeq;
-            const nonceBytes = this.cipherEngine.generateNonce();
-            const aad = buildFileChunkAad({
-              transferId: meta.transferId,
-              chunkIndex,
-              roomId: meta.roomId ?? null,
-              seq: outSeq,
+            const encrypted = await encryptForSession({
+              session: target,
+              sessionKey: key,
+              cipherEngine: this.cipherEngine,
+              plainBytes: plainCopy,
+              buildAad: (outSeq) =>
+                buildFileChunkAad({
+                  transferId: meta.transferId,
+                  chunkIndex,
+                  roomId: meta.roomId ?? null,
+                  seq: outSeq,
+                }),
             });
-            const cipher = await this.cipherEngine.encrypt(
-              plainCopy,
-              key,
-              nonceBytes,
-              aad,
-            );
-            cipherPreview ??= toHex(cipher.subarray(0, 16));
-            target.sendSeq = outSeq + 1;
+            cipherPreview ??= bytesToHex(encrypted.cipherBytes.subarray(0, 16));
             this.sender.sendPush(target.socket, "file.chunk", {
               transferId: meta.transferId,
               ...(isRoomTransfer ? { roomId: meta.roomId } : {}),
               chunkIndex,
-              nonce: encodeBase64(nonceBytes),
-              seq: outSeq,
-              payload: encodeBase64(cipher),
+              nonce: encrypted.nonceBase64,
+              seq: encrypted.seq,
+              payload: encrypted.payloadBase64,
             });
           });
         } finally {
@@ -382,7 +376,7 @@ export class RelayEngine {
 
     try {
       const plainText =
-        request.mode === "INSECURE" ? request.payload : utf8Decoder.decode(plain);
+        plain === null ? request.payload : utf8Decoder.decode(plain);
       const timestamp = Date.now();
 
       this.roomStore?.appendMessage(roomId, {
@@ -409,7 +403,7 @@ export class RelayEngine {
         timestamp,
       });
     } finally {
-      plain.fill(0);
+      plain?.fill(0);
     }
   }
 
@@ -417,7 +411,7 @@ export class RelayEngine {
     sender: Session;
     recipients: Session[];
     request: RelayTextRequest;
-    plain: Uint8Array;
+    plain: Uint8Array | null;
     plainText: string;
     roomId?: string;
     timestamp?: number;
@@ -458,26 +452,24 @@ export class RelayEngine {
       }
 
       const sent = await recipient.enqueueSend(async () => {
-        if (!recipient.isOpen() || recipient.aesKey !== recipientKey) {
+        if (!recipient.isOpen() || recipient.aesKey !== recipientKey || plain === null) {
           return false;
         }
-        const outSeq = recipient.sendSeq;
-        const nonceBytes = this.cipherEngine.generateNonce();
-        const aad = buildMessageAad({
-          messageId: request.messageId,
-          roomId: roomId ?? null,
-          from: sender.clientId,
-          mode: "SECURE",
-          seq: outSeq,
+        const encrypted = await encryptForSession({
+          session: recipient,
+          sessionKey: recipientKey,
+          cipherEngine: this.cipherEngine,
+          plainBytes: plain,
+          buildAad: (outSeq) =>
+            buildMessageAad({
+              messageId: request.messageId,
+              roomId: roomId ?? null,
+              from: sender.clientId,
+              mode: "SECURE",
+              seq: outSeq,
+            }),
         });
-        const cipher = await this.cipherEngine.encrypt(
-          plain,
-          recipientKey,
-          nonceBytes,
-          aad,
-        );
-        const cipherPreview = toHex(cipher.subarray(0, 16));
-        recipient.sendSeq = outSeq + 1;
+        const cipherPreview = bytesToHex(encrypted.cipherBytes.subarray(0, 16));
         this.sender.sendPush(recipient.socket, "chat.message", {
           messageId: request.messageId,
           ...(roomId ? { roomId } : {}),
@@ -487,9 +479,9 @@ export class RelayEngine {
           ...(roomId && request.aesEngine
             ? { aesEngine: request.aesEngine }
             : {}),
-          nonce: encodeBase64(nonceBytes),
-          seq: outSeq,
-          payload: encodeBase64(cipher),
+          nonce: encrypted.nonceBase64,
+          seq: encrypted.seq,
+          payload: encrypted.payloadBase64,
           ...(timestamp !== undefined ? { timestamp } : {}),
         });
         this.logger.logRelayTraffic(
@@ -532,7 +524,7 @@ export class RelayEngine {
     if (room.mode === "SECURE" && requestedMode === "INSECURE") {
       throw new RelayError(
         "MODE_MISMATCH",
-        "Güvenli odada şifresiz trafik gönderilemez.",
+        "Korumalı odada şifresiz trafik gönderilemez.",
       );
     }
     if (requestedMode === "SECURE") {
@@ -580,14 +572,14 @@ export class RelayEngine {
   }
 
   /**
-   * Returns plaintext bytes: UTF-8 payload in INSECURE mode, authenticated decrypted bytes in SECURE mode.
-   * Advances `sender.recvSeq` only after GCM verification succeeds.
+   * Returns `null` in INSECURE mode (raw `request.payload` is used directly), or authenticated
+   * decrypted bytes in SECURE mode. Advances `sender.recvSeq` only after GCM verification succeeds.
    */
   private async readPlaintext(
     sender: Session,
     request: RelayTextRequest,
     senderKey: Uint8Array | null,
-  ): Promise<Uint8Array> {
+  ): Promise<Uint8Array | null> {
     if (senderKey === null) {
       if (request.nonce !== null) {
         throw new RelayError(
@@ -601,22 +593,9 @@ export class RelayEngine {
           "INSECURE modda seq null veya tanımsız olmalıdır.",
         );
       }
-      return utf8Encoder.encode(request.payload);
+      return null;
     }
 
-    const nonce = request.nonce === null ? null : decodeBase64(request.nonce);
-    const cipher = decodeBase64(request.payload);
-    if (
-      nonce === null ||
-      nonce.byteLength !== AES_GCM_NONCE_LENGTH_BYTES ||
-      cipher === null ||
-      cipher.byteLength < AES_GCM_TAG_LENGTH_BYTES
-    ) {
-      throw new RelayError(
-        "INVALID_PAYLOAD",
-        "nonce (12 bayt) ve payload (en az 16 bayt etiketli) geçerli Base64 olmalıdır.",
-      );
-    }
     if (
       request.seq === null ||
       request.seq === undefined ||
@@ -628,12 +607,6 @@ export class RelayEngine {
         "SECURE modda negatif olmayan geçerli bir seq zorunludur.",
       );
     }
-    if (request.seq !== sender.recvSeq) {
-      throw new RelayError(
-        "DECRYPT_FAILED",
-        `Beklenmeyen mesaj sıra numarası (beklenen: ${sender.recvSeq}, gelen: ${request.seq}).`,
-      );
-    }
 
     const aad = buildMessageAad({
       messageId: request.messageId,
@@ -643,24 +616,15 @@ export class RelayEngine {
       seq: request.seq,
     });
 
-    try {
-      const plain = await this.cipherEngine.decrypt(
-        cipher,
-        senderKey,
-        nonce,
-        aad,
-      );
-      sender.recvSeq += 1;
-      return plain;
-    } catch (error) {
-      if (error instanceof GcmDecryptError) {
-        throw new RelayError(
-          "DECRYPT_FAILED",
-          "Mesaj gönderenin anahtarı veya AAD ile doğrulanamadı.",
-        );
-      }
-      throw error;
-    }
+    return decryptFromSession({
+      session: sender,
+      cipherEngine: this.cipherEngine,
+      nonceBase64: request.nonce,
+      seq: request.seq,
+      payloadBase64: request.payload,
+      aad,
+      frameLabel: "mesaj",
+    });
   }
 
   /** Resolves eligible open recipients matching the sender's mode and readiness. */

@@ -3,8 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
+import { verifyEcdsaP256Sha256Base64 } from "@kripto/crypto";
 import { loadServerConfig } from "../core/config.ts";
-import { verifyP256Signature } from "../core/ecdsa.ts";
 import { loadServerIdentityFromFiles } from "../core/server-identity.ts";
 import { createTestServerIdentity } from "./test-helpers.ts";
 
@@ -28,7 +28,6 @@ describe("ServerConfig env parsing", () => {
     assert.equal(cfg.host, "0.0.0.0");
     assert.equal(cfg.serverCertPath, "apps/server/certs/dev-server-cert.json");
     assert.equal(cfg.serverPrivateKeyPath, ".local/dev-server-private-key.jwk");
-    assert.equal(cfg.allowMissingFileSignature, false);
     assert.equal(cfg.maxFileBytes, 26_214_400);
     assert.equal(cfg.maxTotalChunks, 512);
     assert.equal(cfg.maxFrameBytes, 262_144);
@@ -41,7 +40,6 @@ describe("ServerConfig env parsing", () => {
       STORAGE_DIR: "/tmp/files",
       KRIPTO_SERVER_CERT_PATH: "custom/cert.json",
       KRIPTO_SERVER_PRIVATE_KEY_PATH: "custom/key.jwk",
-      KRIPTO_ALLOW_MISSING_FILE_SIGNATURE: "1",
       KRIPTO_MAX_FILE_BYTES: "1024",
       KRIPTO_MAX_TOTAL_CHUNKS: "8",
       KRIPTO_MAX_FRAME_BYTES: "65536",
@@ -49,7 +47,6 @@ describe("ServerConfig env parsing", () => {
     assert.equal(cfg.port, 4000);
     assert.equal(cfg.host, "127.0.0.1");
     assert.equal(cfg.storageDir, "/tmp/files");
-    assert.equal(cfg.allowMissingFileSignature, true);
     assert.equal(cfg.maxFileBytes, 1024);
     assert.equal(cfg.maxTotalChunks, 8);
     assert.equal(cfg.maxFrameBytes, 65_536);
@@ -58,9 +55,6 @@ describe("ServerConfig env parsing", () => {
     assert.throws(() => loadServerConfig({ KRIPTO_MAX_TOTAL_CHUNKS: "-1" }));
     assert.throws(() =>
       loadServerConfig({ KRIPTO_MAX_FRAME_BYTES: "999999999" }),
-    );
-    assert.throws(() =>
-      loadServerConfig({ KRIPTO_ALLOW_MISSING_FILE_SIGNATURE: "yes" }),
     );
   });
 });
@@ -81,10 +75,10 @@ describe("loadServerIdentityFromFiles fail-fast validation", () => {
     const sig = await loaded.signBytes(payload);
     assert.equal(sig.byteLength, 64);
     assert.equal(
-      await verifyP256Signature(
+      await verifyEcdsaP256Sha256Base64(
         loaded.cert.publicKeyBase64,
-        Buffer.from(sig).toString("base64"),
         payload,
+        Buffer.from(sig).toString("base64"),
       ),
       true,
     );

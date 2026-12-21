@@ -1,122 +1,113 @@
-import type { webcrypto } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
-  AES_KEY_LENGTH_BYTES,
-  deriveHkdfBytes,
+  CipherEngine,
+  concatBytes,
+  decodeBase64,
+  deriveAesKey,
+  encodeBase64,
+  exportEcdsaP256PrivateKeyJwk,
+  generateDeviceIdentity,
+  generateEcdsaP256KeyPair,
+  HANDSHAKE_NONCE_LENGTH_BYTES,
   randomBytes,
+  signCanonicalCertificate,
+  signFileAuthorship,
+  type EcdsaP256PrivateKeyJwk,
 } from "@kripto/crypto";
 import {
-  buildCertificateSigningBytes,
   buildFileAuthorshipSigningBytes,
   buildHkdfInfo,
 } from "@kripto/protocol";
 import type {
-  CanonicalCertificate,
   FileAuthorshipSigningInput,
   KeyExchangeMethod,
 } from "@kripto/protocol";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import {
-  concatBytes,
-  exportP256PublicKeyBase64,
-  signP256,
-} from "../core/ecdsa.ts";
 import { ServerIdentity } from "../core/server-identity.ts";
-
-type CryptoKey = webcrypto.CryptoKey;
-type JsonWebKey = webcrypto.JsonWebKey;
+import { ServerLogger } from "../core/server-logger.ts";
 
 export interface TestDeviceIdentity {
   publicKeyBase64: string;
-  privateKey: CryptoKey;
-  publicKey: CryptoKey;
   signFile: (input: FileAuthorshipSigningInput) => Promise<string>;
 }
 
 export interface TestServerCaBundle {
   rootCaPublicKeyBase64: string;
   serverIdentity: ServerIdentity;
-  serverPrivateKeyJwk: JsonWebKey;
+  serverPrivateKeyJwk: EcdsaP256PrivateKeyJwk;
+}
+
+/** Silent ServerLogger subclass for tests that want clean stdout. */
+export class QuietLogger extends ServerLogger {
+  override logConnection(): void {}
+  override logHandshake(): void {}
+  override logRelayTraffic(): void {}
+  override logFileSaved(): void {}
+  override logError(): void {}
+}
+
+/** Computes lowercase hex SHA-256 digest of raw bytes. */
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** Creates a LIBRARY AES-128-GCM CipherEngine instance for tests. */
+export function createTestCipher(): CipherEngine {
+  return new CipherEngine("LIBRARY");
 }
 
 /** Generates an ephemeral Root CA + signed server certificate and returns a validated ServerIdentity. */
 export async function createTestServerIdentity(
   options: { subjectId?: string; issuedAt?: number; expiresAt?: number } = {},
 ): Promise<TestServerCaBundle> {
-  const subtle = globalThis.crypto.subtle;
-  const caPair = await subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"],
-  );
-  const serverPair = await subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign", "verify"],
-  );
-
-  const rootCaPublicKeyBase64 = await exportP256PublicKeyBase64(caPair.publicKey);
-  const serverPublicKeyBase64 = await exportP256PublicKeyBase64(
-    serverPair.publicKey,
-  );
-  const serverPrivateKeyJwk = (await subtle.exportKey(
-    "jwk",
+  const caPair = await generateEcdsaP256KeyPair({ extractablePrivateKey: true });
+  const serverPair = await generateEcdsaP256KeyPair({
+    extractablePrivateKey: true,
+  });
+  const serverPrivateKeyJwk = await exportEcdsaP256PrivateKeyJwk(
     serverPair.privateKey,
-  )) as JsonWebKey;
+  );
 
   const now = Date.now();
-  const body = {
-    version: 1 as const,
+  const cert = await signCanonicalCertificate(caPair.privateKey, {
+    version: 1,
     subjectId: options.subjectId ?? "kripto-test-server",
-    role: "server" as const,
-    publicKeyBase64: serverPublicKeyBase64,
+    role: "server",
+    publicKeyBase64: serverPair.publicKeyBase64,
     issuedAt: options.issuedAt ?? now - 60_000,
     expiresAt: options.expiresAt ?? now + 24 * 60 * 60 * 1000,
     issuer: "Kripto Dev Root CA",
-  };
-  const certSig = await signP256(
-    caPair.privateKey,
-    buildCertificateSigningBytes(body),
-  );
-  const cert: CanonicalCertificate = {
-    ...body,
-    signatureBase64: encodeBase64(certSig),
-  };
+  });
 
   const serverIdentity = await ServerIdentity.fromKeyPair(
     cert,
     serverPair.privateKey,
   );
-  return { rootCaPublicKeyBase64, serverIdentity, serverPrivateKeyJwk };
+  return {
+    rootCaPublicKeyBase64: caPair.publicKeyBase64,
+    serverIdentity,
+    serverPrivateKeyJwk,
+  };
 }
 
 /** Generates an ephemeral ECDSA P-256 client device identity capable of signing file transfers. */
 export async function createTestDeviceIdentity(): Promise<TestDeviceIdentity> {
-  const pair = await globalThis.crypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign", "verify"],
-  );
-  const publicKeyBase64 = await exportP256PublicKeyBase64(pair.publicKey);
+  const identity = await generateDeviceIdentity();
   return {
-    publicKeyBase64,
-    privateKey: pair.privateKey,
-    publicKey: pair.publicKey,
-    signFile: async (input: FileAuthorshipSigningInput) => {
-      const sig = await signP256(
-        pair.privateKey,
+    publicKeyBase64: identity.publicKeyBase64,
+    signFile: (input: FileAuthorshipSigningInput) =>
+      signFileAuthorship(
+        identity.privateKey,
         buildFileAuthorshipSigningBytes(input),
-      );
-      return encodeBase64(sig);
-    },
+      ),
   };
 }
 
 /** Generates a 32-byte Base64 handshake nonce. */
 export function makeHandshakeNonce(): string {
-  return encodeBase64(randomBytes(32));
+  return encodeBase64(randomBytes(HANDSHAKE_NONCE_LENGTH_BYTES));
 }
 
-/** Derives a 16-byte AES-128-GCM session key using Phase 2 raw 64-byte nonce salt HKDF-SHA256. */
+/** Derives a 16-byte AES-128-GCM session key using raw 64-byte nonce-salted HKDF-SHA256. */
 export async function deriveTestSessionKey(
   rawSecret: Uint8Array,
   clientId: string,
@@ -127,17 +118,14 @@ export async function deriveTestSessionKey(
   const clientNonce = decodeBase64(clientNonceBase64);
   const serverNonce = decodeBase64(serverNonceBase64);
   if (
-    !clientNonce ||
-    clientNonce.byteLength !== 32 ||
-    !serverNonce ||
-    serverNonce.byteLength !== 32
+    clientNonce.byteLength !== HANDSHAKE_NONCE_LENGTH_BYTES ||
+    serverNonce.byteLength !== HANDSHAKE_NONCE_LENGTH_BYTES
   ) {
     throw new Error("Test handshake nonces must be 32-byte Base64.");
   }
-  return deriveHkdfBytes(
+  return deriveAesKey(
     rawSecret,
     concatBytes(clientNonce, serverNonce),
     buildHkdfInfo(method, clientId),
-    AES_KEY_LENGTH_BYTES,
   );
 }

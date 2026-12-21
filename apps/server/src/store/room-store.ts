@@ -64,11 +64,6 @@ export class RoomStore {
     return room ? room.bannedClientIds.has(clientId) : false;
   }
 
-  public getMemberIds(roomId: string): string[] {
-    const room = this.getRoom(roomId);
-    return room ? [...room.memberIds] : [];
-  }
-
   public getClientRoomIds(clientId: string): string[] {
     const now = Date.now();
     const roomIds: string[] = [];
@@ -324,17 +319,15 @@ export class RoomStore {
     };
   }
 
-  public removeMemberFromOtherRooms(
+  private removeMemberFromOtherRooms(
     clientId: string,
     keepRoomId: string,
-  ): ServerRoom[] {
-    const leftRooms: ServerRoom[] = [];
+  ): void {
     for (const room of this.rooms.values()) {
-      if (room.id !== keepRoomId && room.memberIds.delete(clientId)) {
-        leftRooms.push(room);
+      if (room.id !== keepRoomId) {
+        room.memberIds.delete(clientId);
       }
     }
-    return leftRooms;
   }
 
   public leaveRoom(roomId: string, clientId: string): ServerRoom {
@@ -477,11 +470,6 @@ export class RoomStore {
       return;
     }
     appendRoomTransfer(room, transfer);
-  }
-
-  public getTransfers(roomId: string): StoredRoomTransfer[] {
-    const room = this.requireRoom(roomId);
-    return [...room.transfers];
   }
 
   public getHistory(

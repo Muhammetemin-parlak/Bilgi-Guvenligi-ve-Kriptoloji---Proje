@@ -52,7 +52,7 @@ describe("@kripto/server - ServerLogger & RequestContext", () => {
       logs[2] ?? "",
       /\[HANDSHAKE\] client=ali method=ECDH keyGen=1\.23ms exchange=4\.57ms bytes=128/
     );
-    // 80 karakterden uzun düz metin önizlemesi kırpılmalı ve SECURE modda cipher görünmeli
+    // Plaintext previews over 80 chars should be truncated and SECURE logs should show cipher preview
     assert.match(logs[3] ?? "", /\[RELAY:SECURE\] ali -> veli \| plain="A{80}\.\.\." \| cipher=deadbeef/);
     assert.match(logs[4] ?? "", /\[RELAY:INSECURE\] ali -> veli \| plain="merhaba"/);
     assert.ok(!(logs[4] ?? "").includes("cipher="));

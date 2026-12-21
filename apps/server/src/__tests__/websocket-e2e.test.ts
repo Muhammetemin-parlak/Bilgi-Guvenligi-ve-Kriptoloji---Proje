@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import {
+  decodeBase64,
+  encodeBase64,
+  KeyExchangeOrchestrator,
+} from "@kripto/crypto";
 import {
   buildFileChunkAad,
   buildMessageAad,
@@ -14,26 +17,19 @@ import {
 import type { KeyExchangeMethod } from "@kripto/protocol";
 import { WebSocket } from "ws";
 import { registerCryptoRoutes } from "../controllers/register-controllers.ts";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
-import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { FileStorageService } from "../store/file-storage-service.ts";
 import { SessionStore } from "../store/session-store.ts";
 import { SocketGateway } from "../transport/socket-gateway.ts";
 import {
+  createTestCipher,
   createTestDeviceIdentity,
   createTestServerIdentity,
   deriveTestSessionKey,
   makeHandshakeNonce,
+  QuietLogger,
+  sha256Hex,
 } from "./test-helpers.ts";
-
-class QuietLogger extends ServerLogger {
-  override logConnection(): void {}
-  override logHandshake(): void {}
-  override logRelayTraffic(): void {}
-  override logFileSaved(): void {}
-}
 
 interface Frame {
   kind: "res" | "push";
@@ -74,7 +70,7 @@ class TestClient {
     for (;;) {
       const found = find();
       if (found !== undefined) return found;
-      if (Date.now() > deadline) throw new Error(`Zaman aşımı: ${what}`);
+      if (Date.now() > deadline) throw new Error(`Timeout waiting for: ${what}`);
       await new Promise<void>((resolve) => {
         this.waiters.push(resolve);
         setTimeout(resolve, 50);
@@ -96,14 +92,14 @@ class TestClient {
     );
     return this.waitFor(
       () => this.frames.find((f) => f.kind === "res" && f.re === id),
-      `${type} yanıtı`,
+      `${type} response`,
     );
   }
 
   public async push(type: string, nth = 0): Promise<Frame> {
     return this.waitFor(
       () => this.frames.filter((f) => f.kind === "push" && f.type === type)[nth],
-      `${type} push'u`,
+      `${type} push`,
     );
   }
 
@@ -112,12 +108,11 @@ class TestClient {
   }
 }
 
-const sha256 = (bytes: Uint8Array) =>
-  createHash("sha256").update(bytes).digest("hex");
+const sha256 = sha256Hex;
 const text = (s: string) => new TextEncoder().encode(s);
 const fromText = (b: Uint8Array) => new TextDecoder().decode(b);
 
-const port = 20000 + Math.floor(Math.random() * 20000);
+let port = 0;
 let gateway: SocketGateway;
 let storageDir: string;
 let sessionStore: SessionStore;
@@ -138,7 +133,9 @@ before(async () => {
     logger,
     serverIdentity: ca.serverIdentity,
   });
-  await gateway.listen(port, "127.0.0.1");
+  await gateway.listen(0, "127.0.0.1");
+  port = gateway.getBoundPort() ?? 0;
+  assert.ok(port > 0, "expected bound ephemeral port");
 });
 
 after(async () => {
@@ -204,7 +201,7 @@ for (const method of ["ECDH", "KYBER-768"] as KeyExchangeMethod[]) {
       const ali = await connect(id1, "Ali");
       const ayse = await connect(id2, "Ayse");
       try {
-        const cipher = new WebCryptoGcmCipher();
+        const cipher = createTestCipher();
         const aliId = await createTestDeviceIdentity();
         sessionStore.get(id1)!.publicKeyBase64 = aliId.publicKeyBase64;
 

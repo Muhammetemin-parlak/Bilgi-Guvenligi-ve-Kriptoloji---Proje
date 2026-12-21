@@ -1,18 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { decodeBase64, encodeBase64 } from "@kripto/crypto";
 import { buildMessageAad, PROTOCOL_VERSION } from "@kripto/protocol";
 import type { WebSocket } from "ws";
 import {
   MESSAGE_ROUTES,
   MessageController,
 } from "../controllers/message-controller.ts";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
-import { RelayEngine, RelayError } from "../core/relay-engine.ts";
+import { RelayError } from "../core/errors.ts";
+import { RelayEngine } from "../core/relay-engine.ts";
 import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketError, PacketSender } from "../transport/packet-sender.ts";
+import { createTestCipher } from "./test-helpers.ts";
 
 interface Push {
   socket: WebSocket;
@@ -68,7 +69,7 @@ function setup() {
   };
   const sessionStore = new SessionStore();
   const logger = new QuietLogger();
-  const cipher = new WebCryptoGcmCipher();
+  const cipher = createTestCipher();
   const sockets: Record<string, WebSocket> = {};
   for (const id of ["a", "b", "c"]) {
     sockets[id] = { readyState: 1 } as unknown as WebSocket;
@@ -410,6 +411,121 @@ describe("RelayEngine — SECURE mode (AES-128-GCM + AAD + seq)", () => {
       payload: encodeBase64(bytes),
     });
     assert.equal(wrongTag.error?.code, "DECRYPT_FAILED");
+    assert.equal(env.session("a").recvSeq, 0);
+  });
+
+  it("rejects reused AES-GCM nonce under the same session key even when seq increments", async () => {
+    const env = setup();
+    env.makeSecure("a");
+    env.makeSecure("b");
+
+    const reusedNonce = new Uint8Array(12).fill(0x42);
+    const reusedNonceB64 = encodeBase64(reusedNonce);
+    const aad0 = buildMessageAad({
+      messageId: "m-nonce-0",
+      roomId: null,
+      from: "a",
+      mode: "SECURE",
+      seq: 0,
+    });
+    const ct0 = await env.cipher.encrypt(
+      new TextEncoder().encode("first"),
+      KEYS.a!,
+      reusedNonce,
+      aad0,
+    );
+    const ok0 = await env.send("a", "r-n0", MESSAGE_ROUTES.send, {
+      messageId: "m-nonce-0",
+      to: "b",
+      mode: "SECURE",
+      nonce: reusedNonceB64,
+      seq: 0,
+      payload: encodeBase64(ct0),
+    });
+    assert.equal(ok0.ok, true);
+    assert.equal(env.session("a").recvSeq, 1);
+
+    // Same nonce reused with incremented seq 1 must be rejected without advancing recvSeq
+    const aad1 = buildMessageAad({
+      messageId: "m-nonce-1",
+      roomId: null,
+      from: "a",
+      mode: "SECURE",
+      seq: 1,
+    });
+    const ct1 = await env.cipher.encrypt(
+      new TextEncoder().encode("second-reused"),
+      KEYS.a!,
+      reusedNonce,
+      aad1,
+    );
+    const dupNonce = await env.send("a", "r-n1", MESSAGE_ROUTES.send, {
+      messageId: "m-nonce-1",
+      to: "b",
+      mode: "SECURE",
+      nonce: reusedNonceB64,
+      seq: 1,
+      payload: encodeBase64(ct1),
+    });
+    assert.equal(dupNonce.error?.code, "DECRYPT_FAILED");
+    assert.equal(env.session("a").recvSeq, 1);
+  });
+
+  it("rejects cross-room and cross-sender ciphertext splicing via AAD binding", async () => {
+    const env = setup();
+    env.makeSecure("a");
+    env.makeSecure("b");
+
+    // Encrypt valid ciphertext for room-A, then splice it into direct (roomId: null)
+    const nonceA = env.cipher.generateNonce();
+    const roomAAad = buildMessageAad({
+      messageId: "m-splice",
+      roomId: "room-A",
+      from: "a",
+      mode: "SECURE",
+      seq: 0,
+    });
+    const ctRoomA = await env.cipher.encrypt(
+      new TextEncoder().encode("for room A only"),
+      KEYS.a!,
+      nonceA,
+      roomAAad,
+    );
+    const crossRoom = await env.send("a", "r-xroom", MESSAGE_ROUTES.send, {
+      messageId: "m-splice",
+      to: "b",
+      mode: "SECURE",
+      nonce: encodeBase64(nonceA),
+      seq: 0,
+      payload: encodeBase64(ctRoomA),
+    });
+    assert.equal(crossRoom.error?.code, "DECRYPT_FAILED");
+    assert.equal(env.session("a").recvSeq, 0);
+
+    // Encrypt valid ciphertext bound to sender "b", then attempt to send it as sender "a"
+    const nonceB = env.cipher.generateNonce();
+    const wrongSenderAad = buildMessageAad({
+      messageId: "m-sender",
+      roomId: null,
+      from: "b",
+      mode: "SECURE",
+      seq: 0,
+    });
+    const ctWrongSender = await env.cipher.encrypt(
+      new TextEncoder().encode("spoofed sender"),
+      KEYS.a!,
+      nonceB,
+      wrongSenderAad,
+    );
+    const crossSender = await env.send("a", "r-xsender", MESSAGE_ROUTES.send, {
+      messageId: "m-sender",
+      to: "b",
+      mode: "SECURE",
+      nonce: encodeBase64(nonceB),
+      seq: 0,
+      payload: encodeBase64(ctWrongSender),
+    });
+    assert.equal(crossSender.error?.code, "DECRYPT_FAILED");
     assert.equal(env.session("a").recvSeq, 0);
   });
 });

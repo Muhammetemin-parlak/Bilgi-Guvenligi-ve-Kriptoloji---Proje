@@ -1,12 +1,14 @@
+import { verifyFileAuthorship } from "@kripto/crypto";
 import {
   buildFileAuthorshipSigningBytes,
   buildFileChunkAad,
+  decodeBase64Strict,
   FILE_CHUNK_SIZE_BYTES,
-  fileCancelSchema,
-  fileChunkSchema,
-  fileDownloadSchema,
-  fileEndSchema,
-  fileStartSchema,
+  fileCancelPayloadSchema,
+  fileChunkPayloadSchema,
+  fileDownloadPayloadSchema,
+  fileEndPayloadSchema,
+  fileStartPayloadSchema,
 } from "@kripto/protocol";
 import type {
   AesEngine,
@@ -17,18 +19,14 @@ import type {
   FileStartPayload,
   SecurityMode,
 } from "@kripto/protocol";
-import { decodeBase64 } from "../core/base64.ts";
 import { DEFAULT_MAX_TOTAL_CHUNKS } from "../core/config.ts";
-import { verifyP256Signature } from "../core/ecdsa.ts";
 import { RelayError } from "../core/errors.ts";
-import {
-  AES_GCM_NONCE_LENGTH_BYTES,
-  AES_GCM_TAG_LENGTH_BYTES,
-  GcmDecryptError,
-} from "../core/gcm-cipher.ts";
-import type { AeadCipher } from "../core/gcm-cipher.ts";
 import type { RelayEngine } from "../core/relay-engine.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
+import {
+  decryptFromSession,
+  type ServerCipher,
+} from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { FileStorageService } from "../store/file-storage-service.ts";
 import type { Session } from "../store/session.ts";
@@ -65,7 +63,7 @@ interface TransferInfo {
 
 export interface FileControllerDeps {
   fileStorage: FileStorageService;
-  cipherEngine: AeadCipher;
+  cipherEngine: ServerCipher;
   relayEngine: RelayEngine;
   logger: ServerLogger;
   maxTotalChunks?: number;
@@ -79,7 +77,7 @@ export interface FileControllerDeps {
  */
 export class FileController {
   private readonly fileStorage: FileStorageService;
-  private readonly cipherEngine: AeadCipher;
+  private readonly cipherEngine: ServerCipher;
   private readonly relayEngine: RelayEngine;
   private readonly logger: ServerLogger;
   private readonly maxTotalChunks: number;
@@ -95,19 +93,19 @@ export class FileController {
   }
 
   public register(router: MessageRouter): void {
-    router.register(FILE_ROUTES.start, fileStartSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.start, fileStartPayloadSchema, (ctx, data) =>
       this.handleStart(ctx, data),
     );
-    router.register(FILE_ROUTES.chunk, fileChunkSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.chunk, fileChunkPayloadSchema, (ctx, data) =>
       this.handleChunk(ctx, data),
     );
-    router.register(FILE_ROUTES.end, fileEndSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.end, fileEndPayloadSchema, (ctx, data) =>
       this.handleEnd(ctx, data),
     );
-    router.register(FILE_ROUTES.download, fileDownloadSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.download, fileDownloadPayloadSchema, (ctx, data) =>
       this.handleDownload(ctx, data),
     );
-    router.register(FILE_ROUTES.cancel, fileCancelSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.cancel, fileCancelPayloadSchema, (ctx, data) =>
       this.handleCancel(ctx, data),
     );
   }
@@ -179,7 +177,6 @@ export class FileController {
         fileName: data.fileName,
         mimeType: data.mimeType,
         sizeBytes: data.sizeBytes,
-        totalChunks: data.totalChunks,
         expectedSha256: data.sha256,
       });
     } catch (error) {
@@ -326,10 +323,10 @@ export class FileController {
       totalChunks: transfer.totalChunks,
       sha256: transfer.sha256,
     });
-    const signatureValid = await verifyP256Signature(
+    const signatureValid = await verifyFileAuthorship(
       registeredPublicKey,
-      data.authorSignatureBase64,
       signingBytes,
+      data.authorSignatureBase64,
     );
     if (!signatureValid) {
       await this.abortActiveTransfer(transfer.transferId);
@@ -464,10 +461,6 @@ export class FileController {
     transfer: TransferInfo,
     data: FileChunkPayload,
   ): Promise<Uint8Array> {
-    const body = decodeBase64(data.payload);
-    if (body === null) {
-      throw new RelayError("INVALID_PAYLOAD", "payload geçerli bir Base64 değil.");
-    }
     if (transfer.mode === "INSECURE") {
       if (data.nonce !== null) {
         throw new RelayError(
@@ -481,26 +474,16 @@ export class FileController {
           "INSECURE modda seq null veya tanımsız olmalıdır.",
         );
       }
+      const body = decodeBase64Strict(data.payload);
+      if (body === null) {
+        throw new RelayError(
+          "INVALID_PAYLOAD",
+          "payload geçerli bir Base64 değil.",
+        );
+      }
       return body;
     }
 
-    const nonce = data.nonce === null ? null : decodeBase64(data.nonce);
-    if (
-      nonce === null ||
-      nonce.byteLength !== AES_GCM_NONCE_LENGTH_BYTES ||
-      session.aesKey === null
-    ) {
-      throw new RelayError(
-        "INVALID_PAYLOAD",
-        "nonce (12 bayt) geçerli Base64 olmalıdır.",
-      );
-    }
-    if (body.byteLength < AES_GCM_TAG_LENGTH_BYTES) {
-      throw new RelayError(
-        "INVALID_PAYLOAD",
-        "Şifreli dosya dilimi en az 16 bayt (GCM etiketi) olmalıdır.",
-      );
-    }
     if (
       data.seq === null ||
       data.seq === undefined ||
@@ -512,12 +495,6 @@ export class FileController {
         "Şifreli dosya diliminde negatif olmayan geçerli bir seq zorunludur.",
       );
     }
-    if (data.seq !== session.recvSeq) {
-      throw new RelayError(
-        "DECRYPT_FAILED",
-        `Beklenmeyen dosya dilimi sıra numarası (beklenen: ${session.recvSeq}, gelen: ${data.seq}).`,
-      );
-    }
 
     const aad = buildFileChunkAad({
       transferId: data.transferId,
@@ -526,23 +503,14 @@ export class FileController {
       seq: data.seq,
     });
 
-    try {
-      const plain = await this.cipherEngine.decrypt(
-        body,
-        session.aesKey,
-        nonce,
-        aad,
-      );
-      session.recvSeq += 1;
-      return plain;
-    } catch (error) {
-      if (error instanceof GcmDecryptError) {
-        throw new RelayError(
-          "DECRYPT_FAILED",
-          "Dosya dilimi gönderenin anahtarı veya AAD ile doğrulanamadı.",
-        );
-      }
-      throw error;
-    }
+    return decryptFromSession({
+      session,
+      cipherEngine: this.cipherEngine,
+      nonceBase64: data.nonce,
+      seq: data.seq,
+      payloadBase64: data.payload,
+      aad,
+      frameLabel: "dosya dilimi",
+    });
   }
 }

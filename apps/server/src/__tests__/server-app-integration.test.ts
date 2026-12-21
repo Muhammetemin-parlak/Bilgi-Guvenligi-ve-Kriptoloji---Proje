@@ -4,7 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import {
+  decodeBase64,
+  encodeBase64,
+  KeyExchangeOrchestrator,
+} from "@kripto/crypto";
 import {
   buildFileChunkAad,
   buildMessageAad,
@@ -13,10 +17,9 @@ import {
 } from "@kripto/protocol";
 import type { KeyExchangeMethod } from "@kripto/protocol";
 import { WebSocket } from "ws";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { ServerApp } from "../server-app.ts";
 import {
+  createTestCipher,
   createTestDeviceIdentity,
   createTestServerIdentity,
   deriveTestSessionKey,
@@ -65,7 +68,7 @@ class WsTestClient {
     for (;;) {
       const found = find();
       if (found !== undefined) return found;
-      if (Date.now() > deadline) throw new Error(`Zaman aşımı: ${label}`);
+      if (Date.now() > deadline) throw new Error(`Timeout waiting for: ${label}`);
       await new Promise<void>((resolve) => {
         this.waiters.push(resolve);
         setTimeout(resolve, 40);
@@ -186,7 +189,7 @@ describe("ServerApp full controller integration", () => {
     await Promise.all([ali.opened(), ayse.opened()]);
 
     try {
-      const cipher = new WebCryptoGcmCipher();
+      const cipher = createTestCipher();
       const aliId = await createTestDeviceIdentity();
       assert.equal(
         (

@@ -1,6 +1,11 @@
 import {
+  importEcdsaP256PublicKey,
+  parseP256PublicKeyBase64,
+} from "@kripto/crypto";
+import {
   buildMessageAad,
   chatHistoryPayloadSchema,
+  publicKey65Base64Schema,
   roomBanPayloadSchema,
   roomCodeCreatePayloadSchema,
   roomCodeRevokePayloadSchema,
@@ -29,10 +34,11 @@ import type {
   RoomUpdatePayload,
   SessionProfilePayload,
 } from "@kripto/protocol";
-import { encodeBase64 } from "../core/base64.ts";
-import { isValidP256PublicKeyBase64 } from "../core/ecdsa.ts";
 import { RelayError } from "../core/errors.ts";
-import type { AeadCipher } from "../core/gcm-cipher.ts";
+import {
+  encryptForSession,
+  type ServerCipher,
+} from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { SessionStore } from "../store/session-store.ts";
@@ -61,7 +67,7 @@ export interface RoomControllerDeps {
   roomStore: RoomStore;
   sessionStore: SessionStore;
   sender: PacketSender;
-  cipherEngine: AeadCipher;
+  cipherEngine: ServerCipher;
   onBroadcastClientList?: () => void;
 }
 
@@ -73,7 +79,7 @@ export class RoomController {
   private readonly roomStore: RoomStore;
   private readonly sessionStore: SessionStore;
   private readonly sender: PacketSender;
-  private readonly cipherEngine: AeadCipher;
+  private readonly cipherEngine: ServerCipher;
   private readonly onBroadcastClientList?: () => void;
 
   constructor(deps: RoomControllerDeps) {
@@ -131,7 +137,18 @@ export class RoomController {
     data: SessionProfilePayload,
   ): Promise<void> {
     if (data.publicKeyBase64 !== undefined) {
-      const validPoint = await isValidP256PublicKeyBase64(data.publicKeyBase64);
+      let validPoint = publicKey65Base64Schema.safeParse(
+        data.publicKeyBase64,
+      ).success;
+      if (validPoint) {
+        try {
+          await importEcdsaP256PublicKey(
+            parseP256PublicKeyBase64(data.publicKeyBase64),
+          );
+        } catch {
+          validPoint = false;
+        }
+      }
       if (!validPoint) {
         throw new RelayError(
           "INVALID_PAYLOAD",
@@ -367,6 +384,9 @@ export class RoomController {
 
     const sessionKey = ctx.session.aesKey;
     await ctx.session.enqueueSend(async () => {
+      if (!ctx.session.isOpen()) {
+        return;
+      }
       if (ctx.session.aesKey !== sessionKey) {
         throw new RelayError(
           "HANDSHAKE_REQUIRED",
@@ -377,28 +397,26 @@ export class RoomController {
       const messages: ChatHistoryWireMessage[] = [];
       for (const msg of result.messages) {
         if (msg.mode === "SECURE") {
-          const outSeq = ctx.session.sendSeq;
-          const nonceBytes = this.cipherEngine.generateNonce();
-          const aad = buildMessageAad({
-            messageId: msg.id,
-            roomId: msg.roomId,
-            from: msg.from,
-            mode: "SECURE",
-            seq: outSeq,
-          });
           const plainBytes = utf8Encoder.encode(msg.text);
-          let cipherBytes: Uint8Array;
+          let encrypted: Awaited<ReturnType<typeof encryptForSession>>;
           try {
-            cipherBytes = await this.cipherEngine.encrypt(
-              plainBytes,
+            encrypted = await encryptForSession({
+              session: ctx.session,
               sessionKey,
-              nonceBytes,
-              aad,
-            );
+              cipherEngine: this.cipherEngine,
+              plainBytes,
+              buildAad: (outSeq) =>
+                buildMessageAad({
+                  messageId: msg.id,
+                  roomId: msg.roomId,
+                  from: msg.from,
+                  mode: "SECURE",
+                  seq: outSeq,
+                }),
+            });
           } finally {
             plainBytes.fill(0);
           }
-          ctx.session.sendSeq = outSeq + 1;
           messages.push({
             id: msg.id,
             roomId: msg.roomId,
@@ -406,9 +424,9 @@ export class RoomController {
             fromName: msg.fromName,
             mode: msg.mode,
             ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
-            nonce: encodeBase64(nonceBytes),
-            seq: outSeq,
-            payload: encodeBase64(cipherBytes),
+            nonce: encrypted.nonceBase64,
+            seq: encrypted.seq,
+            payload: encrypted.payloadBase64,
             timestamp: msg.timestamp,
             status: msg.status,
           });

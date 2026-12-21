@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import {
+  decodeBase64,
+  encodeBase64,
+  verifyFileAuthorship,
+} from "@kripto/crypto";
+import {
   buildFileAuthorshipSigningBytes,
   buildFileChunkAad,
   FILE_CHUNK_SIZE_BYTES,
@@ -12,9 +17,6 @@ import {
 } from "@kripto/protocol";
 import type { WebSocket } from "ws";
 import { FILE_ROUTES, FileController } from "../controllers/file-controller.ts";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { verifyP256Signature } from "../core/ecdsa.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
 import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
@@ -22,6 +24,7 @@ import { FileStorageService } from "../store/file-storage-service.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketError, PacketSender } from "../transport/packet-sender.ts";
 import {
+  createTestCipher,
   createTestDeviceIdentity,
   type TestDeviceIdentity,
 } from "./test-helpers.ts";
@@ -95,7 +98,7 @@ async function setup(opts: { maxTotalChunks?: number } = {}) {
   };
   const sessionStore = new SessionStore();
   const logger = new QuietLogger();
-  const cipher = new WebCryptoGcmCipher();
+  const cipher = createTestCipher();
   const sockets: Record<string, WebSocket> = {};
   const identities: Record<string, TestDeviceIdentity> = {};
   for (const id of ["a", "b", "c"]) {
@@ -325,9 +328,8 @@ describe("FileController — INSECURE & signed direct transfer", () => {
       env.identities.a!.publicKeyBase64,
     );
     assert.equal(
-      await verifyP256Signature(
+      await verifyFileAuthorship(
         available.data.senderPublicKeyBase64,
-        available.data.authorSignatureBase64,
         buildFileAuthorshipSigningBytes({
           transferId: "f-1",
           roomId: null,
@@ -338,6 +340,7 @@ describe("FileController — INSECURE & signed direct transfer", () => {
           totalChunks: 3,
           sha256: sha256(file),
         }),
+        available.data.authorSignatureBase64,
       ),
       true,
     );
@@ -431,6 +434,65 @@ describe("FileController — SECURE mode (AES-128-GCM + AAD + seq)", () => {
     });
     assert.equal(wrongSeq.error?.code, "DECRYPT_FAILED");
     assert.equal(env.sessionStore.get("a")!.recvSeq, 0);
+  });
+
+  it("rejects reused AES-GCM nonce across file chunks under the same session key", async () => {
+    const env = await setup();
+    env.makeSecure("a");
+    env.makeSecure("b");
+    const chunk0 = new Uint8Array(65_536).fill(1);
+    const chunk1 = new Uint8Array(64).fill(2);
+    const full = Buffer.concat([chunk0, chunk1]);
+
+    await env.send("a", FILE_ROUTES.start, {
+      transferId: "f-nonce-reuse",
+      to: "b",
+      fileName: "two-chunks.bin",
+      mimeType: "application/octet-stream",
+      sizeBytes: full.length,
+      totalChunks: 2,
+      sha256: sha256(full),
+      mode: "SECURE",
+    });
+
+    const reusedNonce = new Uint8Array(12).fill(0x99);
+    const reusedNonceB64 = encodeBase64(reusedNonce);
+
+    const aad0 = buildFileChunkAad({
+      transferId: "f-nonce-reuse",
+      chunkIndex: 0,
+      roomId: null,
+      seq: 0,
+    });
+    const ok0 = await env.send("a", FILE_ROUTES.chunk, {
+      transferId: "f-nonce-reuse",
+      chunkIndex: 0,
+      nonce: reusedNonceB64,
+      seq: 0,
+      payload: encodeBase64(
+        await env.cipher.encrypt(chunk0, KEYS.a!, reusedNonce, aad0),
+      ),
+    });
+    assert.equal(ok0.ok, true);
+    assert.equal(env.sessionStore.get("a")!.recvSeq, 1);
+
+    const aad1 = buildFileChunkAad({
+      transferId: "f-nonce-reuse",
+      chunkIndex: 1,
+      roomId: null,
+      seq: 1,
+    });
+    const dupNonce = await env.send("a", FILE_ROUTES.chunk, {
+      transferId: "f-nonce-reuse",
+      chunkIndex: 1,
+      nonce: reusedNonceB64,
+      seq: 1,
+      payload: encodeBase64(
+        await env.cipher.encrypt(chunk1, KEYS.a!, reusedNonce, aad1),
+      ),
+    });
+    assert.equal(dupNonce.error?.code, "DECRYPT_FAILED");
+    assert.equal(env.sessionStore.get("a")!.recvSeq, 1);
   });
 });
 

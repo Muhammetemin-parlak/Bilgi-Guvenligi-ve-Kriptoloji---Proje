@@ -5,16 +5,13 @@ import { access, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import { encodeBase64, KeyExchangeOrchestrator } from "@kripto/crypto";
 import { PROTOCOL_VERSION } from "@kripto/protocol";
 import { WebSocket } from "ws";
 import { FILE_ROUTES, FileController } from "../controllers/file-controller.ts";
 import { HandshakeController } from "../controllers/handshake-controller.ts";
 import { ROOM_ROUTES, RoomController } from "../controllers/room-controller.ts";
-import { encodeBase64 } from "../core/base64.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
-import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { ServerApp } from "../server-app.ts";
 import { FileStorageService } from "../store/file-storage-service.ts";
@@ -23,17 +20,11 @@ import { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
 import { RequestContext } from "../transport/request-context.ts";
 import {
+  createTestCipher,
   createTestDeviceIdentity,
   createTestServerIdentity,
+  QuietLogger,
 } from "./test-helpers.ts";
-
-class QuietLogger extends ServerLogger {
-  override logConnection(): void {}
-  override logHandshake(): void {}
-  override logRelayTraffic(): void {}
-  override logFileSaved(): void {}
-  override logError(): void {}
-}
 
 const tempDirs: string[] = [];
 after(async () => {
@@ -230,7 +221,6 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
             fileName: "payload.txt",
             mimeType: "text/plain",
             sizeBytes: 10,
-            totalChunks: 1,
             expectedSha256: "a".repeat(64),
           }),
         /Geçersiz transferId/,
@@ -239,7 +229,7 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
 
     const sessionStore = new SessionStore();
     const logger = new QuietLogger();
-    const cipher = new WebCryptoGcmCipher();
+    const cipher = createTestCipher();
     const responses: Array<{ ok: boolean; code?: string }> = [];
     const sender: PacketSender = {
       sendRes(_s, _re, ok, _data, error) {
@@ -350,7 +340,7 @@ describe("ServerApp lifecycle, security hardening & cleanup", () => {
     const sessionStore = new SessionStore();
     const roomStore = new RoomStore();
     const logger = new QuietLogger();
-    const cipher = new WebCryptoGcmCipher();
+    const cipher = createTestCipher();
     const pushes: Array<{ socket: WebSocket; type: string; data: any }> = [];
     const responses: Array<{ ok: boolean; data?: any; code?: string }> = [];
     const sender: PacketSender = {

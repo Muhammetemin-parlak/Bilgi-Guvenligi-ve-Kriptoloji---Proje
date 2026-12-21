@@ -2,6 +2,7 @@ import type { FileController } from "./controllers/file-controller.ts";
 import { registerCryptoRoutes } from "./controllers/register-controllers.ts";
 import { RoomController } from "./controllers/room-controller.ts";
 import {
+  DEFAULT_FILE_TTL_MS,
   DEFAULT_HOST,
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_MAX_FRAME_BYTES,
@@ -10,13 +11,15 @@ import {
   DEFAULT_SERVER_CERT_PATH,
   DEFAULT_SERVER_PRIVATE_KEY_PATH,
 } from "./core/config.ts";
-import { WebCryptoGcmCipher } from "./core/gcm-cipher.ts";
-import type { AeadCipher } from "./core/gcm-cipher.ts";
 import {
   loadServerIdentityFromFiles,
 } from "./core/server-identity.ts";
 import type { ServerIdentity } from "./core/server-identity.ts";
 import { ServerLogger } from "./core/server-logger.ts";
+import {
+  createDefaultServerCipher,
+  type ServerCipher,
+} from "./core/session-aead.ts";
 import { MessageRouter } from "./router/message-router.ts";
 import { FileStorageService } from "./store/file-storage-service.ts";
 import { RoomStore } from "./store/room-store.ts";
@@ -34,7 +37,7 @@ export interface ServerAppOptions {
   maxFileBytes?: number;
   maxTotalChunks?: number;
   maxFrameBytes?: number;
-  cipherEngine?: AeadCipher;
+  cipherEngine?: ServerCipher;
 }
 
 export class ServerApp {
@@ -57,12 +60,12 @@ export class ServerApp {
   private readonly serverCertPath: string;
   private readonly serverPrivateKeyPath: string;
   private readonly maxTotalChunks: number;
-  private readonly cipherEngine: AeadCipher;
+  private readonly cipherEngine: ServerCipher;
 
   constructor(options: ServerAppOptions = {}) {
     this.port = options.port ?? DEFAULT_PORT;
     this.host = options.host ?? DEFAULT_HOST;
-    this.fileTtlMs = options.fileTtlMs ?? 60 * 60 * 1000;
+    this.fileTtlMs = options.fileTtlMs ?? DEFAULT_FILE_TTL_MS;
     this.serverCertPath = options.serverCertPath ?? DEFAULT_SERVER_CERT_PATH;
     this.serverPrivateKeyPath =
       options.serverPrivateKeyPath ?? DEFAULT_SERVER_PRIVATE_KEY_PATH;
@@ -70,7 +73,7 @@ export class ServerApp {
     const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
     const maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES;
 
-    this.cipherEngine = options.cipherEngine ?? new WebCryptoGcmCipher();
+    this.cipherEngine = options.cipherEngine ?? createDefaultServerCipher();
     this.logger = new ServerLogger();
     this.sessionStore = new SessionStore();
     this.roomStore = new RoomStore();

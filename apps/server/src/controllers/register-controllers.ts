@@ -1,9 +1,11 @@
 import { KeyExchangeOrchestrator } from "@kripto/crypto";
-import type { AeadCipher } from "../core/gcm-cipher.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
 import type { ServerIdentity } from "../core/server-identity.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
+import {
+  createDefaultServerCipher,
+  type ServerCipher,
+} from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { FileStorageService } from "../store/file-storage-service.ts";
 import type { RoomStore } from "../store/room-store.ts";
@@ -22,8 +24,8 @@ export interface CryptoRoutesDeps {
   serverIdentity: ServerIdentity;
   roomStore?: RoomStore;
   onSecurityChanged?: (clientId: string) => void;
-  /** Defaults to WebCrypto-backed AES-128-GCM when omitted. */
-  cipherEngine?: AeadCipher;
+  /** Defaults to `@kripto/crypto` WebCrypto AES-128-GCM (`LIBRARY`) when omitted. */
+  cipherEngine?: ServerCipher;
   kxOrchestrator?: KeyExchangeOrchestrator;
   maxTotalChunks?: number;
 }
@@ -39,7 +41,7 @@ export interface RegisteredCryptoControllers {
 export function registerCryptoRoutes(
   deps: CryptoRoutesDeps,
 ): RegisteredCryptoControllers {
-  const cipherEngine = deps.cipherEngine ?? new WebCryptoGcmCipher();
+  const cipherEngine = deps.cipherEngine ?? createDefaultServerCipher();
   const kxOrchestrator = deps.kxOrchestrator ?? new KeyExchangeOrchestrator();
 
   const relayEngine = new RelayEngine({

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
+import { decodeBase64, encodeBase64 } from "@kripto/crypto";
 import {
   buildFileChunkAad,
   buildMessageAad,
@@ -17,8 +18,6 @@ import {
   MessageController,
 } from "../controllers/message-controller.ts";
 import { ROOM_ROUTES, RoomController } from "../controllers/room-controller.ts";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
 import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
@@ -27,6 +26,7 @@ import { RoomStore } from "../store/room-store.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketError, PacketSender } from "../transport/packet-sender.ts";
 import {
+  createTestCipher,
   createTestDeviceIdentity,
   type TestDeviceIdentity,
 } from "./test-helpers.ts";
@@ -86,7 +86,7 @@ async function setup() {
   const sessionStore = new SessionStore();
   const roomStore = new RoomStore();
   const logger = new QuietLogger();
-  const cipher = new WebCryptoGcmCipher();
+  const cipher = createTestCipher();
   const fileStorage = new FileStorageService(dir);
 
   const sockets: Record<string, WebSocket> = {};

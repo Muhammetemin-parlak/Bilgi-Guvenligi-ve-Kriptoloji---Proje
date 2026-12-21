@@ -1,11 +1,13 @@
 import {
-  AES_KEY_LENGTH_BYTES,
-  deriveHkdfBytes,
+  concatBytes,
+  encodeBase64,
+  HANDSHAKE_NONCE_LENGTH_BYTES,
   randomBytes,
 } from "@kripto/crypto";
 import type { KeyExchangeOrchestrator } from "@kripto/crypto";
 import {
   buildHkdfInfo,
+  decodeBase64Strict,
   handshakeCompletePayloadSchema,
   handshakeServerKeyPayloadSchema,
   setModeSchema,
@@ -15,8 +17,6 @@ import type {
   HandshakeServerKeyPayload,
   SetModePayload,
 } from "@kripto/protocol";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { concatBytes } from "../core/ecdsa.ts";
 import type { ServerIdentity } from "../core/server-identity.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
 import type { MessageRouter } from "../router/message-router.ts";
@@ -29,8 +29,6 @@ export const HANDSHAKE_ROUTES = {
   serverKey: "handshake.server-key",
   complete: "handshake.complete",
 } as const;
-
-export const HANDSHAKE_NONCE_BYTES = 32;
 
 export interface HandshakeControllerDeps {
   sessionStore: SessionStore;
@@ -104,10 +102,10 @@ export class HandshakeController {
       return;
     }
 
-    const clientNonceBytes = decodeBase64(data.clientNonce);
+    const clientNonceBytes = decodeBase64Strict(data.clientNonce);
     if (
       clientNonceBytes === null ||
-      clientNonceBytes.byteLength !== HANDSHAKE_NONCE_BYTES
+      clientNonceBytes.byteLength !== HANDSHAKE_NONCE_LENGTH_BYTES
     ) {
       ctx.replyError(
         "INVALID_PAYLOAD",
@@ -121,7 +119,7 @@ export class HandshakeController {
     const keyGenMs = performance.now() - started;
 
     const serverPublicKeyBase64 = encodeBase64(init.serverPublicKey);
-    const serverNonce = encodeBase64(randomBytes(HANDSHAKE_NONCE_BYTES));
+    const serverNonce = encodeBase64(randomBytes(HANDSHAKE_NONCE_LENGTH_BYTES));
 
     const pending: PendingKxState = {
       method,
@@ -153,10 +151,10 @@ export class HandshakeController {
   ): Promise<void> {
     const method = data.method;
 
-    const clientNonceBytes = decodeBase64(data.clientNonce);
+    const clientNonceBytes = decodeBase64Strict(data.clientNonce);
     if (
       clientNonceBytes === null ||
-      clientNonceBytes.byteLength !== HANDSHAKE_NONCE_BYTES
+      clientNonceBytes.byteLength !== HANDSHAKE_NONCE_LENGTH_BYTES
     ) {
       ctx.replyError(
         "INVALID_PAYLOAD",
@@ -165,7 +163,7 @@ export class HandshakeController {
       return;
     }
 
-    const clientPayload = decodeBase64(data.clientPayload);
+    const clientPayload = decodeBase64Strict(data.clientPayload);
     if (clientPayload === null) {
       ctx.replyError(
         "INVALID_PAYLOAD",
@@ -181,112 +179,110 @@ export class HandshakeController {
     let serverPublicKeyBase64: string;
     let serverNonce: string;
 
-    try {
-      if (this.kxOrchestrator.requiresServerKeyRound(method)) {
-        const pending = ctx.session.pendingKxState;
-        if (pending === null || pending.method !== method) {
-          ctx.replyError(
-            "HANDSHAKE_REQUIRED",
-            `${method} için önce ${HANDSHAKE_ROUTES.serverKey} isteği gönderilmelidir.`,
-          );
-          return;
-        }
-        if (pending.clientNonce !== data.clientNonce) {
-          ctx.session.pendingKxState = null;
-          ctx.replyError(
-            "INVALID_PAYLOAD",
-            "handshake.complete clientNonce değeri ilk tur ile eşleşmiyor.",
-          );
-          return;
-        }
-        state = pending.state;
-        keyGenMs = pending.keyGenMs;
-        serverPublicKeyBytes = pending.serverPublicKeyBytes;
-        serverPublicKeyBase64 = pending.serverPublicKeyBase64;
-        serverNonce = pending.serverNonce;
-      } else {
-        const started = performance.now();
-        const init = await this.kxOrchestrator.initServer(method);
-        keyGenMs = performance.now() - started;
-        state = init.state;
-        serverPayload = init.serverPublicKey;
-        serverPublicKeyBytes = init.serverPublicKey.length;
-        serverPublicKeyBase64 = encodeBase64(init.serverPublicKey);
-        serverNonce = encodeBase64(randomBytes(HANDSHAKE_NONCE_BYTES));
+    if (this.kxOrchestrator.requiresServerKeyRound(method)) {
+      const pending = ctx.session.pendingKxState;
+      if (pending === null || pending.method !== method) {
+        ctx.replyError(
+          "HANDSHAKE_REQUIRED",
+          `${method} için önce ${HANDSHAKE_ROUTES.serverKey} isteği gönderilmelidir.`,
+        );
+        return;
       }
-
-      const serverNonceBytes = decodeBase64(serverNonce);
-      if (
-        serverNonceBytes === null ||
-        serverNonceBytes.byteLength !== HANDSHAKE_NONCE_BYTES
-      ) {
-        throw new Error("Sunucu nonce üretimi geçersiz.");
+      if (pending.clientNonce !== data.clientNonce) {
+        ctx.session.pendingKxState = null;
+        ctx.replyError(
+          "INVALID_PAYLOAD",
+          "handshake.complete clientNonce değeri ilk tur ile eşleşmiyor.",
+        );
+        return;
       }
-
+      state = pending.state;
+      keyGenMs = pending.keyGenMs;
+      serverPublicKeyBytes = pending.serverPublicKeyBytes;
+      serverPublicKeyBase64 = pending.serverPublicKeyBase64;
+      serverNonce = pending.serverNonce;
+    } else {
       const started = performance.now();
-      const rawSecret = await this.kxOrchestrator.completeServer(
+      const init = await this.kxOrchestrator.initServer(method);
+      keyGenMs = performance.now() - started;
+      state = init.state;
+      serverPayload = init.serverPublicKey;
+      serverPublicKeyBytes = init.serverPublicKey.length;
+      serverPublicKeyBase64 = encodeBase64(init.serverPublicKey);
+      serverNonce = encodeBase64(randomBytes(HANDSHAKE_NONCE_LENGTH_BYTES));
+    }
+
+    const serverNonceBytes = decodeBase64Strict(serverNonce);
+    if (
+      serverNonceBytes === null ||
+      serverNonceBytes.byteLength !== HANDSHAKE_NONCE_LENGTH_BYTES
+    ) {
+      throw new Error("Sunucu nonce üretimi geçersiz.");
+    }
+
+    const started = performance.now();
+    let rawSecret: Uint8Array;
+    try {
+      rawSecret = await this.kxOrchestrator.completeServer(
         method,
         clientPayload,
         state,
       );
-      const salt = concatBytes(clientNonceBytes, serverNonceBytes);
-      const info = buildHkdfInfo(method, ctx.clientId);
-      let aesKey: Uint8Array;
-      try {
-        aesKey = await deriveHkdfBytes(
-          rawSecret,
-          salt,
-          info,
-          AES_KEY_LENGTH_BYTES,
-        );
-      } finally {
-        rawSecret.fill(0);
-      }
-
-      const transcriptSignature = await this.serverIdentity.signTranscript({
-        method,
-        clientId: ctx.clientId,
-        clientNonce: data.clientNonce,
-        serverNonce,
-        serverPublicKeyBase64,
-        clientPayloadBase64: data.clientPayload,
-        serverCertSignatureBase64: this.serverIdentity.cert.signatureBase64,
-      });
-      const exchangeMs = performance.now() - started;
-
-      // Installs the new AES-128-GCM key and resets sendSeq/recvSeq to 0.
-      this.sessionStore.setSecurityContext(
-        ctx.clientId,
-        "SECURE",
-        method,
-        aesKey,
-      );
-      this.onSecurityChanged?.(ctx.clientId);
-
-      const packetBytes = serverPublicKeyBytes + clientPayload.length;
-      this.logger.logHandshake(
-        ctx.clientId,
-        method,
-        keyGenMs,
-        exchangeMs,
-        packetBytes,
-      );
-
-      ctx.replyOk({
-        method,
-        serverPayload:
-          serverPayload === null ? null : encodeBase64(serverPayload),
-        keyGenMs,
-        exchangeMs,
-        packetBytes,
-        serverNonce,
-        serverCert: this.serverIdentity.cert,
-        transcriptSignature,
-      });
     } catch (error) {
       ctx.session.pendingKxState = null;
       this.logger.logError(HANDSHAKE_ROUTES.complete, error);
       ctx.replyError("INVALID_PAYLOAD", "El sıkışma verisi doğrulanamadı.");
+      return;
     }
+
+    const salt = concatBytes(clientNonceBytes, serverNonceBytes);
+    const info = buildHkdfInfo(method, ctx.clientId);
+    let aesKey: Uint8Array;
+    try {
+      aesKey = await this.kxOrchestrator.deriveAesKey(rawSecret, salt, info);
+    } finally {
+      rawSecret.fill(0);
+    }
+
+    const transcriptSignature = await this.serverIdentity.signTranscript({
+      method,
+      clientId: ctx.clientId,
+      clientNonce: data.clientNonce,
+      serverNonce,
+      serverPublicKeyBase64,
+      clientPayloadBase64: data.clientPayload,
+      serverCertSignatureBase64: this.serverIdentity.cert.signatureBase64,
+    });
+    const exchangeMs = performance.now() - started;
+
+    // Installs the new AES-128-GCM key and resets sendSeq/recvSeq to 0.
+    this.sessionStore.setSecurityContext(
+      ctx.clientId,
+      "SECURE",
+      method,
+      aesKey,
+    );
+    this.onSecurityChanged?.(ctx.clientId);
+
+    const packetBytes = serverPublicKeyBytes + clientPayload.length;
+    this.logger.logHandshake(
+      ctx.clientId,
+      method,
+      keyGenMs,
+      exchangeMs,
+      packetBytes,
+    );
+
+    ctx.replyOk({
+      method,
+      serverPayload:
+        serverPayload === null ? null : encodeBase64(serverPayload),
+      keyGenMs,
+      exchangeMs,
+      packetBytes,
+      serverNonce,
+      serverCert: this.serverIdentity.cert,
+      transcriptSignature,
+    });
   }
 }

@@ -148,7 +148,7 @@ describe("@kripto/server - MessageRouter & SessionStore", () => {
     assert.equal(okRes.re, "req-mode");
     assert.deepEqual(okRes.data, { mode: "SECURE" });
 
-    // SECURE modda 16 bayt AES anahtarı atanmadan hazır olmamalı
+    // SECURE session must not be ready until a 16-byte AES key is installed
     assert.equal(session.isReady(), false);
 
     sessionStore.setSecurityContext("client-1", "SECURE", "ECDH", new Uint8Array(16).fill(5));

@@ -4,7 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import {
+  decodeBase64,
+  encodeBase64,
+  KeyExchangeOrchestrator,
+} from "@kripto/crypto";
 import {
   buildFileChunkAad,
   buildMessageAad,
@@ -16,27 +20,19 @@ import type { WebSocket } from "ws";
 import { FileController } from "../controllers/file-controller.ts";
 import { HandshakeController } from "../controllers/handshake-controller.ts";
 import { MessageController } from "../controllers/message-controller.ts";
-import { decodeBase64, encodeBase64 } from "../core/base64.ts";
-import { WebCryptoGcmCipher } from "../core/gcm-cipher.ts";
 import { RelayEngine } from "../core/relay-engine.ts";
-import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { FileStorageService } from "../store/file-storage-service.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
 import {
+  createTestCipher,
   createTestDeviceIdentity,
   createTestServerIdentity,
   deriveTestSessionKey,
   makeHandshakeNonce,
+  QuietLogger,
 } from "./test-helpers.ts";
-
-class QuietLogger extends ServerLogger {
-  override logHandshake(): void {}
-  override logRelayTraffic(): void {}
-  override logFileSaved(): void {}
-  override logError(): void {}
-}
 
 interface Push {
   socket: WebSocket;
@@ -79,7 +75,7 @@ async function createServer() {
   const sessionStore = new SessionStore();
   const orchestrator = new KeyExchangeOrchestrator();
   const ca = await createTestServerIdentity();
-  const cipher = new WebCryptoGcmCipher();
+  const cipher = createTestCipher();
   const relay = new RelayEngine({
     sessionStore,
     cipherEngine: cipher,
@@ -121,7 +117,7 @@ async function createServer() {
       );
       await router.dispatch(socket, clientId, raw, sender);
       const res = responses[responses.length - 1];
-      assert.ok(res, "yanıt bekleniyordu");
+      assert.ok(res, "expected a response");
       return res;
     };
     const pushesOfType = (type: string) =>
@@ -198,7 +194,7 @@ for (const method of METHODS) {
       const server = await createServer();
       const ali = await server.connect("ali", "Ali");
       const ayse = await server.connect("ayse", "Ayse");
-      const clientCipher = new WebCryptoGcmCipher();
+      const clientCipher = createTestCipher();
 
       const aliHs = await clientHandshake(ali, server.orchestrator, method);
       const ayseHs = await clientHandshake(ayse, server.orchestrator, method);
@@ -413,7 +409,7 @@ describe("End-to-end: mixed scenarios", () => {
     const ali = await server.connect("ali", "Ali");
     await server.connect("ayse", "Ayse");
     const hs = await clientHandshake(ali, server.orchestrator, "ECDH");
-    const cipher = new WebCryptoGcmCipher();
+    const cipher = createTestCipher();
     const nonce = cipher.generateNonce();
     const res = await ali.request("message.send", {
       messageId: "m-1",
@@ -443,7 +439,7 @@ describe("End-to-end: mixed scenarios", () => {
     const server = await createServer();
     const ali = await server.connect("ali", "Ali");
     const ayse = await server.connect("ayse", "Ayse");
-    const cipher = new WebCryptoGcmCipher();
+    const cipher = createTestCipher();
     const oldKey = (await clientHandshake(ali, server.orchestrator, "ECDH"))
       .key;
     await clientHandshake(ayse, server.orchestrator, "ECDH");

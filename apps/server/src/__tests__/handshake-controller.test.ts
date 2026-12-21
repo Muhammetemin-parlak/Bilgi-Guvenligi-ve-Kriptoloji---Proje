@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { KeyExchangeOrchestrator } from "@kripto/crypto";
+import {
+  KeyExchangeOrchestrator,
+  verifyEcdsaP256Sha256Base64,
+} from "@kripto/crypto";
 import {
   buildCertificateSigningBytes,
   buildHandshakeTranscriptBytes,
@@ -12,8 +15,6 @@ import {
   HANDSHAKE_ROUTES,
   HandshakeController,
 } from "../controllers/handshake-controller.ts";
-import { verifyP256Signature } from "../core/ecdsa.ts";
-import { ServerLogger } from "../core/server-logger.ts";
 import { MessageRouter } from "../router/message-router.ts";
 import { SessionStore } from "../store/session-store.ts";
 import type { PacketError, PacketSender } from "../transport/packet-sender.ts";
@@ -22,6 +23,7 @@ import {
   createTestServerIdentity,
   deriveTestSessionKey,
   makeHandshakeNonce,
+  QuietLogger,
 } from "./test-helpers.ts";
 
 interface RecordedResponse {
@@ -34,11 +36,6 @@ interface RecordedResponse {
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const fromB64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
-
-class QuietLogger extends ServerLogger {
-  override logHandshake(): void {}
-  override logError(): void {}
-}
 
 async function setup() {
   const responses: RecordedResponse[] = [];
@@ -116,7 +113,7 @@ async function runClientHandshake(
       method: method as "RSA-2048" | "KYBER-768",
       clientNonce,
     });
-    assert.equal(env.last().ok, true, "server-key yanıtı başarılı olmalı");
+    assert.equal(env.last().ok, true, "server-key response should succeed");
     serverPublicKeyBase64 = env.last().data.serverPublicKey;
     round1ServerNonce = env.last().data.serverNonce;
     assert.equal(fromB64(round1ServerNonce as string).byteLength, 32);
@@ -149,10 +146,10 @@ async function runClientHandshake(
     // Verify serverCert against pinned Root CA
     const { signatureBase64, ...certBody } = response.data.serverCert;
     assert.equal(
-      await verifyP256Signature(
+      await verifyEcdsaP256Sha256Base64(
         env.ca.rootCaPublicKeyBase64,
-        signatureBase64,
         buildCertificateSigningBytes(certBody),
+        signatureBase64,
       ),
       true,
     );
@@ -168,10 +165,10 @@ async function runClientHandshake(
       serverCertSignatureBase64: signatureBase64,
     });
     assert.equal(
-      await verifyP256Signature(
+      await verifyEcdsaP256Sha256Base64(
         response.data.serverCert.publicKeyBase64,
-        response.data.transcriptSignature,
         transcriptBytes,
+        response.data.transcriptSignature,
       ),
       true,
     );

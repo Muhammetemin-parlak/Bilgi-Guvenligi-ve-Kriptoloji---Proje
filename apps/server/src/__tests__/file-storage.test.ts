@@ -1,15 +1,11 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FILE_CHUNK_SIZE_BYTES } from "@kripto/protocol";
 import { FileStorageService } from "../store/file-storage-service.ts";
-
-function sha256Hex(data: Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex");
-}
+import { sha256Hex } from "./test-helpers.ts";
 
 describe("@kripto/server - FileStorageService", () => {
   let tempDir: string;
@@ -17,7 +13,7 @@ describe("@kripto/server - FileStorageService", () => {
 
   beforeEach(async () => {
     tempDir = await mkdtemp(path.join(tmpdir(), "kripto-storage-test-"));
-    storage = new FileStorageService(tempDir, 1024 * 1024); // 1 MiB test sınırı
+    storage = new FileStorageService(tempDir, 1024 * 1024); // 1 MiB test limit
   });
 
   afterEach(async () => {
@@ -25,7 +21,7 @@ describe("@kripto/server - FileStorageService", () => {
   });
 
   it("assembles 64 KiB chunks in order, verifies SHA-256, and reads them back exactly with readChunks", async () => {
-    // 150 KiB örnek PDF/ikili veri (2 tam 64 KiB parça + 1 kalan parça)
+    // 150 KiB sample binary payload (2 full 64 KiB chunks + 1 trailing chunk)
     const totalSize = 150 * 1024;
     const originalFile = new Uint8Array(totalSize);
     for (let i = 0; i < totalSize; i++) {
@@ -40,7 +36,6 @@ describe("@kripto/server - FileStorageService", () => {
       fileName: "rapor.pdf",
       mimeType: "application/pdf",
       sizeBytes: totalSize,
-      totalChunks,
       expectedSha256: expectedHash,
     });
 
@@ -57,7 +52,7 @@ describe("@kripto/server - FileStorageService", () => {
     assert.equal(record.sha256, expectedHash);
     assert.equal(storage.getFileRecord("tr-ok-1")?.sha256, expectedHash);
 
-    // Kaydedilen dosyayı readChunks akışıyla geri okuyup byte-byte doğrula
+    // Stream stored file back via readChunks and verify byte-for-byte equality
     const readParts: Uint8Array[] = [];
     for await (const part of storage.readChunks("tr-ok-1", 32 * 1024)) {
       readParts.push(part);
@@ -77,7 +72,6 @@ describe("@kripto/server - FileStorageService", () => {
       fileName: "bozuk.pdf",
       mimeType: "application/pdf",
       sizeBytes: chunk.byteLength,
-      totalChunks: 1,
       expectedSha256: wrongHash,
     });
 
@@ -85,7 +79,7 @@ describe("@kripto/server - FileStorageService", () => {
 
     await assert.rejects(
       () => storage.finalizeTransfer("tr-bad-hash"),
-      /FILE_HASH_MISMATCH/
+      /FILE_HASH_MISMATCH/,
     );
 
     assert.equal(storage.getFileRecord("tr-bad-hash"), undefined);
@@ -100,11 +94,10 @@ describe("@kripto/server - FileStorageService", () => {
           transferId: "tr-too-big",
           fileName: "devasa.pdf",
           mimeType: "application/pdf",
-          sizeBytes: 2 * 1024 * 1024, // 1 MiB sınırının üzerinde
-          totalChunks: 32,
+          sizeBytes: 2 * 1024 * 1024, // Exceeds 1 MiB test limit
           expectedSha256: "b".repeat(64),
         }),
-      /üst sınırı/
+      /üst sınırı/,
     );
 
     const sample = new TextEncoder().encode("parca-0");
@@ -113,14 +106,13 @@ describe("@kripto/server - FileStorageService", () => {
       fileName: "sirali.pdf",
       mimeType: "application/pdf",
       sizeBytes: sample.byteLength,
-      totalChunks: 1,
       expectedSha256: sha256Hex(sample),
     });
 
-    // 0 yerine 1 numaralı parça gelirse reddetmeli
+    // Reject chunk index 1 when chunk 0 is expected
     await assert.rejects(
       () => storage.appendChunk("tr-order", 1, sample),
-      /Beklenmeyen parça sırası/
+      /Beklenmeyen parça sırası/,
     );
   });
 
@@ -131,14 +123,13 @@ describe("@kripto/server - FileStorageService", () => {
       fileName: "eski.pdf",
       mimeType: "application/pdf",
       sizeBytes: content.byteLength,
-      totalChunks: 1,
       expectedSha256: sha256Hex(content),
     });
 
     await storage.appendChunk("tr-expire", 0, content);
     const record = await storage.finalizeTransfer("tr-expire");
 
-    // Dosyanın oluşturulma zamanını 10 saniye geriye çek
+    // Backdate creation timestamp by 10 seconds
     record.createdAt = new Date(Date.now() - 10_000);
 
     await storage.cleanupExpired(5_000);

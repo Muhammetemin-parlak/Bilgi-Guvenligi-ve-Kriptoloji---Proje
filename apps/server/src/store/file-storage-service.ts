@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, open, readdir, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { FILE_CHUNK_SIZE_BYTES } from "@kripto/protocol";
+import { DEFAULT_MAX_FILE_BYTES } from "../core/config.ts";
 
 const SAFE_TRANSFER_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 
@@ -47,7 +48,7 @@ export class FileStorageService {
 
   constructor(
     storageDir = path.resolve("storage/files"),
-    maxFileBytes = 25 * 1024 * 1024,
+    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   ) {
     this.storageDir = path.resolve(storageDir);
     this.maxFileBytes = maxFileBytes;
@@ -81,7 +82,6 @@ export class FileStorageService {
     fileName: string;
     mimeType: string;
     sizeBytes: number;
-    totalChunks?: number;
     expectedSha256: string;
   }): Promise<void> {
     if (params.sizeBytes > this.maxFileBytes) {
