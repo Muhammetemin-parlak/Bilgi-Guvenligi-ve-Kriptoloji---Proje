@@ -74,7 +74,7 @@ export function AlgorithmComparisonSection() {
 		>
 			<div className="mb-10 max-w-2xl space-y-2.5">
 				<h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-					Asimetrik ve Simetrik Algoritma Karşılaştırması
+					Asimetrik ve simetrik algoritma karşılaştırması
 				</h2>
 				<p className="text-base leading-relaxed text-pretty text-muted-foreground">
 					Tüm ölçümler proje içindeki @kripto/crypto benchmark paketinden
@@ -87,14 +87,14 @@ export function AlgorithmComparisonSection() {
 					<TabsTrigger value="asymmetric">
 						Asimetrik (Anahtar Değişimi)
 					</TabsTrigger>
-					<TabsTrigger value="symmetric">Simetrik (AES-128-CBC)</TabsTrigger>
+					<TabsTrigger value="symmetric">Simetrik (AES-128-GCM)</TabsTrigger>
 				</TabsList>
 
 				<TabsContent value="asymmetric" className="mt-6">
 					<ComparisonTable
 						className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0"
 						title=""
-						description="Her yöntem anahtar türetme (HKDF-SHA256) ile 128-bit AES oturum anahtarı üretir."
+						description="Her yöntem anahtar türetme (HKDF-SHA256) ile 128 bit AES oturum anahtarı üretir."
 						columns={ASYMMETRIC_COMPARISON_COLUMNS}
 						sections={ASYMMETRIC_SECTIONS_WITH_MATH}
 					/>
@@ -104,7 +104,7 @@ export function AlgorithmComparisonSection() {
 					<ComparisonTable
 						className="[&>div]:!max-w-none [&>div]:!px-0 [&>div]:!py-0"
 						title=""
-						description="Aynı anahtar ve başlangıç değeri (IV) ile bayt düzeyinde özdeş çıktı üreten iki AES-128-CBC motoru."
+						description="Aynı anahtar, nonce ve AAD ile bayt düzeyinde özdeş çıktı üreten iki AES-128-GCM motoru."
 						columns={SYMMETRIC_COMPARISON_COLUMNS}
 						sections={SYMMETRIC_COMPARISON_SECTIONS}
 					/>

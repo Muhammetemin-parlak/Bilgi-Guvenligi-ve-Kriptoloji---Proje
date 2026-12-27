@@ -1,26 +1,48 @@
+import { AES_GCM_TAG_LENGTH_BYTES } from "@kripto/crypto";
 import type {
 	AesEngine,
 	Envelope,
 	KeyExchangeMethod,
 	SecurityMode,
 } from "@kripto/protocol";
+import {
+	buildFileChunkAadString,
+	buildMessageAadString,
+} from "@kripto/protocol";
 import { KEY_EXCHANGE_SPECS } from "../../../lib/crypto-labels.ts";
 import {
-	bytesToHex,
+	bytesToBase64,
 	tryBase64ToBytes,
 	utf8ByteLength,
 } from "../../../lib/encoding.ts";
 import { WS_FILE_CHUNK_SIZE_BYTES } from "../../../transport/file-transfer-service.ts";
-import { asKeyExchangeMethod, asRecord } from "../../../transport/parsers.ts";
+import {
+	asKeyExchangeMethod,
+	asRecord,
+	asSeq,
+} from "../../../transport/parsers.ts";
 import type { WireFrameEvent } from "../../../transport/rpc-socket.ts";
-import type { CbcBlockInfo, InspectorPacket, PacketKind } from "./types.ts";
-
-const MAX_VISIBLE_WIRE_BLOCKS = 16;
+import type { InspectorPacket, PacketKind } from "./types.ts";
 
 export interface WireFrameMapperOptions {
 	roomId: string;
 	method: KeyExchangeMethod;
 	aesEngine: AesEngine;
+	clientId?: string;
+}
+
+/** Splits a combined AES-128-GCM `ciphertext || 16-byte tag` buffer. */
+export function splitGcmPayload(
+	combined: Uint8Array,
+): { ciphertext: Uint8Array; tag: Uint8Array } | null {
+	if (combined.byteLength < AES_GCM_TAG_LENGTH_BYTES) {
+		return null;
+	}
+	const splitAt = combined.byteLength - AES_GCM_TAG_LENGTH_BYTES;
+	return {
+		ciphertext: combined.subarray(0, splitAt),
+		tag: combined.subarray(splitAt),
+	};
 }
 
 function readString(
@@ -37,34 +59,6 @@ function readNumber(
 ): number | null {
 	const value = record?.[key];
 	return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function buildWireCbcBlocks(cipherBytes: Uint8Array): CbcBlockInfo[] {
-	if (cipherBytes.length === 0) {
-		return [];
-	}
-
-	const totalBlocks = Math.ceil(cipherBytes.length / 16);
-	const visibleCount = Math.min(totalBlocks, MAX_VISIBLE_WIRE_BLOCKS);
-	const blocks: CbcBlockInfo[] = [];
-
-	for (let index = 0; index < visibleCount; index += 1) {
-		const offset = index * 16;
-		const slice = cipherBytes.subarray(
-			offset,
-			Math.min(offset + 16, cipherBytes.length),
-		);
-		blocks.push({
-			index,
-			dataBytes: slice.length,
-			paddingBytes: 0,
-			paddingHexByte: null,
-			cipherHexPreview: `${bytesToHex(slice.subarray(0, 4))}…`,
-			isExtraPaddingBlock: false,
-		});
-	}
-
-	return blocks;
 }
 
 function extractEnvelopeData(
@@ -128,13 +122,13 @@ function resolvePacketKind(
 function resolveSecurityMode(
 	kind: PacketKind,
 	data: Record<string, unknown> | null,
-	ivBase64: string | null,
+	nonceBase64: string | null,
 ): SecurityMode {
 	const rawMode = data?.mode;
 	if (rawMode === "SECURE" || rawMode === "INSECURE") {
 		return rawMode;
 	}
-	if (kind === "handshake" || ivBase64 !== null) {
+	if (kind === "handshake" || nonceBase64 !== null) {
 		return "SECURE";
 	}
 	return "INSECURE";
@@ -189,8 +183,8 @@ export function wireFrameToInspectorPacket(
 	const data = extractEnvelopeData(envelope);
 	const envelopeType = resolveEnvelopeType(envelope, data);
 	const kind = resolvePacketKind(envelopeType, data);
-	const ivBase64 = readString(data, "iv");
-	const mode = resolveSecurityMode(kind, data, ivBase64);
+	const nonceBase64ForMode = readString(data, "nonce");
+	const mode = resolveSecurityMode(kind, data, nonceBase64ForMode);
 	const method = asKeyExchangeMethod(data?.method) ?? options.method;
 	const wireBytes =
 		event.byteLength > 0 ? event.byteLength : utf8ByteLength(event.rawJson);
@@ -205,16 +199,57 @@ export function wireFrameToInspectorPacket(
 		(event.direction === "outbound" ? "Siz" : "Sunucu");
 
 	const isSecurePayload = kind !== "handshake" && mode === "SECURE";
-	const decodedIv =
-		isSecurePayload && ivBase64 ? tryBase64ToBytes(ivBase64) : null;
-	const ivHex = decodedIv ? bytesToHex(decodedIv) : null;
+	const nonceBase64 = isSecurePayload ? readString(data, "nonce") : null;
+	const seq = asSeq(data?.seq);
+	const decodedNonce =
+		isSecurePayload && nonceBase64 ? tryBase64ToBytes(nonceBase64) : null;
 
 	const decodedCipher =
 		isSecurePayload && rawPayload ? tryBase64ToBytes(rawPayload) : null;
 	const ciphertextBase64 = isSecurePayload ? rawPayload : null;
-	const ciphertextHex = decodedCipher ? bytesToHex(decodedCipher) : null;
-	const ciphertextBytes = decodedCipher ? decodedCipher.length : 0;
-	const cbcBlocks = decodedCipher ? buildWireCbcBlocks(decodedCipher) : [];
+	const split = decodedCipher ? splitGcmPayload(decodedCipher) : null;
+	const tagBase64 = split && ciphertextBase64 ? bytesToBase64(split.tag) : null;
+	const ciphertextBytes = split ? split.ciphertext.byteLength : 0;
+	const gcmParts = split
+		? {
+				nonceBytes: decodedNonce?.byteLength ?? 12,
+				ciphertextBytes: split.ciphertext.byteLength,
+				tagBytes: split.tag.byteLength,
+			}
+		: null;
+
+	let aadJson: string | null = null;
+	if (isSecurePayload && seq !== null) {
+		try {
+			const rawRoomId = typeof data?.roomId === "string" ? data.roomId : "";
+			if (envelopeType === "message.send") {
+				aadJson = buildMessageAadString({
+					messageId: readString(data, "messageId") ?? "",
+					roomId: rawRoomId,
+					from: options.clientId ?? "",
+					mode: "SECURE",
+					seq,
+				});
+			} else if (envelopeType === "chat.message") {
+				aadJson = buildMessageAadString({
+					messageId: readString(data, "messageId") ?? "",
+					roomId: rawRoomId,
+					from: readString(data, "from") ?? "",
+					mode: "SECURE",
+					seq,
+				});
+			} else if (envelopeType === "file.chunk") {
+				aadJson = buildFileChunkAadString({
+					transferId: readString(data, "transferId") ?? "",
+					chunkIndex: readNumber(data, "chunkIndex") ?? 0,
+					roomId: rawRoomId,
+					seq,
+				});
+			}
+		} catch {
+			aadJson = null;
+		}
+	}
 
 	const plaintextBytes =
 		!isSecurePayload && kind !== "handshake" && rawPayload
@@ -223,16 +258,6 @@ export function wireFrameToInspectorPacket(
 
 	const fileMeta = buildFileMeta(envelopeType, event.direction, data);
 	const spec = KEY_EXCHANGE_SPECS[method];
-	const handshakeMeta =
-		kind === "handshake"
-			? {
-					rounds: spec.rounds,
-					keyGenMs: readNumber(data, "keyGenMs") ?? 0,
-					exchangeMs: readNumber(data, "exchangeMs") ?? 0,
-					packetBytes: readNumber(data, "packetBytes") ?? wireBytes,
-					standard: spec.standard,
-				}
-			: undefined;
 
 	let plaintextPreview: string;
 	let wirePreview: string;
@@ -282,18 +307,16 @@ export function wireFrameToInspectorPacket(
 		aesEngine: mode === "SECURE" ? options.aesEngine : null,
 		wireBytes,
 		plaintextBytes,
-		paddingBytes: 0,
-		paddingHexByte: null,
 		ciphertextBytes,
-		ivHex,
-		ivBase64: isSecurePayload ? ivBase64 : null,
-		ciphertextHex,
+		nonceBase64: isSecurePayload ? nonceBase64 : null,
+		seq: isSecurePayload ? seq : null,
+		tagBase64,
+		aadJson,
+		gcmParts,
 		ciphertextBase64,
 		plaintextPreview,
 		wirePreview,
 		envelopeJson,
-		cbcBlocks,
 		fileMeta,
-		handshakeMeta,
 	};
 }

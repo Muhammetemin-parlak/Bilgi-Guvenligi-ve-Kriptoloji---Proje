@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, it } from "node:test";
-import { base64ToBytes } from "../transport/crypto-bridge.ts";
+import { base64ToBytes } from "../lib/encoding.ts";
 import { WS_FILE_CHUNK_SIZE_BYTES } from "../transport/file-transfer-service.ts";
 import type {
 	RelayPushEvent,
@@ -13,6 +13,7 @@ import {
 	type WebSocketLike,
 } from "../transport/rpc-socket.ts";
 import { WsRelayAdapter } from "../transport/ws-relay-adapter.ts";
+import { createPassthroughCryptoBridge } from "./test-crypto-bridge.ts";
 
 type Listener = (event: unknown) => void;
 
@@ -137,11 +138,25 @@ async function connectAdapter(): Promise<{
 	socket: MockWebSocket;
 	statuses: string[];
 }> {
+	const passthrough = createPassthroughCryptoBridge();
+	const stubPublicKey = Buffer.alloc(65, 7);
+	stubPublicKey[0] = 0x04;
 	const adapter = new WsRelayAdapter({
 		WebSocketImpl: MockWebSocket,
 		webSocketUrl: "ws://relay.test/ws",
 		requestTimeoutMs: 1_000,
 		fileTransferTimeoutMs: 1_000,
+		cryptoBridge: {
+			...passthrough,
+			identity: {
+				getPublicKeyBase64: async () => stubPublicKey.toString("base64"),
+				getFingerprintHex: async () => "ab".repeat(32),
+			},
+			signatures: {
+				signBytes: async () => Buffer.alloc(64, 9).toString("base64"),
+				verifyBytes: async () => false,
+			},
+		},
 	});
 	const statuses: string[] = [];
 	adapter.onStatusChange((status) => {
@@ -176,7 +191,6 @@ describe("WsRelayAdapter", () => {
 		assert.equal(url.searchParams.get("clientId"), "client-42");
 		assert.equal(url.searchParams.get("name"), "Ada Lovelace");
 
-		assert.equal(adapter.getMode(), "ws");
 		assert.equal(adapter.getClientId(), "client-42");
 		assert.equal(adapter.getStatus(), "connected");
 		assert.deepEqual(statuses, ["connecting", "connected"]);
@@ -209,7 +223,8 @@ describe("WsRelayAdapter", () => {
 		assert.equal(envelope.type, "message.send");
 		assert.equal(envelope.data.roomId, "room-1");
 		assert.equal(envelope.data.mode, "INSECURE");
-		assert.equal(envelope.data.iv, null);
+		assert.equal(envelope.data.nonce, null);
+		assert.equal(envelope.data.seq, null);
 		assert.equal(envelope.data.payload, "merhaba dünya");
 		assert.equal(envelope.data.to, null);
 		assert.equal(typeof envelope.data.messageId, "string");
@@ -259,7 +274,9 @@ describe("WsRelayAdapter", () => {
 			callbacks,
 		);
 
-		const envelopes = socket.sent.map(parseSent);
+		const envelopes = socket.sent
+			.map(parseSent)
+			.filter((envelope) => envelope.type.startsWith("file."));
 		assert.deepEqual(
 			envelopes.map((envelope) => envelope.type),
 			["file.start", "file.chunk", "file.chunk", "file.chunk", "file.end"],

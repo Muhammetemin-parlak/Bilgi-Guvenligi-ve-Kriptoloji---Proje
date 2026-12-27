@@ -1,6 +1,11 @@
-import type { CipherEngine } from "@kripto/crypto";
 import {
+  importEcdsaP256PublicKey,
+  parseP256PublicKeyBase64,
+} from "@kripto/crypto";
+import {
+  buildMessageAad,
   chatHistoryPayloadSchema,
+  publicKey65Base64Schema,
   roomBanPayloadSchema,
   roomCodeCreatePayloadSchema,
   roomCodeRevokePayloadSchema,
@@ -29,9 +34,17 @@ import type {
   RoomUpdatePayload,
   SessionProfilePayload,
 } from "@kripto/protocol";
-import { encodeBase64 } from "../core/base64.ts";
 import { RelayError } from "../core/errors.ts";
+import {
+  encryptForSession,
+  type ServerCipher,
+} from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
+import {
+  MediaAssetError,
+  type MediaAssetKind,
+  MediaAssetStore,
+} from "../store/media-asset-store.ts";
 import type { RoomStore, ServerRoom } from "../store/room-store.ts";
 import type { SessionStore } from "../store/session-store.ts";
 import type { PacketSender } from "../transport/packet-sender.ts";
@@ -59,8 +72,10 @@ export interface RoomControllerDeps {
   roomStore: RoomStore;
   sessionStore: SessionStore;
   sender: PacketSender;
-  cipherEngine: CipherEngine;
+  cipherEngine: ServerCipher;
+  mediaAssets?: MediaAssetStore;
   onBroadcastClientList?: () => void;
+  onRoomRemoved?: (roomId: string) => void;
 }
 
 /**
@@ -71,15 +86,33 @@ export class RoomController {
   private readonly roomStore: RoomStore;
   private readonly sessionStore: SessionStore;
   private readonly sender: PacketSender;
-  private readonly cipherEngine: CipherEngine;
+  private readonly cipherEngine: ServerCipher;
+  private readonly mediaAssets: MediaAssetStore;
   private readonly onBroadcastClientList?: () => void;
+  private readonly onRoomRemoved?: (roomId: string) => void;
 
   constructor(deps: RoomControllerDeps) {
     this.roomStore = deps.roomStore;
     this.sessionStore = deps.sessionStore;
     this.sender = deps.sender;
     this.cipherEngine = deps.cipherEngine;
+    this.mediaAssets = deps.mediaAssets ?? new MediaAssetStore();
     this.onBroadcastClientList = deps.onBroadcastClientList;
+    this.onRoomRemoved = deps.onRoomRemoved;
+  }
+
+  private async ingestMediaAsset(
+    kind: MediaAssetKind,
+    rawUrl: string,
+  ): Promise<string> {
+    try {
+      return await this.mediaAssets.ingestUrl(kind, rawUrl);
+    } catch (error) {
+      if (error instanceof MediaAssetError) {
+        throw new RelayError("INVALID_PAYLOAD", error.message);
+      }
+      throw error;
+    }
   }
 
   public register(router: MessageRouter): void {
@@ -124,7 +157,41 @@ export class RoomController {
     );
   }
 
-  public handleProfile(ctx: RequestContext, data: SessionProfilePayload): void {
+  public async handleProfile(
+    ctx: RequestContext,
+    data: SessionProfilePayload,
+  ): Promise<void> {
+    if (data.publicKeyBase64 !== undefined) {
+      let validPoint = publicKey65Base64Schema.safeParse(
+        data.publicKeyBase64,
+      ).success;
+      if (validPoint) {
+        try {
+          await importEcdsaP256PublicKey(
+            parseP256PublicKeyBase64(data.publicKeyBase64),
+          );
+        } catch {
+          validPoint = false;
+        }
+      }
+      if (!validPoint) {
+        throw new RelayError(
+          "INVALID_PAYLOAD",
+          "Geçersiz ECDSA P-256 açık anahtar (65 bayt sıkıştırılmamış Base64 bekleniyor).",
+        );
+      }
+      if (
+        ctx.session.publicKeyBase64 !== null &&
+        ctx.session.publicKeyBase64 !== data.publicKeyBase64
+      ) {
+        throw new RelayError(
+          "FORBIDDEN",
+          "Aynı oturum içinde cihaz açık anahtarı değiştirilemez.",
+        );
+      }
+      ctx.session.publicKeyBase64 = data.publicKeyBase64;
+    }
+
     if (data.displayName !== undefined) {
       const trimmed = data.displayName.trim();
       if (trimmed.length > 0) {
@@ -132,16 +199,22 @@ export class RoomController {
       }
     }
     if (data.avatarUrl !== undefined) {
-      ctx.session.avatarUrl = data.avatarUrl.trim();
+      ctx.session.avatarUrl = await this.ingestMediaAsset(
+        "avatars",
+        data.avatarUrl,
+      );
     }
-
-    this.onBroadcastClientList?.();
-    this.broadcastMemberSecurityUpdate(ctx.clientId);
 
     ctx.replyOk({
       displayName: ctx.session.name,
       avatarUrl: ctx.session.avatarUrl,
+      ...(ctx.session.publicKeyBase64
+        ? { publicKeyBase64: ctx.session.publicKeyBase64 }
+        : {}),
     });
+
+    this.onBroadcastClientList?.();
+    this.broadcastMemberSecurityUpdate(ctx.clientId);
   }
 
   public handleList(ctx: RequestContext): void {
@@ -158,21 +231,54 @@ export class RoomController {
     ctx.replyOk(preview);
   }
 
-  public handleCreate(ctx: RequestContext, data: RoomCreatePayload): void {
+  public async handleCreate(
+    ctx: RequestContext,
+    data: RoomCreatePayload,
+  ): Promise<void> {
+    const normalizedInput: RoomCreatePayload =
+      data.bannerImageUrl !== undefined
+        ? {
+            ...data,
+            bannerImageUrl: await this.ingestMediaAsset(
+              "banners",
+              data.bannerImageUrl,
+            ),
+          }
+        : data;
     const previousRoomIds = this.roomStore.getClientRoomIds(ctx.clientId);
-    const room = this.roomStore.createRoom(ctx.session, data);
+    const room = this.roomStore.createRoom(ctx.session, normalizedInput);
     const summaryForOwner = this.roomStore.toRoomSummary(room, ctx.clientId);
 
+    ctx.replyOk({ room: summaryForOwner });
     this.notifyLeftRooms(previousRoomIds, room.id);
     this.broadcastRoomUpdated(room);
     this.broadcastRoomMembers(room.id);
-
-    ctx.replyOk({ room: summaryForOwner });
   }
 
-  public handleUpdate(ctx: RequestContext, data: RoomUpdatePayload): void {
+  public async handleUpdate(
+    ctx: RequestContext,
+    data: RoomUpdatePayload,
+  ): Promise<void> {
+    const normalizedInput: RoomUpdatePayload =
+      typeof data.bannerImageUrl === "string"
+        ? {
+            ...data,
+            bannerImageUrl: await this.ingestMediaAsset(
+              "banners",
+              data.bannerImageUrl,
+            ),
+          }
+        : data;
     const previousVisibility = this.roomStore.getRoom(data.roomId)?.visibility;
-    const room = this.roomStore.updateRoom(data.roomId, ctx.clientId, data);
+    const room = this.roomStore.updateRoom(
+      data.roomId,
+      ctx.clientId,
+      normalizedInput,
+    );
+
+    ctx.replyOk({
+      room: this.roomStore.toRoomSummary(room, ctx.clientId),
+    });
 
     if (previousVisibility === "public" && room.visibility === "private") {
       // Notify all open sessions with viewer-scoped summaries so non-members drop
@@ -187,10 +293,6 @@ export class RoomController {
     } else {
       this.broadcastRoomUpdated(room);
     }
-
-    ctx.replyOk({
-      room: this.roomStore.toRoomSummary(room, ctx.clientId),
-    });
   }
 
   public handleJoin(ctx: RequestContext, data: RoomJoinPayload): void {
@@ -234,6 +336,7 @@ export class RoomController {
       this.broadcastToClients(memberIds, "room.destroyed", payload);
     }
 
+    this.onRoomRemoved?.(data.roomId);
     ctx.replyOk({ ok: true });
   }
 
@@ -306,60 +409,107 @@ export class RoomController {
     }
 
     const result = this.roomStore.getHistory(data.roomId, data);
-    const messages: ChatHistoryWireMessage[] = [];
+    const hasSecureMessages = result.messages.some((msg) => msg.mode === "SECURE");
 
-    for (const msg of result.messages) {
-      if (msg.mode === "SECURE") {
-        if (!ctx.session.hasValidKey() || ctx.session.aesKey === null) {
-          throw new RelayError(
-            "HANDSHAKE_REQUIRED",
-            "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
-          );
-        }
-        const iv = this.cipherEngine.generateIv();
-        const plainBytes = utf8Encoder.encode(msg.text);
-        let cipherBytes: Uint8Array;
-        try {
-          cipherBytes = await this.cipherEngine.encrypt(
-            plainBytes,
-            ctx.session.aesKey,
-            iv,
-          );
-        } finally {
-          plainBytes.fill(0);
-        }
-        messages.push({
-          id: msg.id,
-          roomId: msg.roomId,
-          from: msg.from,
-          fromName: msg.fromName,
-          mode: msg.mode,
-          ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
-          iv: encodeBase64(iv),
-          payload: encodeBase64(cipherBytes),
-          timestamp: msg.timestamp,
-          status: msg.status,
-        });
-      } else {
-        messages.push({
-          id: msg.id,
-          roomId: msg.roomId,
-          from: msg.from,
-          fromName: msg.fromName,
-          mode: msg.mode,
-          ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
-          iv: null,
-          payload: msg.text,
-          timestamp: msg.timestamp,
-          status: msg.status,
-        });
-      }
+    if (!hasSecureMessages) {
+      const messages: ChatHistoryWireMessage[] = result.messages.map((msg) => ({
+        id: msg.id,
+        roomId: msg.roomId,
+        from: msg.from,
+        fromName: msg.fromName,
+        mode: msg.mode,
+        ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+        nonce: null,
+        seq: null,
+        payload: msg.text,
+        timestamp: msg.timestamp,
+        status: msg.status,
+      }));
+      ctx.replyOk({
+        messages,
+        hasMore: result.hasMore,
+        transfers: result.transfers,
+      });
+      return;
     }
 
-    ctx.replyOk({
-      messages,
-      hasMore: result.hasMore,
-      transfers: result.transfers,
+    if (!ctx.session.hasValidKey() || ctx.session.aesKey === null) {
+      throw new RelayError(
+        "HANDSHAKE_REQUIRED",
+        "Şifreli oda geçmişini almak için el sıkışma tamamlanmalıdır.",
+      );
+    }
+
+    const sessionKey = ctx.session.aesKey;
+    await ctx.session.enqueueSend(async () => {
+      if (!ctx.session.isOpen()) {
+        return;
+      }
+      if (ctx.session.aesKey !== sessionKey) {
+        throw new RelayError(
+          "HANDSHAKE_REQUIRED",
+          "Geçmiş şifrelenirken oturum anahtarı değişti.",
+        );
+      }
+
+      const messages: ChatHistoryWireMessage[] = [];
+      for (const msg of result.messages) {
+        if (msg.mode === "SECURE") {
+          const plainBytes = utf8Encoder.encode(msg.text);
+          let encrypted: Awaited<ReturnType<typeof encryptForSession>>;
+          try {
+            encrypted = await encryptForSession({
+              session: ctx.session,
+              sessionKey,
+              cipherEngine: this.cipherEngine,
+              plainBytes,
+              buildAad: (outSeq) =>
+                buildMessageAad({
+                  messageId: msg.id,
+                  roomId: msg.roomId,
+                  from: msg.from,
+                  mode: "SECURE",
+                  seq: outSeq,
+                }),
+            });
+          } finally {
+            plainBytes.fill(0);
+          }
+          messages.push({
+            id: msg.id,
+            roomId: msg.roomId,
+            from: msg.from,
+            fromName: msg.fromName,
+            mode: msg.mode,
+            ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+            nonce: encrypted.nonceBase64,
+            seq: encrypted.seq,
+            payload: encrypted.payloadBase64,
+            timestamp: msg.timestamp,
+            status: msg.status,
+          });
+        } else {
+          messages.push({
+            id: msg.id,
+            roomId: msg.roomId,
+            from: msg.from,
+            fromName: msg.fromName,
+            mode: msg.mode,
+            ...(msg.aesEngine ? { aesEngine: msg.aesEngine } : {}),
+            nonce: null,
+            seq: null,
+            payload: msg.text,
+            timestamp: msg.timestamp,
+            status: msg.status,
+          });
+        }
+      }
+
+      ctx.replyOk({
+        messages,
+        hasMore: result.hasMore,
+        transfers: result.transfers,
+      });
     });
   }
 
@@ -410,6 +560,7 @@ export class RoomController {
       } else {
         this.broadcastToClients(item.memberIds, "room.destroyed", payload);
       }
+      this.onRoomRemoved?.(item.roomId);
     }
   }
 

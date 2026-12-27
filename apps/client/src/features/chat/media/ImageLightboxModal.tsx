@@ -1,7 +1,11 @@
 import { Download, ExternalLink, Info, Radar } from "lucide-react";
-import { memo, useCallback } from "react";
+import { memo, useCallback, useEffect } from "react";
 import { Button, CopyButton, ScrollArea } from "@/components/ui";
-import { useTransferPreviewUrl } from "@/features/files";
+import {
+	touchTransferBlob,
+	useTransferPreviewUrl,
+	useTransferThumbnailUrl,
+} from "@/features/files";
 import { useResettableState } from "@/hooks";
 import { formatTransferSecurityMode } from "@/lib/crypto-labels";
 import { formatFileSize, formatTime } from "@/lib/formatters";
@@ -38,7 +42,7 @@ const LightboxThumbnail = memo(function LightboxThumbnail({
 	isActive,
 	onSelect,
 }: LightboxThumbnailProps) {
-	const thumbUrl = useTransferPreviewUrl(file.transferId);
+	const thumbUrl = useTransferThumbnailUrl(file.transferId);
 
 	return (
 		<button
@@ -57,6 +61,7 @@ const LightboxThumbnail = memo(function LightboxThumbnail({
 				<img
 					src={thumbUrl}
 					alt={file.description || file.fileName}
+					loading="lazy"
 					decoding="async"
 					draggable={false}
 					className="h-full w-full object-cover"
@@ -66,7 +71,7 @@ const LightboxThumbnail = memo(function LightboxThumbnail({
 	);
 });
 
-export function ImageLightboxModal({
+export const ImageLightboxModal = memo(function ImageLightboxModal({
 	galleryState,
 	onClose,
 	onDownload,
@@ -88,7 +93,15 @@ export function ImageLightboxModal({
 	);
 	const activeFile: FileTransferItem | undefined = files[safeIndex];
 	const activeTransferId = activeFile?.transferId;
-	const previewUrl = useTransferPreviewUrl(activeTransferId ?? "");
+	const fullResPreviewUrl = useTransferPreviewUrl(activeTransferId ?? "");
+	const activeThumbUrl = useTransferThumbnailUrl(activeTransferId ?? "");
+	const previewUrl = fullResPreviewUrl ?? activeThumbUrl;
+
+	useEffect(() => {
+		if (isOpen && activeTransferId) {
+			touchTransferBlob(activeTransferId);
+		}
+	}, [activeTransferId, isOpen]);
 
 	const [naturalSize, setNaturalSize] = useResettableState<{
 		width: number;
@@ -302,4 +315,4 @@ export function ImageLightboxModal({
 			/>
 		</LightboxShell>
 	);
-}
+});

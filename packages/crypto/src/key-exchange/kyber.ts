@@ -69,7 +69,8 @@ export class KyberKeyExchange implements KeyExchangeStrategy {
 		const { secretKey } = asServerState(state);
 		// Dikkat: ML-KEM "örtük ret" kullanır. Kapsül bozuksa hata FIRLATMAZ,
 		// bunun yerine tahmin edilemez sahte bir sır üretir (kapsül bozma saldırısına karşı).
-		// Sonuç: iki tarafın anahtarı uyuşmaz ve ilk AES çözmede PKCS#7 hatası alınır.
+		// Sonuç: iki tarafın anahtarı uyuşmaz ve ilk AES-GCM çözmede etiket doğrulaması başarısız olur
+		// (DECRYPT_FAILED); sahte anahtarla şifreli veri hiçbir zaman düz metne çözülmez.
 		return ml_kem768.decapsulate(clientPayload, secretKey);
 	}
 

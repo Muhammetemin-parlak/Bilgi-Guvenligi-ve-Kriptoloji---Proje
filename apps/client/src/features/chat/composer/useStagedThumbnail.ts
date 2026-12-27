@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react";
+import { generateImageThumbnail } from "@/lib/image-thumbnail";
+import { getFileId } from "./attachment-metadata";
 
 const DEFAULT_MAX_DIMENSION = 384;
 const THUMBNAIL_QUALITY = 0.82;
+const REVOKE_GRACE_MS = 100;
+
+interface CachedThumbnailEntry {
+	url: string | null;
+	promise: Promise<string | null> | null;
+	refCount: number;
+	revokeTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const stagedThumbnailCache = new Map<string, CachedThumbnailEntry>();
 
 function canUseObjectUrls(): boolean {
 	return (
@@ -16,105 +28,122 @@ function revokeObjectUrl(url: string | null): void {
 	URL.revokeObjectURL(url);
 }
 
-/**
- * Downsamples large images to a lightweight WebP thumbnail while keeping the
- * original aspect ratio. Non-bitmap files fall back to a direct object URL.
- */
-async function createThumbnailObjectUrl(
-	file: File,
-	maxDim: number,
-): Promise<string> {
-	const directUrl = () => URL.createObjectURL(file);
+async function resolveStagedThumbnailUrl(file: File): Promise<string | null> {
+	if (!canUseObjectUrls()) {
+		return null;
+	}
+	const generated = await generateImageThumbnail(
+		file,
+		DEFAULT_MAX_DIMENSION,
+		file.type,
+		THUMBNAIL_QUALITY,
+	);
+	if (generated && !generated.isOriginal && generated.url) {
+		return generated.url;
+	}
+	return URL.createObjectURL(file);
+}
 
-	if (
-		!file.type.startsWith("image/") ||
-		typeof window === "undefined" ||
-		!("createImageBitmap" in window)
-	) {
-		return directUrl();
+function retainThumbnailEntry(
+	fileId: string,
+	file: File,
+): CachedThumbnailEntry {
+	let entry = stagedThumbnailCache.get(fileId);
+	if (entry) {
+		if (entry.revokeTimer !== null) {
+			clearTimeout(entry.revokeTimer);
+			entry.revokeTimer = null;
+		}
+		entry.refCount += 1;
+		return entry;
 	}
 
-	try {
-		const bitmap = await createImageBitmap(file);
-		const { width, height } = bitmap;
+	entry = {
+		url: null,
+		promise: null,
+		refCount: 1,
+		revokeTimer: null,
+	};
+	stagedThumbnailCache.set(fileId, entry);
 
-		if (width <= maxDim && height <= maxDim) {
-			bitmap.close();
-			return directUrl();
-		}
-
-		const scale = Math.min(maxDim / width, maxDim / height);
-		const targetWidth = Math.max(1, Math.round(width * scale));
-		const targetHeight = Math.max(1, Math.round(height * scale));
-
-		const canvas = document.createElement("canvas");
-		canvas.width = targetWidth;
-		canvas.height = targetHeight;
-		const context = canvas.getContext("2d", { alpha: true });
-
-		if (!context) {
-			bitmap.close();
-			return directUrl();
-		}
-
-		context.imageSmoothingEnabled = true;
-		context.imageSmoothingQuality = "medium";
-		context.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-		bitmap.close();
-
-		const blob = await new Promise<Blob | null>((resolve) => {
-			canvas.toBlob(resolve, "image/webp", THUMBNAIL_QUALITY);
+	entry.promise = resolveStagedThumbnailUrl(file)
+		.then((url) => {
+			if (stagedThumbnailCache.get(fileId) !== entry) {
+				revokeObjectUrl(url);
+				return null;
+			}
+			entry.url = url;
+			entry.promise = null;
+			return url;
+		})
+		.catch(() => {
+			if (stagedThumbnailCache.get(fileId) === entry) {
+				entry.promise = null;
+			}
+			return null;
 		});
 
-		return blob ? URL.createObjectURL(blob) : directUrl();
-	} catch {
-		// Fall back to a direct object URL (e.g. SVG or unsupported bitmap).
-		return directUrl();
+	return entry;
+}
+
+function releaseThumbnailEntry(fileId: string): void {
+	const entry = stagedThumbnailCache.get(fileId);
+	if (!entry) {
+		return;
 	}
+	entry.refCount = Math.max(0, entry.refCount - 1);
+	if (entry.refCount > 0 || entry.revokeTimer !== null) {
+		return;
+	}
+	entry.revokeTimer = setTimeout(() => {
+		const current = stagedThumbnailCache.get(fileId);
+		if (!current || current.refCount > 0) {
+			return;
+		}
+		stagedThumbnailCache.delete(fileId);
+		revokeObjectUrl(current.url);
+	}, REVOKE_GRACE_MS);
 }
 
 /**
- * Creates a staged attachment thumbnail and always revokes the generated
- * object URL when the file changes or the component unmounts.
+ * Creates and caches a staged attachment thumbnail keyed by stable file ID so
+ * StagedAttachmentTray, ModifyAttachmentDialog, and rename/ALT edits share the
+ * same downsampled object URL without redundant decoding.
  */
 export function useStagedThumbnail(
 	file: File | null,
 	enabled = true,
 ): string | null {
-	const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
+	const fileId = file && enabled ? getFileId(file) : null;
+	const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(() =>
+		fileId ? (stagedThumbnailCache.get(fileId)?.url ?? null) : null,
+	);
 
 	useEffect(() => {
-		if (!file || !enabled || !canUseObjectUrls()) {
+		if (!file || !fileId || !enabled || !canUseObjectUrls()) {
 			setThumbnailUrl(null);
 			return;
 		}
 
 		let cancelled = false;
-		let createdUrl: string | null = null;
+		const entry = retainThumbnailEntry(fileId, file);
 
-		setThumbnailUrl(null);
-
-		void createThumbnailObjectUrl(file, DEFAULT_MAX_DIMENSION)
-			.then((url) => {
-				if (cancelled) {
-					revokeObjectUrl(url);
-					return;
-				}
-				createdUrl = url;
-				setThumbnailUrl(url);
-			})
-			.catch(() => {
+		if (entry.url) {
+			setThumbnailUrl(entry.url);
+		} else {
+			setThumbnailUrl(null);
+			void entry.promise?.then((url) => {
 				if (!cancelled) {
-					setThumbnailUrl(null);
+					setThumbnailUrl(url);
 				}
 			});
+		}
 
 		return () => {
 			cancelled = true;
-			revokeObjectUrl(createdUrl);
-			createdUrl = null;
+			releaseThumbnailEntry(fileId);
 		};
-	}, [file, enabled]);
+	}, [file, fileId, enabled]);
 
 	return thumbnailUrl;
 }

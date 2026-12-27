@@ -40,6 +40,7 @@ import {
 import { sessionStore } from "@/features/session";
 import { KEY_EXCHANGE_SPECS } from "@/lib/crypto-labels";
 import { PAGE_CONTAINER } from "@/lib/layout";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 
 export function LobbyRouteView() {
 	const navigate = useNavigate();
@@ -109,7 +110,7 @@ export function LobbyRouteView() {
 							>
 								<Avatar
 									name={displayName}
-									src={avatarUrl || undefined}
+									src={resolveRelayAssetUrl(avatarUrl)}
 									size="md"
 								/>
 								<span className="grid min-w-0 leading-none">

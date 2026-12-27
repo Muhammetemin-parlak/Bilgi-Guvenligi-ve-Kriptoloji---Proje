@@ -4,64 +4,64 @@
     "runs": 10,
     "samples": [
       {
-        "keyGenMs": 19.945253000000008,
-        "exchangeMs": 0.7981910000000028,
+        "keyGenMs": 74.28329999999997,
+        "exchangeMs": 1.5772000000000048,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 13.460627999999986,
-        "exchangeMs": 1.0318550000000073,
+        "keyGenMs": 61.247299999999996,
+        "exchangeMs": 1.4595000000000482,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 25.76181600000001,
-        "exchangeMs": 0.7645789999999977,
+        "keyGenMs": 24.1207,
+        "exchangeMs": 1.666499999999985,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 38.21758,
-        "exchangeMs": 0.7443719999999985,
+        "keyGenMs": 14.526299999999992,
+        "exchangeMs": 1.4300999999999817,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 12.959107999999986,
-        "exchangeMs": 0.685451999999998,
+        "keyGenMs": 42.0043,
+        "exchangeMs": 1.1999000000000137,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 24.616160000000036,
-        "exchangeMs": 0.9674559999999701,
+        "keyGenMs": 44.62729999999999,
+        "exchangeMs": 1.373700000000042,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 50.40169000000003,
-        "exchangeMs": 0.8962429999999699,
+        "keyGenMs": 60.67089999999996,
+        "exchangeMs": 2.4086000000000922,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 27.035669999999982,
-        "exchangeMs": 1.0930480000000102,
+        "keyGenMs": 40.965400000000045,
+        "exchangeMs": 1.5650999999999158,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 25.446409999999958,
-        "exchangeMs": 0.804172000000051,
+        "keyGenMs": 25.513399999999933,
+        "exchangeMs": 1.4787000000000035,
         "packetBytes": 550
       },
       {
-        "keyGenMs": 15.427669000000037,
-        "exchangeMs": 1.1831959999999526,
+        "keyGenMs": 53.05880000000002,
+        "exchangeMs": 1.6327999999999747,
         "packetBytes": 550
       }
     ],
     "mean": {
-      "keyGenMs": 25.327198400000004,
-      "exchangeMs": 0.8968563999999958,
+      "keyGenMs": 44.10176999999999,
+      "exchangeMs": 1.5792100000000062,
       "packetBytes": 550
     },
     "stdDev": {
-      "keyGenMs": 11.639352756446314,
-      "exchangeMs": 0.16581673099954078,
+      "keyGenMs": 18.837462290107503,
+      "exchangeMs": 0.32168986254882126,
       "packetBytes": 0
     }
   },
@@ -70,64 +70,64 @@
     "runs": 10,
     "samples": [
       {
-        "keyGenMs": 1.1482709999999656,
-        "exchangeMs": 3.591916000000026,
+        "keyGenMs": 1.1497000000000526,
+        "exchangeMs": 4.10590000000002,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.1274020000000178,
-        "exchangeMs": 3.749748000000011,
+        "keyGenMs": 1.1234000000000606,
+        "exchangeMs": 4.235500000000002,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.0896830000000364,
-        "exchangeMs": 3.591073999999992,
+        "keyGenMs": 1.073099999999954,
+        "exchangeMs": 3.9463000000000648,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.1132759999999848,
-        "exchangeMs": 3.517487000000017,
+        "keyGenMs": 1.3017999999999574,
+        "exchangeMs": 4.046500000000037,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.2223079999999982,
-        "exchangeMs": 3.6977319999999736,
+        "keyGenMs": 1.1190000000000282,
+        "exchangeMs": 3.8998000000000275,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.1523479999999608,
-        "exchangeMs": 3.687383000000011,
+        "keyGenMs": 1.193899999999985,
+        "exchangeMs": 3.7823999999999387,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.1276619999999866,
-        "exchangeMs": 3.610460000000046,
+        "keyGenMs": 1.1281000000000176,
+        "exchangeMs": 3.5982999999999947,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.1101699999999823,
-        "exchangeMs": 3.64294000000001,
+        "keyGenMs": 1.082400000000007,
+        "exchangeMs": 3.8156000000000176,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.1670550000000048,
-        "exchangeMs": 3.694345999999996,
+        "keyGenMs": 1.052599999999984,
+        "exchangeMs": 3.715599999999995,
         "packetBytes": 512
       },
       {
-        "keyGenMs": 1.180029999999988,
-        "exchangeMs": 3.6330820000000017,
+        "keyGenMs": 1.212500000000091,
+        "exchangeMs": 4.022099999999909,
         "packetBytes": 512
       }
     ],
     "mean": {
-      "keyGenMs": 1.1438204999999926,
-      "exchangeMs": 3.6416168000000084,
+      "keyGenMs": 1.1436500000000138,
+      "exchangeMs": 3.9168000000000007,
       "packetBytes": 512
     },
     "stdDev": {
-      "keyGenMs": 0.03891677522396867,
-      "exchangeMs": 0.06765474191772941,
+      "keyGenMs": 0.07497545153804408,
+      "exchangeMs": 0.19339838560742387,
       "packetBytes": 0
     }
   },
@@ -136,64 +136,64 @@
     "runs": 10,
     "samples": [
       {
-        "keyGenMs": 0.10570599999999786,
-        "exchangeMs": 0.35673200000002225,
+        "keyGenMs": 0.10950000000002547,
+        "exchangeMs": 0.6105000000000018,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.07584100000002536,
-        "exchangeMs": 0.29960599999998294,
+        "keyGenMs": 0.12000000000000455,
+        "exchangeMs": 0.45709999999996853,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.060653000000002066,
-        "exchangeMs": 0.3970059999999762,
+        "keyGenMs": 0.10559999999998126,
+        "exchangeMs": 0.49350000000004,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.07849499999997533,
-        "exchangeMs": 0.28355700000003026,
+        "keyGenMs": 0.08969999999999345,
+        "exchangeMs": 0.435799999999972,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.04715800000002446,
-        "exchangeMs": 0.25919099999998707,
+        "keyGenMs": 0.0765999999999849,
+        "exchangeMs": 0.38980000000003656,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.04491400000000567,
-        "exchangeMs": 0.2519270000000233,
+        "keyGenMs": 0.07139999999992597,
+        "exchangeMs": 0.40600000000006276,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.0462760000000344,
-        "exchangeMs": 0.24083699999999908,
+        "keyGenMs": 0.094600000000014,
+        "exchangeMs": 0.40989999999999327,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.044212000000015905,
-        "exchangeMs": 0.23952399999996032,
+        "keyGenMs": 0.07699999999999818,
+        "exchangeMs": 0.40449999999998454,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.04246899999998277,
-        "exchangeMs": 0.3437279999999987,
+        "keyGenMs": 0.07240000000001601,
+        "exchangeMs": 0.41629999999997835,
         "packetBytes": 130
       },
       {
-        "keyGenMs": 0.05945000000002665,
-        "exchangeMs": 0.3044849999999997,
+        "keyGenMs": 0.07439999999996871,
+        "exchangeMs": 0.459699999999998,
         "packetBytes": 130
       }
     ],
     "mean": {
-      "keyGenMs": 0.06051740000000905,
-      "exchangeMs": 0.29765929999999796,
+      "keyGenMs": 0.08911999999999125,
+      "exchangeMs": 0.4483100000000036,
       "packetBytes": 130
     },
     "stdDev": {
-      "keyGenMs": 0.020595420376594873,
-      "exchangeMs": 0.053655972789719876,
+      "keyGenMs": 0.017590262457786377,
+      "exchangeMs": 0.06527213885809845,
       "packetBytes": 0
     }
   },
@@ -202,64 +202,64 @@
     "runs": 10,
     "samples": [
       {
-        "keyGenMs": 0.6711660000000279,
-        "exchangeMs": 1.3708029999999667,
+        "keyGenMs": 0.8337000000000216,
+        "exchangeMs": 2.5416999999999916,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.49954700000000685,
-        "exchangeMs": 1.3627890000000207,
+        "keyGenMs": 0.8336000000000467,
+        "exchangeMs": 1.898900000000026,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.4102710000000229,
-        "exchangeMs": 1.1070139999999924,
+        "keyGenMs": 0.6046999999999798,
+        "exchangeMs": 1.8795000000000073,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.40453999999999724,
-        "exchangeMs": 1.1032280000000014,
+        "keyGenMs": 0.5056000000000722,
+        "exchangeMs": 1.5287999999999329,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.4229239999999663,
-        "exchangeMs": 1.333705000000009,
+        "keyGenMs": 0.44879999999989195,
+        "exchangeMs": 1.6920000000000073,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.4096099999999865,
-        "exchangeMs": 1.2444100000000162,
+        "keyGenMs": 0.54099999999994,
+        "exchangeMs": 1.7489000000000487,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.3938709999999901,
-        "exchangeMs": 1.3248189999999909,
+        "keyGenMs": 0.4433999999999969,
+        "exchangeMs": 1.5548000000000002,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.5260759999999891,
-        "exchangeMs": 1.1138369999999895,
+        "keyGenMs": 0.5099999999999909,
+        "exchangeMs": 1.2767999999999802,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.4137580000000298,
-        "exchangeMs": 1.0780809999999974,
+        "keyGenMs": 0.4128000000000611,
+        "exchangeMs": 1.2935999999999694,
         "packetBytes": 2272
       },
       {
-        "keyGenMs": 0.3934210000000462,
-        "exchangeMs": 1.2004670000000033,
+        "keyGenMs": 0.5372999999999593,
+        "exchangeMs": 1.3075000000000045,
         "packetBytes": 2272
       }
     ],
     "mean": {
-      "keyGenMs": 0.4545184000000063,
-      "exchangeMs": 1.2239152999999987,
+      "keyGenMs": 0.5670899999999961,
+      "exchangeMs": 1.672249999999997,
       "packetBytes": 2272
     },
     "stdDev": {
-      "keyGenMs": 0.08858599119148823,
-      "exchangeMs": 0.1181728042007885,
+      "keyGenMs": 0.15100719224962622,
+      "exchangeMs": 0.3835076219726514,
       "packetBytes": 0
     }
   }

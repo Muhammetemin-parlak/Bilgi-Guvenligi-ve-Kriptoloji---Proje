@@ -1,5 +1,5 @@
+import { isSelfClientId } from "../../../lib/identity.ts";
 import type { RoomMember } from "../../../types/domain.ts";
-import { isSelfClientId } from "../../session/lib/identity.ts";
 
 export interface MemberEvictionCheckInput {
 	roomId: string;

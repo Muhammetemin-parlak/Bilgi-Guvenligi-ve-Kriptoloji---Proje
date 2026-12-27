@@ -6,7 +6,6 @@ import {
 	formatFileSize,
 	formatShortDate,
 	formatTime,
-	generateJoinCode,
 	getLocalDayKey,
 } from "../lib/formatters.ts";
 
@@ -21,11 +20,6 @@ describe("formatters", () => {
 	it("formats timestamps as HH:mm", () => {
 		const formatted = formatTime(Date.UTC(2026, 11, 7, 12, 30));
 		assert.match(formatted, /^\d{2}:\d{2}$/);
-	});
-
-	it("generates a 6-digit numeric join code", () => {
-		const code = generateJoinCode();
-		assert.match(code, /^\d{6}$/);
 	});
 
 	it("creates URL-safe slug ids from Turkish room names", () => {

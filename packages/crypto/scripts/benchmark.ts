@@ -1,4 +1,4 @@
-import { bytesToHex } from "../src/common/bytes.ts";
+import { bytesToHex, randomBytes } from "../src/common/bytes.ts";
 import { KeyExchangeOrchestrator } from "../src/key-exchange/orchestrator.ts";
 import type { KeyExchangeMethod } from "../src/key-exchange/types.ts";
 
@@ -96,8 +96,11 @@ export async function measureOnce(
 		clientBegin.state,
 		twoRound ? null : init.serverPublicKey,
 	);
-	const serverKey = await orchestrator.deriveAesKey(serverSecret, clientId, method);
-	const clientKey = await orchestrator.deriveAesKey(clientSecret, clientId, method);
+	// Gerçek el sıkışmadaki gibi: tuz = clientNonce(32 B) || serverNonce(32 B), info = "kripto-v1:enc:<yöntem>:<clientId>"
+	const salt = randomBytes(64);
+	const info = `kripto-v1:enc:${method}:${clientId}`;
+	const serverKey = await orchestrator.deriveAesKey(serverSecret, salt, info);
+	const clientKey = await orchestrator.deriveAesKey(clientSecret, salt, info);
 	const t2 = performance.now();
 
 	// Doğrulama (süre ölçümünün dışında): iki taraf aynı anahtarı bulmuş olmalı.

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { bigIntToBytes, bytesToBigInt, modPow } from "../common/bytes.ts";
 import { DH_PRIME_HEX, DhKeyExchange } from "../key-exchange/dh.ts";
 import { deriveAesKey } from "../key-exchange/hkdf.ts";
+import { TEST_SALT, testHkdfInfo } from "./test-helpers.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
@@ -41,8 +42,8 @@ describe("DH-2048 (RFC 3526 Group 14)", () => {
 		assert.equal(serverSecret.length, 256);
 		assert.equal(toHex(serverSecret), toHex(clientSecret));
 
-		const serverKey = await deriveAesKey(serverSecret, "client-1", kx.method);
-		const clientKey = await deriveAesKey(clientSecret, "client-1", kx.method);
+		const serverKey = await deriveAesKey(serverSecret, TEST_SALT, testHkdfInfo(kx.method));
+		const clientKey = await deriveAesKey(clientSecret, TEST_SALT, testHkdfInfo(kx.method));
 		assert.equal(toHex(serverKey), toHex(clientKey));
 	});
 

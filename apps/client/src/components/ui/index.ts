@@ -30,8 +30,6 @@ export {
 } from "@/components/arc/blocks/faq-section/faq-section";
 export {
 	type HeroAction,
-	HeroMesh,
-	type HeroMeshPoint,
 	HeroSection,
 	type HeroSectionProps,
 } from "@/components/arc/blocks/hero-section/hero-section";

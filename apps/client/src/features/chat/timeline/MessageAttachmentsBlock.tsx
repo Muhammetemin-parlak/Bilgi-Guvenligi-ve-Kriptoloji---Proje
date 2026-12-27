@@ -2,7 +2,7 @@ import { memo } from "react";
 import {
 	FailedUploadBatchCard,
 	FileTransferCard,
-	getTransferPreviewUrl,
+	getTransferThumbnailUrl,
 	InFlightUploadCard,
 } from "@/features/files";
 import { isSelfClientId } from "@/features/session";
@@ -18,7 +18,7 @@ export function isInlineCollageImage(transfer: FileTransferItem): boolean {
 	}
 	if (
 		transfer.status === "completed" &&
-		getTransferPreviewUrl(transfer.transferId)
+		getTransferThumbnailUrl(transfer.transferId)
 	) {
 		return true;
 	}

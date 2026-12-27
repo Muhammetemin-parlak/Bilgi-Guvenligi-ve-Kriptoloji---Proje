@@ -14,33 +14,31 @@ export { PAGE_CONTAINER } from "@/lib/layout";
 export const LANDING_STATS: Stat[] = [
 	{
 		value: 4,
-		label: "Anahtar Değişimi Yöntemi",
+		label: "Anahtar değişimi yöntemi",
 		detail: "ECDH, Kyber-768, DH-2048, RSA-2048",
 		context:
-			"Anahtar türetme (HKDF-SHA256) ile 128-bit oturum anahtarı üretilir",
+			"Anahtar türetme (HKDF-SHA256) ile 128 bit oturum anahtarı üretilir",
 	},
 	{
 		value: 128,
-		suffix: " bit",
-		label: "AES-CBC Simetrik Anahtar",
+		suffix: "\u00A0bit",
+		label: "AES-GCM simetrik anahtar",
 		detail: "Kütüphanesiz Manuel AES + WebCrypto",
-		context:
-			"16 bayt blok tamamlama (PKCS#7) ve her pakette rastgele başlangıç değeri (IV)",
+		context: "12 baytlık nonce ve 16 baytlık kimlik doğrulama etiketi (AEAD)",
+	},
+	{
+		value: 256,
+		suffix: "\u00A0bit",
+		label: "ECDSA kimlik ve imza",
+		detail: "P-256 sunucu sertifikası ve dosya yazarlığı",
+		context: "Sabitlenmiş güven kökü ve cihaza özel anahtar çifti",
 	},
 	{
 		value: 64,
-		suffix: " KB",
-		label: "Parçalı Dosya Dilimi",
+		suffix: "\u00A0KB",
+		label: "Parçalı dosya dilimi",
 		detail: "Tüm dosya türleri için SHA-256 parmak izi doğrulama",
-		context: "Her parça ayrı başlangıç değeri (IV) ile şifrelenerek aktarılır",
-	},
-	{
-		value: HANDSHAKE_BENCHMARKS["KYBER-768"].exchangeMs,
-		decimals: 2,
-		suffix: " ms",
-		label: "Kyber-768 Değişim Süresi",
-		detail: `${KEY_EXCHANGE_SPECS["KYBER-768"].standard} benchmark ölçümü`,
-		context: "Kuantum sonrası anahtar kapsülleme",
+		context: "Her parça ayrı nonce ve AAD etiketiyle şifrelenerek aktarılır",
 	},
 ];
 
@@ -48,40 +46,53 @@ export const FAQ_ITEMS: FaqItem[] = [
 	{
 		id: "rooms-policy",
 		question:
-			"Herkese açık / özel oda ile Güvenli / Üye Seçimli mod farkı nedir?",
+			"Herkese açık / özel oda ile Korumalı / Esnek oda politikası farkı nedir?",
 		answer:
-			"Görünürlük ve şifreleme politikası birbirinden bağımsızdır. Özel odalar 6 haneli katılım kodu isterken herkese açık odalara doğrudan girilebilir; Güvenli mod odadaki tüm gönderimleri AES-128-CBC'ye zorlar, Üye Seçimli modda ise her üye mesaj bazında Manuel AES, Kütüphane AES veya Şifresiz seçimini kendisi yapar.",
+			"Görünürlük ve güvenlik politikası birbirinden bağımsızdır. Özel odalar 6 haneli katılım kodu isterken herkese açık odalara doğrudan girilebilir; Korumalı oda tüm mesaj ve dosya içeriklerini AES-128-GCM ile şifrelemeye zorlar, Esnek odada ise her üye Kütüphane AES, Manuel AES veya Şifresiz seçimini kendisi yapar.",
 	},
 	{
 		id: "ws-plain",
 		question: "Neden TLS (wss://) yerine düz WebSocket (ws://) kullanılıyor?",
 		answer:
-			"Taşıma katmanı TLS ile şifrelendiğinde Wireshark üzerinde Şifresiz ve Güvenli mod farkı gözlemlenemez. Uygulama katmanındaki AES-128-CBC şifrelemesini ve her pakette yenilenen 16 baytlık IV değerlerini ağ trafiğinde doğrudan kanıtlamak için bilinçli olarak düz WebSocket kullanılır.",
+			"Taşıma katmanı TLS ile şifrelendiğinde Wireshark üzerinde Şifresiz ve Güvenli mod farkı gözlemlenemez. Uygulama katmanındaki AES-128-GCM şifrelemesini ve her pakette yenilenen 12 baytlık nonce değerlerini ağ trafiğinde doğrudan kanıtlamak için bilinçli olarak düz WebSocket kullanılır.",
 	},
 	{
 		id: "hop-by-hop",
 		question:
 			"Hop-by-Hop şifreleme ile uçtan uca (E2EE) arasındaki fark nedir?",
 		answer:
-			"Hop-by-Hop mimaride her istemci merkezi aktarım sunucusuyla kendine özgü bir 128-bit oturum anahtarı kurar. Sunucu gelen paketi göndericinin anahtarıyla çözüp doğrular, ardından alıcının oturum anahtarı ve taze bir 16 baytlık IV ile yeniden şifreleyerek iletir.",
+			"Hop-by-Hop mimaride her istemci merkezi aktarım sunucusuyla kendine özgü bir 128 bit oturum anahtarı kurar. Sunucu gelen paketi göndericinin anahtarıyla çözüp doğrular, ardından alıcının oturum anahtarı ve taze bir 12 baytlık nonce ile yeniden şifreleyerek iletir.",
 	},
 	{
 		id: "manual-aes",
-		question: "Manuel AES-128-CBC ile Kütüphane AES aynı çıktıyı üretir mi?",
+		question: "Manuel AES-128-GCM ile Kütüphane AES aynı çıktıyı üretir mi?",
 		answer:
-			"Evet. Sıfırdan yazılan Manuel AES-128-CBC motoru (PKCS#7 dolgulama dahil), aynı anahtar ve IV ile WebCrypto/Node kütüphanesiyle bayt düzeyinde özdeş çıktı üretir ve paketleri çapraz olarak çözebilir.",
+			"Evet. Sıfırdan yazılan Manuel AES-128-GCM motoru (CTR + GHASH), aynı anahtar, nonce ve AAD ile WebCrypto/Node kütüphanesiyle bayt düzeyinde özdeş çıktı üretir ve paketleri çapraz olarak çözebilir.",
 	},
 	{
 		id: "inspector-panel",
 		question: "İnceleyici (Inspector) paneli ne işe yarar?",
 		answer:
-			"Oda içindeki İnceleyici paneli, gönderilen ve alınan tüm WebSocket mesaj çerçevelerini canlı izlemenizi sağlar. Şifreli metin çıktısını, 16 baytlık başlangıç değerini (IV), blok yapısını ve canlı el sıkışma sürelerini doğrudan arayüzden görebilirsiniz.",
+			"Oda içindeki İnceleyici paneli, gönderilen ve alınan tüm WebSocket mesaj çerçevelerini canlı izlemenizi sağlar. Şifreli metin çıktısını, 12 baytlık nonce değerini, 16 baytlık kimlik doğrulama etiketini, AAD bağlamını ve canlı el sıkışma sürelerini doğrudan arayüzden görebilirsiniz.",
+	},
+	{
+		id: "server-identity",
+		question:
+			"Bağlandığım sunucunun gerçekten doğru sunucu olduğunu nasıl anlarım?",
+		answer:
+			"Uygulama içinde sabitlenmiş bir güven kökü bulunur. Her el sıkışmada sunucu sertifikasını ve oturum özetine attığı imzayı gönderir; imza doğrulanmazsa bağlantı otomatik olarak kesilir ve güvenli oturum açılmaz.",
+	},
+	{
+		id: "file-authorship",
+		question: "Hop-by-Hop mimaride dosya yazarlığı nasıl uçtan uca doğrulanır?",
+		answer:
+			"Aktarım sunucu üzerinden yeniden şifrelense bile gönderici, paylaştığı dosyanın özetini kendi cihazında saklanan özel anahtarla imzalar. Sunucu bu imzayı değiştirmeden iletir; alıcı da doğrudan göndericinin açık anahtarıyla doğrulayarak dosyanın gerçek sahibinden geldiğinden emin olur. Bu özellik yalnızca dosyalar için geçerlidir, metin mesajlarına uygulanmaz.",
 	},
 	{
 		id: "chunked-files",
 		question: "Dosya aktarımı nasıl çalışır ve hangi türler desteklenir?",
 		answer:
-			"PDF, görsel, arşiv veya metin fark etmeksizin 100 MB'a kadar tüm dosya türleri 64 KB'lık dilimlere bölünerek aktarılır. Güvenli modda her dilim ayrı bir 16 baytlık IV ile şifrelenir ve aktarım sonunda SHA-256 özetiyle veri bütünlüğü doğrulanır.",
+			"PDF, görsel, arşiv veya metin fark etmeksizin 100 MB'a kadar tüm dosya türleri 64 KB'lık dilimlere bölünerek aktarılır. Korumalı modda her dilim ayrı bir 12 baytlık nonce ile şifrelenir; aktarım sonunda hem SHA-256 özetiyle bütünlük hem de göndericinin cihaz imzasıyla yazarlık doğrulanır.",
 	},
 ];
 
@@ -158,7 +169,7 @@ export const ASYMMETRIC_COMPARISON_COLUMNS: ComparisonColumn[] = [
 export const ASYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 	{
 		id: "asymmetric-perf",
-		title: "Benchmark Ölçümleri (@kripto/crypto)",
+		title: "Benchmark ölçümleri (@kripto/crypto)",
 		rows: [
 			{
 				id: "key-gen",
@@ -197,7 +208,7 @@ export const ASYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 	},
 	{
 		id: "asymmetric-props",
-		title: "Protokol Özellikleri",
+		title: "Protokol özellikleri",
 		rows: [
 			{
 				id: "rounds",
@@ -222,7 +233,7 @@ export const ASYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 			},
 			{
 				id: "hkdf",
-				feature: "HKDF-SHA256 (128-bit AES)",
+				feature: "HKDF-SHA256 (128 bit AES)",
 				values: {
 					ecdh: true,
 					kyber: true,
@@ -251,7 +262,7 @@ export const SYMMETRIC_COMPARISON_COLUMNS: ComparisonColumn[] = [
 export const SYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 	{
 		id: "aes-perf",
-		title: "Hız ve Verim (@kripto/crypto AES Benchmark)",
+		title: "Hız ve verim (@kripto/crypto AES)",
 		rows: [
 			{
 				id: "aes-1k",
@@ -290,21 +301,21 @@ export const SYMMETRIC_COMPARISON_SECTIONS: ComparisonSection[] = [
 	},
 	{
 		id: "aes-compat",
-		title: "Uyumluluk ve Tasarım",
+		title: "Uyumluluk ve tasarım",
 		rows: [
 			{
 				id: "byte-identical",
 				feature: "Bayt Düzeyinde Özdeş Çıktı",
-				hint: "Aynı anahtar + IV ile çapraz çözme",
+				hint: "Aynı anahtar + nonce + AAD ile çapraz çözme",
 				values: {
 					library: true,
 					manual: true,
 				},
 			},
 			{
-				id: "pkcs7",
-				feature: "AES-128-CBC + PKCS#7 Dolgu",
-				hint: "Kısa verileri 16 baytlık bloklara tamamlar",
+				id: "gcm-aead",
+				feature: "AES-128-GCM + AAD (AEAD)",
+				hint: "Açık üst veriyi etikete bağlar, dolgu kullanmaz",
 				values: {
 					library: true,
 					manual: true,
@@ -344,6 +355,7 @@ export const FOOTER_COLUMNS: SiteFooterColumn[] = [
 	{
 		title: "Mimari",
 		links: [
+			{ label: "Güvenlik", href: "#guvenlik" },
 			{ label: "Aktarım Akışı", href: "#aktarim-akisi" },
 			{ label: "Çalışma Modları", href: "#mimari" },
 			{ label: "Dosya Aktarımı", href: "#dosya-aktarimi" },
@@ -353,7 +365,7 @@ export const FOOTER_COLUMNS: SiteFooterColumn[] = [
 		title: "Kriptografi",
 		links: [
 			{ label: "Anahtar Yöntemleri", href: "#yontemler" },
-			{ label: "AES-128-CBC", href: "#yontemler" },
+			{ label: "AES-128-GCM", href: "#yontemler" },
 			{ label: "Sıkça Sorulanlar", href: "#sss" },
 		],
 	},

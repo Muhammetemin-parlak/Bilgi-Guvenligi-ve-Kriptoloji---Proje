@@ -1,6 +1,6 @@
 import { Pencil, Trash2 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Badge, Button, ScrollArea } from "@/components/ui";
 import {
 	deriveMimeTypeFromFilename,
@@ -24,13 +24,15 @@ export interface StagedAttachmentTrayProps {
 
 interface StagedAttachmentCardProps {
 	file: File;
-	onModify: () => void;
-	onRemove: () => void;
+	index: number;
+	onModify: (index: number) => void;
+	onRemove: (index: number) => void;
 	onPreview?: (file: File) => void;
 }
 
 const StagedAttachmentCard = memo(function StagedAttachmentCard({
 	file,
+	index,
 	onModify,
 	onRemove,
 	onPreview,
@@ -109,7 +111,7 @@ const StagedAttachmentCard = memo(function StagedAttachmentCard({
 						type="button"
 						variant="ghost"
 						size="sm"
-						onClick={onModify}
+						onClick={() => onModify(index)}
 						aria-label={`${file.name} ekini düzenle`}
 						title="Düzenle"
 						className="h-7 w-7 px-0 text-muted-foreground hover:text-foreground"
@@ -120,7 +122,7 @@ const StagedAttachmentCard = memo(function StagedAttachmentCard({
 						type="button"
 						variant="ghost"
 						size="sm"
-						onClick={onRemove}
+						onClick={() => onRemove(index)}
 						aria-label={`${file.name} dosyasını kaldır`}
 						title="Kaldır"
 						className="h-7 w-7 px-0 text-destructive hover:bg-destructive/15 hover:text-destructive"
@@ -169,18 +171,40 @@ export const StagedAttachmentTray = memo(function StagedAttachmentTray({
 		return idx === -1 ? null : idx;
 	}, [imageFiles, previewFileId]);
 
-	function handlePreview(file: File) {
-		onPreview?.(file);
-		setPreviewFileId(getFileId(file));
-	}
+	const handlePreview = useCallback(
+		(file: File) => {
+			onPreview?.(file);
+			setPreviewFileId(getFileId(file));
+		},
+		[onPreview],
+	);
 
-	function handlePreviewIndexChange(nextIndex: number | null) {
-		if (nextIndex === null || nextIndex < 0 || nextIndex >= imageFiles.length) {
-			setPreviewFileId(null);
-			return;
-		}
-		setPreviewFileId(getFileId(imageFiles[nextIndex]));
-	}
+	const handleModifyIndex = useCallback((index: number) => {
+		setModifyingIndex(index);
+	}, []);
+
+	const handleRemoveIndex = useCallback(
+		(index: number) => {
+			onRemove(index);
+			onAfterRemove?.();
+		},
+		[onAfterRemove, onRemove],
+	);
+
+	const handlePreviewIndexChange = useCallback(
+		(nextIndex: number | null) => {
+			if (
+				nextIndex === null ||
+				nextIndex < 0 ||
+				nextIndex >= imageFiles.length
+			) {
+				setPreviewFileId(null);
+				return;
+			}
+			setPreviewFileId(getFileId(imageFiles[nextIndex]));
+		},
+		[imageFiles],
+	);
 
 	return (
 		<>
@@ -206,11 +230,9 @@ export const StagedAttachmentTray = memo(function StagedAttachmentTray({
 								<StagedAttachmentCard
 									key={getFileId(file)}
 									file={file}
-									onModify={() => setModifyingIndex(index)}
-									onRemove={() => {
-										onRemove(index);
-										onAfterRemove?.();
-									}}
+									index={index}
+									onModify={handleModifyIndex}
+									onRemove={handleRemoveIndex}
 									onPreview={handlePreview}
 								/>
 							))}

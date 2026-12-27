@@ -1,7 +1,7 @@
 import type { SecurityMode } from "@kripto/protocol";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui";
-import { SECURITY_MODE_SHORT_LABELS } from "@/lib/crypto-labels";
+import { ROOM_SECURITY_POLICY_LABELS } from "@/lib/crypto-labels";
 
 export interface SecurityModeBadgeProps {
 	mode: SecurityMode;
@@ -34,7 +34,7 @@ export function SecurityModeBadge({
 				)
 			}
 		>
-			{SECURITY_MODE_SHORT_LABELS[mode]}
+			{ROOM_SECURITY_POLICY_LABELS[mode]}
 		</Badge>
 	);
 }

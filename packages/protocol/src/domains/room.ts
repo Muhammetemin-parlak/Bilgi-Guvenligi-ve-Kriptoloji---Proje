@@ -46,6 +46,7 @@ export const roomMemberSchema = z.object({
   secure: z.boolean(),
   method: z.enum(KEY_EXCHANGE_METHODS).nullable(),
   online: z.boolean(),
+  publicKeyBase64: z.string().min(1).optional(),
 });
 export type RoomMember = z.infer<typeof roomMemberSchema>;
 

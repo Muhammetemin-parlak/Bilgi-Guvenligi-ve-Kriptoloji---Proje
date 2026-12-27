@@ -68,7 +68,8 @@
 .close { display: grid; flex: 0 0 auto; width: 2rem; height: 2rem; margin-top: calc((var(--text-lg) * var(--leading-body) - 2rem) / 2); place-items: center; border: 1px solid var(--border); border-radius: var(--radius-control); background: color-mix(in oklab, var(--surface-muted) 65%, transparent); color: var(--text-secondary); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard), transform var(--duration-spring) var(--ease-spring); }
 @media (hover: hover) and (pointer: fine) { .close:hover { background: var(--surface-muted); color: var(--foreground); } }
 .close:active { transform: scale(.96); transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard), transform var(--duration-instant) var(--ease-standard); }
-.body { min-height: 0; overflow: auto; padding: var(--space-6); font-size: var(--text-sm); line-height: var(--leading-body); overscroll-behavior: contain; scrollbar-width: thin; }
+.body { flex: 1 1 auto; min-height: 0; }
+.bodyViewport { padding: var(--space-6); font-size: var(--text-sm); line-height: var(--leading-body); overscroll-behavior: contain; }
 
 @media (max-width: 40rem) {
   .content { --drawer-size: calc(100vw - var(--space-3)); }
@@ -76,7 +77,7 @@
   .content[data-side="left"] { border-radius: 0 18px 18px 0; }
   .content[data-side="top"] { border-radius: 0 0 18px 18px; }
   .content[data-side="bottom"] { border-radius: 18px 18px 0 0; }
-  .header, .body { padding: var(--space-5); }
+  .header, .bodyViewport { padding: var(--space-5); }
 }
 
 @keyframes overlay-in { from { opacity: 0; } }

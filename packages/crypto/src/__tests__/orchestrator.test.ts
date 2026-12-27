@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { KeyExchangeOrchestrator } from "../key-exchange/orchestrator.ts";
 import type { KeyExchangeMethod } from "../key-exchange/types.ts";
+import { TEST_SALT, testHkdfInfo } from "./test-helpers.ts";
 
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
@@ -32,8 +33,8 @@ async function runHandshake(orch: KeyExchangeOrchestrator, method: KeyExchangeMe
 		wire = { serverPublicKey: init.serverPublicKey, clientPayload: client.clientPayload };
 	}
 
-	const serverKey = await orch.deriveAesKey(serverSecret, clientId, method);
-	const clientKey = await orch.deriveAesKey(clientSecret, clientId, method);
+	const serverKey = await orch.deriveAesKey(serverSecret, TEST_SALT, testHkdfInfo(method, clientId));
+	const clientKey = await orch.deriveAesKey(clientSecret, TEST_SALT, testHkdfInfo(method, clientId));
 	return { serverKey, clientKey, wire };
 }
 

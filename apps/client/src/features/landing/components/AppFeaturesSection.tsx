@@ -30,7 +30,7 @@ export function AppFeaturesSection() {
 		>
 			<div className="mb-10 max-w-2xl space-y-2.5">
 				<h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-					Sohbet, medya ve oda yönetimi bir arada.
+					Sohbet, medya ve oda yönetimi bir arada
 				</h2>
 				<p className="text-base leading-relaxed text-pretty text-muted-foreground">
 					Hesap açmadan saniyeler içinde oda kurun; görselleri kolaj halinde
@@ -199,8 +199,10 @@ export function AppFeaturesSection() {
 								aria-hidden="true"
 								className="h-3.5 w-3.5 text-emerald-400"
 							/>
-							<span>AES-128-CBC</span>
-							<span className="text-muted-foreground">· 16 B IV</span>
+							<span>AES-128-GCM</span>
+							<span className="text-muted-foreground">
+								· 12 B nonce · 16 B etiket
+							</span>
 						</span>
 						<span className="shrink-0 text-[13px] font-medium text-primary tabular-nums">
 							ECDH · 0,36 ms

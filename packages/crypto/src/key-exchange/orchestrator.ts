@@ -59,12 +59,15 @@ export class KeyExchangeOrchestrator {
 		return this.getStrategy(method).completeServer(clientPayload, state);
 	}
 
-	/** Ham ortak sırdan 16 baytlık AES anahtarı türetir (HKDF-SHA256). */
+	/**
+	 * Ham ortak sırdan 16 baytlık AES-128-GCM anahtarı türetir (HKDF-SHA256).
+	 * `salt` = clientNonce||serverNonce (64 ham bayt), `info` = protokolün `buildHkdfInfo(method, clientId)` çıktısı.
+	 */
 	async deriveAesKey(
 		rawSecret: Uint8Array,
-		saltOrClientId: string | Uint8Array,
-		method: KeyExchangeMethod,
+		salt: Uint8Array,
+		info: string | Uint8Array,
 	): Promise<Uint8Array> {
-		return deriveAesKey(rawSecret, saltOrClientId, method);
+		return deriveAesKey(rawSecret, salt, info);
 	}
 }

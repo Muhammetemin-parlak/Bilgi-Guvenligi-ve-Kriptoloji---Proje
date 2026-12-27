@@ -1,10 +1,14 @@
 import { mean, stdDev } from "./benchmark.ts";
+import { bytesToHex, randomBytes } from "../src/common/bytes.ts";
 import { type AesEngineMode, CipherEngine } from "../src/symmetric/cipher-engine.ts";
 
 export const AES_BENCHMARK_MODES: AesEngineMode[] = ["MANUAL", "LIBRARY"];
 
 /** Protokolün dosya parça boyutu 64 KiB'tır; tabloda en anlamlı satır odur. */
 export const DEFAULT_AES_BENCHMARK_SIZES = [1024, 64 * 1024, 1024 * 1024];
+
+/** Karşılaştırmada ve ölçümde kullanılan örnek AAD (gerçek protokolde zarf alanlarından üretilir). */
+const BENCHMARK_AAD = new TextEncoder().encode("kripto-benchmark-aad");
 
 export interface AesBenchmarkRow {
 	mode: AesEngineMode;
@@ -21,13 +25,12 @@ export interface AesBenchmarkRow {
 export interface AesComparison {
 	plaintextUtf8: string;
 	keyHex: string;
-	ivHex: string;
+	nonceHex: string;
+	aadUtf8: string;
 	manualHex: string;
 	libraryHex: string;
 	identical: boolean;
 }
-
-const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
 async function timeIt(fn: () => Promise<unknown>): Promise<number> {
 	const start = performance.now();
@@ -35,18 +38,19 @@ async function timeIt(fn: () => Promise<unknown>): Promise<number> {
 	return performance.now() - start;
 }
 
-/** Sabit anahtar/IV/metin ile iki motorun çıktısını yan yana karşılaştırır. */
+/** Compares MANUAL and LIBRARY AES-128-GCM outputs side by side on a fixed key/nonce/AAD/plaintext. */
 export async function compareOutputs(plaintextUtf8 = "Merhaba Dunya"): Promise<AesComparison> {
-	const key = Uint8Array.from(Buffer.from("02302f3a7aba80a0d2c164a0dccadd16", "hex"));
-	const iv = Uint8Array.from(Buffer.from("00112233445566778899aabbccddeeff", "hex"));
+	const key = Uint8Array.from(Buffer.from("1c567572dcec697ff57ce645d43e2333", "hex"));
+	const nonce = Uint8Array.from(Buffer.from("000102030405060708090a0b", "hex"));
 	const plain = new TextEncoder().encode(plaintextUtf8);
 
-	const manual = toHex(await new CipherEngine("MANUAL").encrypt(plain, key, iv));
-	const library = toHex(await new CipherEngine("LIBRARY").encrypt(plain, key, iv));
+	const manual = bytesToHex(await new CipherEngine("MANUAL").encrypt(plain, key, nonce, BENCHMARK_AAD));
+	const library = bytesToHex(await new CipherEngine("LIBRARY").encrypt(plain, key, nonce, BENCHMARK_AAD));
 	return {
 		plaintextUtf8,
-		keyHex: toHex(key),
-		ivHex: toHex(iv),
+		keyHex: bytesToHex(key),
+		nonceHex: bytesToHex(nonce),
+		aadUtf8: new TextDecoder().decode(BENCHMARK_AAD),
 		manualHex: manual,
 		libraryHex: library,
 		identical: manual === library,
@@ -55,7 +59,8 @@ export async function compareOutputs(plaintextUtf8 = "Merhaba Dunya"): Promise<A
 
 /**
  * Her motor ve her boyut için `runs` ölçüm alır. `warmup` tur ölçüme dahil edilmez (JIT ısınması).
- * Ölçüm dışında, çözülen verinin orijinalle aynı olduğu doğrulanır.
+ * Ölçüm dışında, çözülen verinin orijinalle aynı olduğu (etiket doğrulaması dahil) denetlenir.
+ * Her ölçümde GCM kuralına uygun olarak taze nonce kullanılır; nonce üretimi süreye dahil değildir.
  */
 export async function benchmarkAes(
 	sizes: number[] = DEFAULT_AES_BENCHMARK_SIZES,
@@ -66,35 +71,32 @@ export async function benchmarkAes(
 	for (const mode of AES_BENCHMARK_MODES) {
 		const engine = new CipherEngine(mode);
 		for (const sizeBytes of sizes) {
-			const key = new Uint8Array(16);
-			globalThis.crypto.getRandomValues(key);
-			const iv = engine.generateIv();
-			const plain = new Uint8Array(sizeBytes);
-			for (let offset = 0; offset < sizeBytes; offset += 65536) {
-				globalThis.crypto.getRandomValues(plain.subarray(offset, Math.min(offset + 65536, sizeBytes)));
-			}
+			const key = randomBytes(16);
+			const plain = randomBytes(sizeBytes);
 
-			let cipher = await engine.encrypt(plain, key, iv);
 			for (let i = 0; i < warmup; i++) {
-				cipher = await engine.encrypt(plain, key, iv);
-				await engine.decrypt(cipher, key, iv);
+				const nonce = engine.generateNonce();
+				const warm = await engine.encrypt(plain, key, nonce, BENCHMARK_AAD);
+				await engine.decrypt(warm, key, nonce, BENCHMARK_AAD);
 			}
 
 			const encTimes: number[] = [];
 			const decTimes: number[] = [];
 			for (let i = 0; i < runs; i++) {
+				const nonce = engine.generateNonce();
+				let sealed: Uint8Array = new Uint8Array(0);
 				encTimes.push(
 					await timeIt(async () => {
-						cipher = await engine.encrypt(plain, key, iv);
+						sealed = await engine.encrypt(plain, key, nonce, BENCHMARK_AAD);
 					}),
 				);
 				let decrypted: Uint8Array = new Uint8Array(0);
 				decTimes.push(
 					await timeIt(async () => {
-						decrypted = await engine.decrypt(cipher, key, iv);
+						decrypted = await engine.decrypt(sealed, key, nonce, BENCHMARK_AAD);
 					}),
 				);
-				if (toHex(decrypted) !== toHex(plain)) {
+				if (bytesToHex(decrypted) !== bytesToHex(plain)) {
 					throw new Error(`${mode}: ${sizeBytes} baytlık veri çözme sonrası farklı çıktı`);
 				}
 			}

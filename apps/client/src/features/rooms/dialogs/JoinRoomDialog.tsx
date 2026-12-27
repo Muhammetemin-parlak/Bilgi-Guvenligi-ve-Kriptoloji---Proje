@@ -3,17 +3,9 @@ import { useNavigate } from "@tanstack/react-router";
 import { useSelector } from "@tanstack/react-store";
 import { useState } from "react";
 import { z } from "zod";
-import {
-	openJoinDialogForRoom,
-	setJoinByCodeOpen,
-	workspaceUiStore,
-} from "@/app/workspace-ui-store";
+import { setJoinByCodeOpen, workspaceUiStore } from "@/app/workspace-ui-store";
 import { Button, Dialog, DialogContent, Input } from "@/components/ui";
-import { useRoom } from "../hooks/useRoom";
-import {
-	joinRoomByCodeWithRelay,
-	joinRoomByIdWithRelay,
-} from "../store/room-store";
+import { joinRoomByCodeWithRelay } from "../store/room-store";
 
 const joinCodeSchema = z
 	.string()
@@ -21,19 +13,9 @@ const joinCodeSchema = z
 	.regex(/^\d{6}$/, "Katılım kodu 6 haneli bir sayı olmalıdır.");
 
 export function JoinRoomDialog() {
-	const joinDialogRoomId = useSelector(
-		workspaceUiStore,
-		(state) => state.joinDialogRoomId,
-	);
-	const isJoinByCodeOpen = useSelector(
-		workspaceUiStore,
-		(state) => state.isJoinByCodeOpen,
-	);
-	const targetRoom = useRoom(joinDialogRoomId ?? undefined);
+	const open = useSelector(workspaceUiStore, (state) => state.isJoinByCodeOpen);
 	const navigate = useNavigate();
 	const [submitError, setSubmitError] = useState<string | null>(null);
-
-	const open = Boolean(joinDialogRoomId) || isJoinByCodeOpen;
 
 	const form = useForm({
 		defaultValues: {
@@ -41,23 +23,6 @@ export function JoinRoomDialog() {
 		},
 		onSubmit: async ({ value }) => {
 			setSubmitError(null);
-
-			if (targetRoom) {
-				const result = await joinRoomByIdWithRelay(
-					targetRoom.id,
-					value.joinCode,
-				);
-				if (!result.ok) {
-					setSubmitError(result.error);
-					return;
-				}
-				closeDialog();
-				await navigate({
-					to: "/rooms/$roomId",
-					params: { roomId: targetRoom.id },
-				});
-				return;
-			}
 
 			const result = await joinRoomByCodeWithRelay(value.joinCode);
 			if (!result.ok) {
@@ -74,7 +39,6 @@ export function JoinRoomDialog() {
 
 	function closeDialog() {
 		setSubmitError(null);
-		openJoinDialogForRoom(null);
 		setJoinByCodeOpen(false);
 		form.reset();
 	}
@@ -85,12 +49,9 @@ export function JoinRoomDialog() {
 		}
 	}
 
-	const title = targetRoom
-		? `${targetRoom.name} Odasına Katıl`
-		: "Katılım Kodu ile Gir";
-	const description = targetRoom
-		? "Bu özel odaya erişmek için 6 haneli katılım kodunu doğrulayın."
-		: "Size paylaşılan 6 haneli katılım kodunu girerek özel odaya bağlanın.";
+	const title = "Katılım Kodu ile Gir";
+	const description =
+		"Size paylaşılan 6 haneli katılım kodunu girerek özel odaya bağlanın.";
 
 	return (
 		<Dialog open={open} onOpenChange={handleOpenChange}>

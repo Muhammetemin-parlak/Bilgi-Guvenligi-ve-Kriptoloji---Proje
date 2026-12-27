@@ -5,6 +5,12 @@ dist/
 *.log
 .env
 .env.*
+!.env.example
+.local/
+apps/server/storage/
+*.jwk
+*.pem
+*.key
 tmp/
 .DS_Store
 .idea/

@@ -4,6 +4,7 @@ import { Badge, Button, FileUpload } from "@/components/ui";
 import { useImageUpload } from "@/hooks";
 import { formatFileSize } from "@/lib/formatters";
 import { cn } from "@/lib/utils";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import {
 	type CompressedBannerResult,
 	processAndCompressBanner,
@@ -138,7 +139,7 @@ export function RoomBannerUpload({
 			<div className="overflow-hidden rounded-xl border border-border bg-surface-1">
 				<div className="relative h-28 w-full overflow-hidden bg-surface-2">
 					<img
-						src={value}
+						src={resolveRelayAssetUrl(value)}
 						alt="Oda afişi önizlemesi"
 						className="h-full w-full object-cover"
 					/>

@@ -87,6 +87,7 @@ export {
 	sendMessage,
 	sendMessageWithAttachments,
 	setInspectedEntryId,
+	setTransferAuthorVerification,
 	startFileDownload,
 } from "./store/chat-store";
 export {

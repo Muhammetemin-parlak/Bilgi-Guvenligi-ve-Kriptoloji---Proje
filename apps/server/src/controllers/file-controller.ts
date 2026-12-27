@@ -1,12 +1,14 @@
-import { AES_IV_LENGTH_BYTES, AesDecryptError } from "@kripto/crypto";
-import type { CipherEngine } from "@kripto/crypto";
+import { verifyFileAuthorship } from "@kripto/crypto";
 import {
+  buildFileAuthorshipSigningBytes,
+  buildFileChunkAad,
+  decodeBase64Strict,
   FILE_CHUNK_SIZE_BYTES,
-  fileCancelSchema,
-  fileChunkSchema,
-  fileDownloadSchema,
-  fileEndSchema,
-  fileStartSchema,
+  fileCancelPayloadSchema,
+  fileChunkPayloadSchema,
+  fileDownloadPayloadSchema,
+  fileEndPayloadSchema,
+  fileStartPayloadSchema,
 } from "@kripto/protocol";
 import type {
   AesEngine,
@@ -17,10 +19,14 @@ import type {
   FileStartPayload,
   SecurityMode,
 } from "@kripto/protocol";
-import { decodeBase64 } from "../core/base64.ts";
+import { DEFAULT_MAX_TOTAL_CHUNKS } from "../core/config.ts";
 import { RelayError } from "../core/errors.ts";
 import type { RelayEngine } from "../core/relay-engine.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
+import {
+  decryptFromSession,
+  type ServerCipher,
+} from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { FileStorageService } from "../store/file-storage-service.ts";
 import type { Session } from "../store/session.ts";
@@ -48,6 +54,8 @@ interface TransferInfo {
   sizeBytes: number;
   totalChunks: number;
   sha256: string;
+  senderPublicKeyBase64?: string;
+  authorSignatureBase64?: string;
   timestamp: number;
   receivedChunks: number;
   receivedBytes: number;
@@ -55,21 +63,24 @@ interface TransferInfo {
 
 export interface FileControllerDeps {
   fileStorage: FileStorageService;
-  cipherEngine: CipherEngine;
+  cipherEngine: ServerCipher;
   relayEngine: RelayEngine;
   logger: ServerLogger;
+  maxTotalChunks?: number;
 }
 
 /**
- * Chunked file transfer controller:
- * - Upload: `file.start` -> `file.chunk` (0..N-1) -> `file.end` (SHA-256 verified, notifies recipients)
+ * Chunked file transfer controller with AES-128-GCM chunk authentication and fail-closed
+ * ECDSA P-256 author signature verification:
+ * - Upload: `file.start` -> `file.chunk` (0..N-1) -> `file.end` (signature + SHA-256 verified)
  * - Download: `file.download` -> streams `file.start` / `file.chunk` / `file.end` pushes
  */
 export class FileController {
   private readonly fileStorage: FileStorageService;
-  private readonly cipherEngine: CipherEngine;
+  private readonly cipherEngine: ServerCipher;
   private readonly relayEngine: RelayEngine;
   private readonly logger: ServerLogger;
+  private readonly maxTotalChunks: number;
   private readonly active = new Map<string, TransferInfo>();
   private readonly completed = new Map<string, TransferInfo>();
 
@@ -78,22 +89,23 @@ export class FileController {
     this.cipherEngine = deps.cipherEngine;
     this.relayEngine = deps.relayEngine;
     this.logger = deps.logger;
+    this.maxTotalChunks = deps.maxTotalChunks ?? DEFAULT_MAX_TOTAL_CHUNKS;
   }
 
   public register(router: MessageRouter): void {
-    router.register(FILE_ROUTES.start, fileStartSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.start, fileStartPayloadSchema, (ctx, data) =>
       this.handleStart(ctx, data),
     );
-    router.register(FILE_ROUTES.chunk, fileChunkSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.chunk, fileChunkPayloadSchema, (ctx, data) =>
       this.handleChunk(ctx, data),
     );
-    router.register(FILE_ROUTES.end, fileEndSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.end, fileEndPayloadSchema, (ctx, data) =>
       this.handleEnd(ctx, data),
     );
-    router.register(FILE_ROUTES.download, fileDownloadSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.download, fileDownloadPayloadSchema, (ctx, data) =>
       this.handleDownload(ctx, data),
     );
-    router.register(FILE_ROUTES.cancel, fileCancelSchema, (ctx, data) =>
+    router.register(FILE_ROUTES.cancel, fileCancelPayloadSchema, (ctx, data) =>
       this.handleCancel(ctx, data),
     );
   }
@@ -120,6 +132,33 @@ export class FileController {
     }
   }
 
+  /** Immediately aborts active uploads and deletes completed files belonging to a removed room. */
+  public async purgeRoomTransfers(roomId: string): Promise<string[]> {
+    const activeIds: string[] = [];
+    for (const [transferId, info] of this.active.entries()) {
+      if (info.roomId === roomId) {
+        activeIds.push(transferId);
+      }
+    }
+    const completedIds: string[] = [];
+    for (const [transferId, info] of this.completed.entries()) {
+      if (info.roomId === roomId) {
+        completedIds.push(transferId);
+      }
+    }
+
+    for (const transferId of activeIds) {
+      this.active.delete(transferId);
+      await this.fileStorage.abortTransfer(transferId);
+    }
+    for (const transferId of completedIds) {
+      this.completed.delete(transferId);
+      await this.fileStorage.removeCompleted(transferId);
+    }
+
+    return [...activeIds, ...completedIds];
+  }
+
   public async handleStart(
     ctx: RequestContext,
     data: FileStartPayload,
@@ -142,6 +181,12 @@ export class FileController {
         `transferId zaten kullanımda: ${data.transferId}`,
       );
     }
+    if (data.totalChunks > this.maxTotalChunks) {
+      throw new RelayError(
+        "INVALID_PAYLOAD",
+        `totalChunks üst sınırı (${this.maxTotalChunks}) aşıldı.`,
+      );
+    }
     const expectedChunks = Math.ceil(data.sizeBytes / FILE_CHUNK_SIZE_BYTES);
     if (data.totalChunks !== expectedChunks) {
       throw new RelayError(
@@ -159,7 +204,6 @@ export class FileController {
         fileName: data.fileName,
         mimeType: data.mimeType,
         sizeBytes: data.sizeBytes,
-        totalChunks: data.totalChunks,
         expectedSha256: data.sha256,
       });
     } catch (error) {
@@ -195,6 +239,12 @@ export class FileController {
     data: FileChunkPayload,
   ): Promise<void> {
     const transfer = this.requireOwnTransfer(ctx, data.transferId);
+    if ((data.roomId ?? null) !== transfer.roomId) {
+      throw new RelayError(
+        "INVALID_PAYLOAD",
+        "Dosya dilimi roomId değeri transfer başlangıcıyla uyuşmuyor.",
+      );
+    }
     if (transfer.roomId) {
       this.relayEngine.assertRoomTransferAllowed(
         ctx.session,
@@ -215,7 +265,7 @@ export class FileController {
       );
     }
 
-    const plain = await this.readChunk(ctx.session, transfer.mode, data);
+    const plain = await this.readChunk(ctx.session, transfer, data);
     try {
       if (plain.length === 0 || plain.length > FILE_CHUNK_SIZE_BYTES) {
         throw new RelayError(
@@ -256,6 +306,12 @@ export class FileController {
     data: FileEndPayload,
   ): Promise<void> {
     const transfer = this.requireOwnTransfer(ctx, data.transferId);
+    if ((data.roomId ?? null) !== transfer.roomId) {
+      throw new RelayError(
+        "INVALID_PAYLOAD",
+        "file.end roomId değeri transfer başlangıcıyla uyuşmuyor.",
+      );
+    }
 
     if (
       transfer.receivedChunks !== transfer.totalChunks ||
@@ -264,6 +320,46 @@ export class FileController {
       throw new RelayError(
         "INVALID_PAYLOAD",
         `Dosya eksik: ${transfer.receivedChunks}/${transfer.totalChunks} dilim, ${transfer.receivedBytes}/${transfer.sizeBytes} bayt.`,
+      );
+    }
+
+    // Fail-closed author signature verification against the registered session public key.
+    const registeredPublicKey = ctx.session.publicKeyBase64;
+    if (!registeredPublicKey) {
+      await this.abortActiveTransfer(transfer.transferId);
+      throw new RelayError(
+        "INVALID_SIGNATURE",
+        "Dosya imzası doğrulanamadı: oturumda kayıtlı açık anahtar yok.",
+      );
+    }
+    if (data.senderPublicKeyBase64 !== registeredPublicKey) {
+      await this.abortActiveTransfer(transfer.transferId);
+      throw new RelayError(
+        "INVALID_SIGNATURE",
+        "Dosya açık anahtarı oturum açık anahtarıyla uyuşmuyor.",
+      );
+    }
+
+    const signingBytes = buildFileAuthorshipSigningBytes({
+      transferId: transfer.transferId,
+      roomId: transfer.roomId,
+      from: transfer.senderId,
+      fileName: transfer.fileName,
+      mimeType: transfer.mimeType,
+      sizeBytes: transfer.sizeBytes,
+      totalChunks: transfer.totalChunks,
+      sha256: transfer.sha256,
+    });
+    const signatureValid = await verifyFileAuthorship(
+      registeredPublicKey,
+      signingBytes,
+      data.authorSignatureBase64,
+    );
+    if (!signatureValid) {
+      await this.abortActiveTransfer(transfer.transferId);
+      throw new RelayError(
+        "INVALID_SIGNATURE",
+        "Dosya yazar imzası doğrulanamadı.",
       );
     }
 
@@ -280,6 +376,9 @@ export class FileController {
       }
       throw error;
     }
+
+    transfer.senderPublicKeyBase64 = registeredPublicKey;
+    transfer.authorSignatureBase64 = data.authorSignatureBase64;
 
     this.active.delete(transfer.transferId);
     this.completed.set(transfer.transferId, transfer);
@@ -345,10 +444,14 @@ export class FileController {
   ): Promise<void> {
     const transfer = this.active.get(data.transferId);
     if (transfer && transfer.senderId === ctx.clientId) {
-      this.active.delete(data.transferId);
-      await this.fileStorage.abortTransfer(data.transferId);
+      await this.abortActiveTransfer(data.transferId);
     }
     ctx.replyOk({ cancelled: true });
+  }
+
+  private async abortActiveTransfer(transferId: string): Promise<void> {
+    this.active.delete(transferId);
+    await this.fileStorage.abortTransfer(transferId);
   }
 
   private assertReady(session: Session, mode: SecurityMode): void {
@@ -382,40 +485,59 @@ export class FileController {
 
   private async readChunk(
     session: Session,
-    mode: SecurityMode,
+    transfer: TransferInfo,
     data: FileChunkPayload,
   ): Promise<Uint8Array> {
-    const body = decodeBase64(data.payload);
-    if (body === null) {
-      throw new RelayError("INVALID_PAYLOAD", "payload geçerli bir Base64 değil.");
-    }
-    if (mode === "INSECURE") {
-      if (data.iv !== null) {
+    if (transfer.mode === "INSECURE") {
+      if (data.nonce !== null) {
         throw new RelayError(
           "INVALID_PAYLOAD",
-          "INSECURE modda iv null olmalıdır.",
+          "INSECURE modda nonce null olmalıdır.",
+        );
+      }
+      if (data.seq !== null && data.seq !== undefined) {
+        throw new RelayError(
+          "INVALID_PAYLOAD",
+          "INSECURE modda seq null veya tanımsız olmalıdır.",
+        );
+      }
+      const body = decodeBase64Strict(data.payload);
+      if (body === null) {
+        throw new RelayError(
+          "INVALID_PAYLOAD",
+          "payload geçerli bir Base64 değil.",
         );
       }
       return body;
     }
 
-    const iv = data.iv === null ? null : decodeBase64(data.iv);
-    if (iv === null || iv.length !== AES_IV_LENGTH_BYTES || session.aesKey === null) {
+    if (
+      data.seq === null ||
+      data.seq === undefined ||
+      !Number.isSafeInteger(data.seq) ||
+      data.seq < 0
+    ) {
       throw new RelayError(
         "INVALID_PAYLOAD",
-        "iv (16 bayt) geçerli Base64 olmalıdır.",
+        "Şifreli dosya diliminde negatif olmayan geçerli bir seq zorunludur.",
       );
     }
-    try {
-      return await this.cipherEngine.decrypt(body, session.aesKey, iv);
-    } catch (error) {
-      if (error instanceof AesDecryptError) {
-        throw new RelayError(
-          "DECRYPT_FAILED",
-          "Dosya dilimi gönderenin anahtarıyla çözülemedi.",
-        );
-      }
-      throw error;
-    }
+
+    const aad = buildFileChunkAad({
+      transferId: data.transferId,
+      chunkIndex: data.chunkIndex,
+      roomId: transfer.roomId,
+      seq: data.seq,
+    });
+
+    return decryptFromSession({
+      session,
+      cipherEngine: this.cipherEngine,
+      nonceBase64: data.nonce,
+      seq: data.seq,
+      payloadBase64: data.payload,
+      aad,
+      frameLabel: "dosya dilimi",
+    });
   }
 }

@@ -16,7 +16,7 @@
 .language::before { content: "·"; margin-right: var(--space-2); color: var(--border-strong); }
 /* The source area follows its content height on a spring. Before it measures, a collapsed block clips from CSS. */
 .viewport { --code-collapsed: calc(var(--code-lines, 0) * var(--text-sm) * 1.7 + var(--space-5) * 2); overflow: hidden; }
-.pre { position: relative; overflow: auto; margin: 0; padding: var(--space-5); color: var(--foreground); font-family: var(--font-body); font-size: var(--text-sm); font-variant-ligatures: none; line-height: 1.7; tab-size: 2; white-space: pre; }
+.pre { position: relative; width: max-content; min-width: 100%; overflow: visible; margin: 0; padding: var(--space-5); color: var(--foreground); font-family: var(--font-body); font-size: var(--text-sm); font-variant-ligatures: none; line-height: 1.7; tab-size: 2; white-space: pre; }
 /* Block so new source can rise in with a transform; inline code ignores transforms. */
 .code { display: block; }
 .expand { display: flex; width: 100%; min-height: var(--control-height-md); align-items: center; justify-content: center; gap: var(--space-2); border: 0; border-top: 1px solid var(--border-subtle); padding: 0 var(--space-4); background: var(--surface-raised); color: var(--text-secondary); font: inherit; font-size: var(--text-sm); font-weight: 500; cursor: pointer; transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }

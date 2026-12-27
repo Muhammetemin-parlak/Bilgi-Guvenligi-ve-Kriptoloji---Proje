@@ -2,11 +2,13 @@ import type {
 	AesEngine,
 	KeyExchangeMethod,
 	RoomBannerPreset,
+	RoomCreatePayload,
 	RoomJoinCode,
 	RoomMember,
 	RoomPreviewResult,
 	RoomPreviewSummary,
 	RoomSummary,
+	RoomUpdatePayload,
 	RoomVisibility,
 	SecurityMode,
 } from "@kripto/protocol";
@@ -41,15 +43,8 @@ export interface KickedRoomRecord {
 	kickedAt: number;
 }
 
-export interface UpdateRoomInput {
-	name?: string;
-	description?: string;
-	mode?: SecurityMode;
-	visibility?: RoomVisibility;
-	banner?: RoomBannerPreset;
-	bannerImageUrl?: string | null;
-	ttlMs?: number | null;
-}
+export type CreateRoomInput = RoomCreatePayload;
+export type UpdateRoomInput = Omit<RoomUpdatePayload, "roomId">;
 
 export type SystemMessageTone = "info" | "success" | "warning" | "danger";
 
@@ -69,6 +64,17 @@ export interface ChatMessage {
 	systemTone?: SystemMessageTone;
 }
 
+export type TransferAuthorVerification =
+	| "pending"
+	| "verified"
+	| "invalid"
+	| "missing";
+
+export type ResolvedTransferAuthorVerification = Exclude<
+	TransferAuthorVerification,
+	"pending"
+>;
+
 export interface FileTransferItem {
 	transferId: string;
 	roomId: string;
@@ -86,6 +92,16 @@ export interface FileTransferItem {
 	errorReason?: string;
 	progress: number;
 	timestamp: number;
+	/** Author public key carried by `file.end` / `file.available` / history transfers. */
+	senderPublicKeyBase64?: string | null;
+	/** File authorship signature (64-byte P1363, Base64). */
+	authorSignatureBase64?: string | null;
+	/** SHA-256 fingerprint of `senderPublicKeyBase64`, when computed. */
+	senderFingerprintHex?: string | null;
+	/** Raw wire `roomId` used for signature/AAD binding ("" for direct transfers). */
+	wireRoomId?: string;
+	totalChunks?: number;
+	authorVerification?: TransferAuthorVerification;
 }
 
 export type TimelineEntry =
@@ -97,17 +113,6 @@ export interface HandshakeMetrics {
 	keyGenMs: number;
 	exchangeMs: number;
 	packetBytes: number;
-}
-
-export interface CreateRoomInput {
-	id?: string;
-	name: string;
-	description?: string;
-	visibility: RoomVisibility;
-	mode: SecurityMode;
-	banner?: RoomBannerPreset;
-	bannerImageUrl?: string;
-	ttlMs?: number | null;
 }
 
 export interface JoinRoomInput {
@@ -131,16 +136,3 @@ export interface SendFileInput {
 	mode: SecurityMode;
 	aesEngine: AesEngine;
 }
-
-export type {
-	HistoryCursor,
-	LoadHistoryOptions,
-	RelayClientAdapter,
-	RelayClientPresence,
-	RelayConnectParams,
-	RelayMode,
-	RelayPushEvent,
-	SendFileCallbacks,
-	SendFileStatus,
-	SendMessageWithAttachmentsInput,
-} from "../transport/relay-adapter.ts";

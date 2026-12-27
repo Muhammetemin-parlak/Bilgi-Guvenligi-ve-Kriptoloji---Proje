@@ -1,6 +1,11 @@
-import { CipherEngine, KeyExchangeOrchestrator } from "@kripto/crypto";
+import { KeyExchangeOrchestrator } from "@kripto/crypto";
 import { RelayEngine } from "../core/relay-engine.ts";
+import type { ServerIdentity } from "../core/server-identity.ts";
 import type { ServerLogger } from "../core/server-logger.ts";
+import {
+  createDefaultServerCipher,
+  type ServerCipher,
+} from "../core/session-aead.ts";
 import type { MessageRouter } from "../router/message-router.ts";
 import type { FileStorageService } from "../store/file-storage-service.ts";
 import type { RoomStore } from "../store/room-store.ts";
@@ -16,11 +21,13 @@ export interface CryptoRoutesDeps {
   fileStorage: FileStorageService;
   sender: PacketSender;
   logger: ServerLogger;
+  serverIdentity: ServerIdentity;
   roomStore?: RoomStore;
   onSecurityChanged?: (clientId: string) => void;
-  /** Defaults to WebCrypto-backed `LIBRARY` AES-128-CBC when omitted. */
-  cipherEngine?: CipherEngine;
+  /** Defaults to `@kripto/crypto` WebCrypto AES-128-GCM (`LIBRARY`) when omitted. */
+  cipherEngine?: ServerCipher;
   kxOrchestrator?: KeyExchangeOrchestrator;
+  maxTotalChunks?: number;
 }
 
 export interface RegisteredCryptoControllers {
@@ -34,7 +41,7 @@ export interface RegisteredCryptoControllers {
 export function registerCryptoRoutes(
   deps: CryptoRoutesDeps,
 ): RegisteredCryptoControllers {
-  const cipherEngine = deps.cipherEngine ?? new CipherEngine("LIBRARY");
+  const cipherEngine = deps.cipherEngine ?? createDefaultServerCipher();
   const kxOrchestrator = deps.kxOrchestrator ?? new KeyExchangeOrchestrator();
 
   const relayEngine = new RelayEngine({
@@ -48,6 +55,7 @@ export function registerCryptoRoutes(
   const handshakeController = new HandshakeController({
     sessionStore: deps.sessionStore,
     kxOrchestrator,
+    serverIdentity: deps.serverIdentity,
     logger: deps.logger,
     onSecurityChanged: deps.onSecurityChanged,
   });
@@ -57,6 +65,7 @@ export function registerCryptoRoutes(
     cipherEngine,
     relayEngine,
     logger: deps.logger,
+    maxTotalChunks: deps.maxTotalChunks,
   });
 
   handshakeController.register(deps.router);

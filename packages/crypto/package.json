@@ -4,16 +4,17 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./test-vectors": "./src/test-vectors.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test": "node --test --experimental-strip-types \"src/**/__tests__/*.test.ts\"",
     "benchmark": "node --experimental-strip-types scripts/run-benchmark.ts",
     "benchmark:aes": "node --experimental-strip-types scripts/run-aes-benchmark.ts",
+    "trust:generate": "node --experimental-strip-types scripts/run-trust-generate.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@kripto/protocol": "workspace:*",
     "@noble/post-quantum": "^0.5.4"
   },
   "devDependencies": {

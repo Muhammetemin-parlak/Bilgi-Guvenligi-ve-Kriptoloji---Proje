@@ -6,7 +6,7 @@ import type {
 	SecurityMode,
 } from "@kripto/protocol";
 import { assertBrowserCryptoSupport } from "../lib/browser-capabilities.ts";
-import { getWebSocketUrl } from "../lib/ws-config.ts";
+import { getWebSocketUrl, uploadRelayMediaAsset } from "../lib/ws-config.ts";
 import type {
 	ChatMessage,
 	CreateRoomInput,
@@ -21,11 +21,9 @@ import type {
 	SessionStatus,
 	UpdateRoomInput,
 } from "../types/domain.ts";
-import {
-	type CryptoBridge,
-	createPassthroughCryptoBridge,
-} from "./crypto-bridge.ts";
+import type { CryptoBridge, ServerTrustInfo } from "./crypto-bridge.ts";
 import { FileTransferService } from "./file-transfer-service.ts";
+import { createKriptoCryptoBridge } from "./kripto-crypto-bridge.ts";
 import {
 	asRecord,
 	asString,
@@ -46,10 +44,8 @@ import type {
 	LoadHistoryOptions,
 	RelayClientAdapter,
 	RelayConnectParams,
-	RelayMode,
 	RelayPushEvent,
 	SendFileCallbacks,
-	SendMessageWithAttachmentsInput,
 } from "./relay-adapter.ts";
 import {
 	RpcSocket,
@@ -77,12 +73,25 @@ function buildWebSocketUrl(
 	return url.toString();
 }
 
+function broadcastToListeners<T>(
+	listeners: ReadonlySet<(value: T) => void>,
+	value: T,
+): void {
+	for (const listener of [...listeners]) {
+		try {
+			listener(value);
+		} catch {
+			// A listener error must not break transport processing.
+		}
+	}
+}
+
 /**
  * Live WebSocket transport for `RelayClientAdapter`.
  *
- * This class is a thin orchestrator: `RpcSocket` owns the Envelope v1
- * connection, `CryptoBridge` owns crypto, `parsers.ts` validates payloads, and
- * `FileTransferService` owns chunked file transfers.
+ * `RpcSocket` owns the Envelope v1 socket, `CryptoBridge` owns cryptography,
+ * `parsers.ts` validates wire payloads, and `FileTransferService` handles
+ * chunked file uploads and downloads.
  */
 export class WsRelayAdapter implements RelayClientAdapter {
 	private readonly rpc: RpcSocket;
@@ -90,6 +99,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	private readonly fileTransfers: FileTransferService;
 	private readonly webSocketUrl?: string;
 	private readonly requestTimeoutMs?: number;
+	private readonly isMockSocket: boolean;
 
 	private statusValue: SessionStatus = "disconnected";
 	private clientId = "";
@@ -100,6 +110,8 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	private aesEngine: AesEngine = "LIBRARY";
 	private sessionKeyHex: string | null = null;
 	private metrics: HandshakeMetrics | null = null;
+	private serverTrust: ServerTrustInfo | null = null;
+	private clientPublicKeyBase64: string | null = null;
 	private activeRoomId: string | null = null;
 
 	private readonly eventListeners = new Set<(event: RelayPushEvent) => void>();
@@ -109,9 +121,10 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	private readonly statusListeners = new Set<(status: SessionStatus) => void>();
 
 	constructor(options: WsRelayAdapterOptions = {}) {
-		this.cryptoBridge = options.cryptoBridge ?? createPassthroughCryptoBridge();
+		this.cryptoBridge = options.cryptoBridge ?? createKriptoCryptoBridge();
 		this.webSocketUrl = options.webSocketUrl;
 		this.requestTimeoutMs = options.requestTimeoutMs;
+		this.isMockSocket = Boolean(options.WebSocketImpl);
 		this.rpc =
 			options.rpc ??
 			new RpcSocket({
@@ -122,13 +135,13 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			rpc: this.rpc,
 			cryptoBridge: this.cryptoBridge,
 			fileTransferTimeoutMs: options.fileTransferTimeoutMs ?? 120_000,
-			requestTimeoutMs: options.requestTimeoutMs,
 			getDisplayName: () => this.displayName,
 			getActiveRoomId: () => this.activeRoomId,
 			getSecurityMode: () => this.securityMode,
 			getAesEngine: () => this.aesEngine,
+			getClientId: () => this.clientId,
 			emitEvent: (event) => {
-				this.emitEvent(event);
+				broadcastToListeners(this.eventListeners, event);
 			},
 		});
 
@@ -136,7 +149,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			this.handlePush(envelope);
 		});
 		this.rpc.onWireFrame((event) => {
-			this.emitWireFrame(event);
+			broadcastToListeners(this.wireFrameListeners, event);
 		});
 		this.rpc.onStatusChange((status) => {
 			if (status === "connecting" && this.statusValue !== "handshaking") {
@@ -144,13 +157,9 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				return;
 			}
 			if (status === "closed" || status === "idle") {
-				this.setStatus("disconnected");
+				this.resetSessionState("Bağlantı kesildi.");
 			}
 		});
-	}
-
-	public getMode(): RelayMode {
-		return "ws";
 	}
 
 	public getStatus(): SessionStatus {
@@ -165,16 +174,16 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		return this.sessionKeyHex;
 	}
 
+	public getServerTrust(): ServerTrustInfo | null {
+		return this.serverTrust;
+	}
+
 	public hasSessionKey(): boolean {
 		return this.sessionKeyHex !== null;
 	}
 
 	public getClientId(): string {
 		return this.clientId;
-	}
-
-	public getKeyExchangeMethod(): KeyExchangeMethod {
-		return this.keyExchangeMethod;
 	}
 
 	public async connect(params: RelayConnectParams): Promise<void> {
@@ -203,16 +212,12 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				timeoutMs: this.requestTimeoutMs,
 			});
 
+			this.clientPublicKeyBase64 = null;
+			await this.publishSessionProfile();
+
 			if (params.skipHandshake) {
 				this.setStatus("connected");
 				return;
-			}
-
-			if (this.avatarUrl) {
-				await this.request("session.profile", {
-					displayName: this.displayName,
-					avatarUrl: this.avatarUrl,
-				}).catch(() => undefined);
 			}
 
 			if (params.mode === "SECURE") {
@@ -225,26 +230,20 @@ export class WsRelayAdapter implements RelayClientAdapter {
 				});
 				this.sessionKeyHex = result.sessionKeyHex;
 				this.metrics = result.metrics;
+				this.serverTrust = result.trust ?? null;
 			}
 
 			this.setStatus("connected");
 		} catch (error) {
-			this.sessionKeyHex = null;
-			this.metrics = null;
 			this.rpc.disconnect();
-			this.fileTransfers.dispose();
-			this.setStatus("disconnected");
+			this.resetSessionState();
 			throw error;
 		}
 	}
 
 	public async disconnect(): Promise<void> {
 		this.rpc.disconnect();
-		this.fileTransfers.dispose();
-		this.sessionKeyHex = null;
-		this.metrics = null;
-		this.activeRoomId = null;
-		this.setStatus("disconnected");
+		this.resetSessionState();
 	}
 
 	public async ensureHandshake(
@@ -277,6 +276,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		this.keyExchangeMethod = method;
 		this.sessionKeyHex = result.sessionKeyHex;
 		this.metrics = result.metrics;
+		this.serverTrust = result.trust ?? null;
 		return result.metrics;
 	}
 
@@ -290,12 +290,8 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		if (input.avatarUrl !== undefined) {
 			this.avatarUrl = input.avatarUrl.trim();
 		}
-
 		if (this.rpc.status === "open") {
-			await this.request("session.profile", {
-				displayName: this.displayName,
-				avatarUrl: this.avatarUrl,
-			});
+			await this.publishSessionProfile();
 		}
 	}
 
@@ -307,6 +303,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		if (mode === "INSECURE") {
 			await this.request("session.set-mode", { mode: "INSECURE" });
 			this.sessionKeyHex = null;
+			this.serverTrust = null;
 			return;
 		}
 		if (!this.hasSessionKey()) {
@@ -337,9 +334,17 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	}
 
 	public async createRoom(input: CreateRoomInput): Promise<RoomSummary> {
+		const bannerImageUrl =
+			typeof input.bannerImageUrl === "string" &&
+			input.bannerImageUrl.length > 0
+				? await this.prepareMediaUrl("banners", input.bannerImageUrl)
+				: input.bannerImageUrl;
 		const response = await this.request<RoomSummary | { room?: RoomSummary }>(
 			"room.create",
-			input,
+			{
+				...input,
+				...(bannerImageUrl !== undefined ? { bannerImageUrl } : {}),
+			},
 		);
 		const room = parseRoomSummary(response);
 		if (!room) {
@@ -352,9 +357,18 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		roomId: string,
 		input: UpdateRoomInput,
 	): Promise<RoomSummary> {
+		const bannerImageUrl =
+			typeof input.bannerImageUrl === "string" &&
+			input.bannerImageUrl.length > 0
+				? await this.prepareMediaUrl("banners", input.bannerImageUrl)
+				: input.bannerImageUrl;
 		const response = await this.request<RoomSummary | { room?: RoomSummary }>(
 			"room.update",
-			{ roomId, ...input },
+			{
+				roomId,
+				...input,
+				...(bannerImageUrl !== undefined ? { bannerImageUrl } : {}),
+			},
 		);
 		const room = parseRoomSummary(response);
 		if (!room) {
@@ -372,20 +386,7 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			roomId: input.roomId,
 			joinCode: input.joinCode ?? null,
 		});
-		this.activeRoomId = asString(response?.roomId, input.roomId);
-		const room = parseRoomSummary(response?.room);
-		if (room) {
-			this.emitEvent({ type: "room.updated", room });
-		}
-		if (Array.isArray(response?.members)) {
-			this.emitEvent({
-				type: "room.members",
-				...parseRoomMembersPush({
-					roomId: this.activeRoomId,
-					members: response.members,
-				}),
-			});
-		}
+		this.applyRoomJoinResponse(response, input.roomId);
 	}
 
 	public async joinRoomByCode(joinCode: string): Promise<{
@@ -400,26 +401,11 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		}>("room.join", {
 			joinCode,
 		});
-		const roomId = asString(response?.roomId);
-		if (!roomId) {
+		const result = this.applyRoomJoinResponse(response);
+		if (!result.roomId) {
 			throw new Error("Katılım kodu yanıtı geçersiz.");
 		}
-		this.activeRoomId = roomId;
-		const room = parseRoomSummary(response?.room) ?? undefined;
-		const members = Array.isArray(response?.members)
-			? parseRoomMembersPush({ roomId, members: response.members }).members
-			: undefined;
-		if (room) {
-			this.emitEvent({ type: "room.updated", room });
-		}
-		if (members) {
-			this.emitEvent({ type: "room.members", roomId, members });
-		}
-		return {
-			roomId,
-			...(room ? { room } : {}),
-			...(members ? { members } : {}),
-		};
+		return result;
 	}
 
 	public async leaveRoom(roomId: string): Promise<void> {
@@ -491,36 +477,25 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		for (const item of parsed.messages) {
 			if (
 				item.mode === "SECURE" &&
-				item.iv !== null &&
+				item.nonce !== null &&
 				item.payload.length > 0
 			) {
-				let text = "";
-				let status: ChatMessage["status"] = "sent";
-				let errorReason: string | undefined;
-				try {
-					text = await this.cryptoBridge.messages.decryptMessage({
-						iv: item.iv,
-						payload: item.payload,
+				messages.push(
+					await this.decryptWireMessage({
+						id: item.id,
+						roomId: item.roomId,
+						aadRoomId: item.roomId,
+						from: item.from,
+						fromName: item.fromName,
 						mode: "SECURE",
 						aesEngine: item.aesEngine,
-					});
-				} catch (error) {
-					status = "failed";
-					text = "";
-					errorReason = toErrorMessage(error);
-				}
-				messages.push({
-					id: item.id,
-					roomId: item.roomId,
-					from: item.from,
-					fromName: item.fromName,
-					mode: item.mode,
-					aesEngine: item.aesEngine,
-					text,
-					timestamp: item.timestamp,
-					status,
-					...(errorReason ? { errorReason } : {}),
-				});
+						nonce: item.nonce,
+						seq: item.seq,
+						payload: item.payload,
+						timestamp: item.timestamp,
+						history: true,
+					}),
+				);
 			} else {
 				messages.push({
 					id: item.id,
@@ -536,6 +511,13 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			}
 		}
 
+		for (const transfer of parsed.transfers) {
+			transfer.wireRoomId = transfer.roomId;
+			await this.fileTransfers
+				.verifyIncomingAuthorship(transfer)
+				.catch(() => "missing" as const);
+		}
+
 		return {
 			messages,
 			hasMore: parsed.hasMore,
@@ -544,13 +526,16 @@ export class WsRelayAdapter implements RelayClientAdapter {
 	}
 
 	public async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
+		const messageId = input.messageId ?? createId("m");
 		const encrypted = await this.cryptoBridge.messages.encryptMessage({
 			plaintext: input.text,
 			mode: input.mode,
 			aesEngine: input.aesEngine,
+			messageId,
+			roomId: input.roomId ?? null,
+			from: this.clientId,
 		});
 
-		const messageId = input.messageId ?? createId("m");
 		const timestamp = Date.now();
 		await this.request("message.send", {
 			messageId,
@@ -558,59 +543,21 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			roomId: input.roomId,
 			mode: input.mode,
 			...(input.mode === "SECURE" ? { aesEngine: input.aesEngine } : {}),
-			iv: encrypted.iv,
+			nonce: encrypted.nonce,
+			seq: encrypted.seq,
 			payload: encrypted.payload,
 		});
 
-		return this.createSelfMessage(
-			messageId,
-			input.roomId,
-			input.text,
-			input.mode,
-			input.aesEngine,
-			timestamp,
-		);
-	}
-
-	public async sendMessageWithAttachments(
-		input: SendMessageWithAttachmentsInput,
-	): Promise<{ message: ChatMessage; transfers: FileTransferItem[] }> {
-		const transfers: FileTransferItem[] = [];
-		for (const file of input.files) {
-			transfers.push(
-				await this.sendFile({
-					roomId: input.roomId,
-					file,
-					mode: input.mode,
-					aesEngine: input.aesEngine,
-				}),
-			);
-		}
-
-		const attachmentIds = transfers.map((item) => item.transferId);
-		const hasText = input.text.trim().length > 0 || input.files.length === 0;
-		const message = hasText
-			? await this.sendMessage({
-					roomId: input.roomId,
-					text: input.text,
-					mode: input.mode,
-					aesEngine: input.aesEngine,
-				})
-			: this.createSelfMessage(
-					createId("m"),
-					input.roomId,
-					"",
-					input.mode,
-					input.aesEngine,
-					Date.now(),
-				);
-
 		return {
-			message: {
-				...message,
-				...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-			},
-			transfers,
+			id: messageId,
+			roomId: input.roomId,
+			from: "self",
+			fromName: this.displayName,
+			mode: input.mode,
+			...(input.mode === "SECURE" ? { aesEngine: input.aesEngine } : {}),
+			text: input.text,
+			timestamp,
+			status: "sent",
 		};
 	}
 
@@ -627,10 +574,6 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		callbacks?: SendFileCallbacks,
 	): Promise<Blob | null> {
 		return this.fileTransfers.startDownload(roomId, transferId, callbacks);
-	}
-
-	public cancelTransfer(roomId: string, transferId: string): Promise<void> {
-		return this.fileTransfers.cancelTransfer(roomId, transferId);
 	}
 
 	public onEvent(listener: (event: RelayPushEvent) => void): () => void {
@@ -654,6 +597,146 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		};
 	}
 
+	private resetSessionState(disposeReason?: string): void {
+		this.fileTransfers.dispose(disposeReason);
+		this.sessionKeyHex = null;
+		this.metrics = null;
+		this.serverTrust = null;
+		this.clientPublicKeyBase64 = null;
+		this.activeRoomId = null;
+		this.setStatus("disconnected");
+	}
+
+	private async prepareMediaUrl(
+		kind: "avatars" | "banners",
+		rawUrl: string,
+	): Promise<string> {
+		const trimmed = rawUrl.trim();
+		if (
+			!trimmed.startsWith("data:") ||
+			this.isMockSocket ||
+			typeof fetch !== "function"
+		) {
+			return trimmed;
+		}
+		return uploadRelayMediaAsset(
+			kind,
+			trimmed,
+			this.webSocketUrl ?? getWebSocketUrl(),
+		);
+	}
+
+	private async publishSessionProfile(): Promise<void> {
+		if (!this.clientPublicKeyBase64) {
+			try {
+				this.clientPublicKeyBase64 =
+					await this.cryptoBridge.identity.getPublicKeyBase64();
+			} catch {
+				this.clientPublicKeyBase64 = null;
+			}
+		}
+		const uploadedAvatarUrl = this.avatarUrl
+			? await this.prepareMediaUrl("avatars", this.avatarUrl)
+			: "";
+		const response = await this.request<{ avatarUrl?: string }>(
+			"session.profile",
+			{
+				displayName: this.displayName,
+				avatarUrl: uploadedAvatarUrl,
+				...(this.clientPublicKeyBase64
+					? { publicKeyBase64: this.clientPublicKeyBase64 }
+					: {}),
+			},
+		);
+		if (typeof response?.avatarUrl === "string") {
+			this.avatarUrl = response.avatarUrl;
+		}
+	}
+
+	private applyRoomJoinResponse(
+		response: { roomId?: string; room?: unknown; members?: unknown },
+		fallbackRoomId = "",
+	): {
+		roomId: string;
+		room?: RoomSummary;
+		members?: RoomMember[];
+	} {
+		const roomId = asString(response?.roomId, fallbackRoomId);
+		if (!roomId) {
+			return { roomId: "" };
+		}
+		this.activeRoomId = roomId;
+		const room = parseRoomSummary(response?.room) ?? undefined;
+		const members = Array.isArray(response?.members)
+			? parseRoomMembersPush({ roomId, members: response.members }).members
+			: undefined;
+		if (room) {
+			broadcastToListeners(this.eventListeners, { type: "room.updated", room });
+		}
+		if (members) {
+			broadcastToListeners(this.eventListeners, {
+				type: "room.members",
+				roomId,
+				members,
+			});
+		}
+		return {
+			roomId,
+			...(room ? { room } : {}),
+			...(members ? { members } : {}),
+		};
+	}
+
+	private async decryptWireMessage(params: {
+		id: string;
+		roomId: string;
+		aadRoomId: string;
+		from: string;
+		fromName: string;
+		mode: SecurityMode;
+		aesEngine: AesEngine;
+		nonce: string | null;
+		seq: number | null;
+		payload: string;
+		timestamp: number;
+		history?: boolean;
+	}): Promise<ChatMessage> {
+		let text = params.payload;
+		let status: ChatMessage["status"] = "sent";
+		let errorReason: string | undefined;
+
+		try {
+			text = await this.cryptoBridge.messages.decryptMessage({
+				nonce: params.nonce,
+				seq: params.seq,
+				payload: params.payload,
+				mode: params.mode,
+				aesEngine: params.aesEngine,
+				messageId: params.id,
+				roomId: params.aadRoomId,
+				from: params.from,
+				...(params.history ? { history: true } : {}),
+			});
+		} catch (error) {
+			status = "failed";
+			text = "";
+			errorReason = toErrorMessage(error);
+		}
+
+		return {
+			id: params.id,
+			roomId: params.roomId,
+			from: params.from,
+			fromName: params.fromName,
+			mode: params.mode,
+			...(params.mode === "SECURE" ? { aesEngine: params.aesEngine } : {}),
+			text,
+			timestamp: params.timestamp,
+			status,
+			...(errorReason ? { errorReason } : {}),
+		};
+	}
+
 	private request<TRes = unknown>(
 		type: string,
 		data: unknown,
@@ -665,33 +748,12 @@ export class WsRelayAdapter implements RelayClientAdapter {
 		});
 	}
 
-	private createSelfMessage(
-		id: string,
-		roomId: string,
-		text: string,
-		mode: SecurityMode,
-		aesEngine: AesEngine,
-		timestamp: number,
-	): ChatMessage {
-		return {
-			id,
-			roomId,
-			from: "self",
-			fromName: this.displayName,
-			mode,
-			...(mode === "SECURE" ? { aesEngine } : {}),
-			text,
-			timestamp,
-			status: "sent",
-		};
-	}
-
 	private handlePush(envelope: PushEnvelope<unknown>): void {
 		const data = asRecord(envelope.data) ?? {};
 
 		switch (envelope.type) {
 			case "clients.list":
-				this.emitEvent({
+				broadcastToListeners(this.eventListeners, {
 					type: "clients.list",
 					clients: parseClientsListPush(envelope.data),
 				});
@@ -702,18 +764,24 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			case "room.updated": {
 				const room = parseRoomUpdatedPush(data);
 				if (room) {
-					this.emitEvent({ type: "room.updated", room });
+					broadcastToListeners(this.eventListeners, {
+						type: "room.updated",
+						room,
+					});
 				}
 				return;
 			}
 			case "room.destroyed":
-				this.emitEvent({
+				broadcastToListeners(this.eventListeners, {
 					type: "room.destroyed",
 					...parseRoomDestroyedPush(data),
 				});
 				return;
 			case "room.members":
-				this.emitEvent({ type: "room.members", ...parseRoomMembersPush(data) });
+				broadcastToListeners(this.eventListeners, {
+					type: "room.members",
+					...parseRoomMembersPush(data),
+				});
 				return;
 			case "file.start":
 			case "file.available":
@@ -742,59 +810,23 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			aesEngine: this.aesEngine,
 			roomId: this.activeRoomId ?? "",
 		});
-
-		let text = parsed.payload;
-		let status: ChatMessage["status"] = "sent";
-		let errorReason: string | undefined;
-
-		try {
-			text = await this.cryptoBridge.messages.decryptMessage({
-				iv: parsed.iv,
-				payload: parsed.payload,
-				mode: parsed.mode,
-				aesEngine: parsed.aesEngine,
-			});
-		} catch (error) {
-			status = "failed";
-			text = "";
-			errorReason = toErrorMessage(error);
-		}
-
-		this.emitEvent({
-			type: "chat.message",
-			message: {
-				id: parsed.messageId,
-				roomId: parsed.roomId,
-				from: parsed.from,
-				fromName: parsed.fromName,
-				mode: parsed.mode,
-				...(parsed.mode === "SECURE" ? { aesEngine: parsed.aesEngine } : {}),
-				text,
-				timestamp: parsed.timestamp,
-				status,
-				...(errorReason ? { errorReason } : {}),
-			},
+		const message = await this.decryptWireMessage({
+			id: parsed.messageId,
+			roomId: parsed.roomId,
+			aadRoomId: parsed.aadRoomId,
+			from: parsed.from,
+			fromName: parsed.fromName,
+			mode: parsed.mode,
+			aesEngine: parsed.aesEngine,
+			nonce: parsed.nonce,
+			seq: parsed.seq,
+			payload: parsed.payload,
+			timestamp: parsed.timestamp,
 		});
-	}
-
-	private emitEvent(event: RelayPushEvent): void {
-		for (const listener of [...this.eventListeners]) {
-			try {
-				listener(event);
-			} catch {
-				// A store listener must not break socket processing.
-			}
-		}
-	}
-
-	private emitWireFrame(event: WireFrameEvent): void {
-		for (const listener of [...this.wireFrameListeners]) {
-			try {
-				listener(event);
-			} catch {
-				// Inspector listeners must not break socket processing.
-			}
-		}
+		broadcastToListeners(this.eventListeners, {
+			type: "chat.message",
+			message,
+		});
 	}
 
 	private setStatus(status: SessionStatus): void {
@@ -802,12 +834,6 @@ export class WsRelayAdapter implements RelayClientAdapter {
 			return;
 		}
 		this.statusValue = status;
-		for (const listener of [...this.statusListeners]) {
-			try {
-				listener(status);
-			} catch {
-				// Status listeners must not break reconnect logic.
-			}
-		}
+		broadcastToListeners(this.statusListeners, status);
 	}
 }

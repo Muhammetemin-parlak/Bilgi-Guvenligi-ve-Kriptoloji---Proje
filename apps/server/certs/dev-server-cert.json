@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "subjectId": "kripto-server-dev-1",
+  "role": "server",
+  "publicKeyBase64": "BJEz/qAQ+ZLDBLpv1pEStr0Vp9eo1kOG/bPz7Pc97cNlRN6ceoykMX3wxB8PwiswTf1sLExQZ+uUisqhvAEQaA8=",
+  "issuedAt": 1797777238050,
+  "expiresAt": 2113353238050,
+  "issuer": "Kripto Dev Root CA",
+  "signatureBase64": "fu/7+chLk7KV4VxuWdz3HYYR5j+8rWMSznaAqlGK2yitZUWIdrpZBIZFAJJAK4Vlx/avMk9qfxOLc5So+MPCEg=="
+}

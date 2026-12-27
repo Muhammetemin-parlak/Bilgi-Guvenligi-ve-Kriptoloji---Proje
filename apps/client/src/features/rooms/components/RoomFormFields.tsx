@@ -1,6 +1,9 @@
 import type { SecurityMode } from "@kripto/protocol";
 import { Input, SegmentedControl, Switch, Textarea } from "@/components/ui";
-import { SECURITY_MODE_OPTIONS } from "@/lib/crypto-labels";
+import {
+	ROOM_SECURITY_POLICY_DESCRIPTIONS,
+	ROOM_SECURITY_POLICY_OPTIONS,
+} from "@/lib/crypto-labels";
 import { cn } from "@/lib/utils";
 import type { RoomBannerPreset } from "@/types/domain";
 import { TTL_OPTIONS } from "../lib/room-presets";
@@ -75,18 +78,18 @@ export function RoomFormFields({
 
 			<div className="space-y-2">
 				<span className="block text-sm font-medium text-foreground">
-					Güvenlik
+					Güvenlik Politikası
 				</span>
 				<SegmentedControl
-					label="Güvenlik"
+					label="Güvenlik Politikası"
 					fullWidth
 					value={values.mode}
 					onValueChange={(next) => onChange("mode", next as SecurityMode)}
-					options={SECURITY_MODE_OPTIONS.map(({ value, label }) => ({
-						value,
-						label,
-					}))}
+					options={[...ROOM_SECURITY_POLICY_OPTIONS]}
 				/>
+				<p className="text-[13px] text-muted-foreground">
+					{ROOM_SECURITY_POLICY_DESCRIPTIONS[values.mode]}
+				</p>
 			</div>
 
 			<div className={cn(hasCustomBannerImage && "opacity-50")}>

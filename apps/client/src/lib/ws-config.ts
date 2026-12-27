@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { base64ToBytes } from "./encoding.ts";
 
 const optionalTrimmedString = z
 	.string()
@@ -78,4 +79,79 @@ export function getWebSocketUrl(): string {
 	const value = resolveWebSocketUrl(env, locationHostname);
 	cachedWebSocketUrl = { key, value };
 	return value;
+}
+
+/** Converts a relay `ws://` / `wss://` URL to its matching `http://` / `https://` origin. */
+export function getRelayHttpBaseUrl(wsUrl: string = getWebSocketUrl()): string {
+	const parsed = new URL(wsUrl);
+	const protocol = parsed.protocol === "wss:" ? "https:" : "http:";
+	return `${protocol}//${parsed.host}`;
+}
+
+/**
+ * Resolves server-hosted relative media paths (`/avatars/...`, `/banners/...`)
+ * against the relay's HTTP origin so LAN clients fetch assets from the relay host.
+ * Leaves `data:`, `blob:`, `http://`, and `https://` URLs unchanged.
+ */
+export function resolveRelayAssetUrl(
+	url: string | null | undefined,
+	wsUrl?: string,
+): string | undefined {
+	const trimmed = url?.trim();
+	if (!trimmed) {
+		return undefined;
+	}
+	if (trimmed.startsWith("/avatars/") || trimmed.startsWith("/banners/")) {
+		return `${getRelayHttpBaseUrl(wsUrl)}${trimmed}`;
+	}
+	return trimmed;
+}
+
+const DATA_URL_RE = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+/**
+ * Uploads a compressed `data:` image to the relay's HTTP asset endpoint
+ * (`POST /avatars` or `POST /banners`) and returns its content-addressed relative URL.
+ */
+export async function uploadRelayMediaAsset(
+	kind: "avatars" | "banners",
+	dataUrl: string,
+	wsUrl?: string,
+): Promise<string> {
+	const trimmed = dataUrl.trim();
+	if (!trimmed.startsWith("data:")) {
+		return trimmed;
+	}
+	const match = DATA_URL_RE.exec(trimmed);
+	const contentType = match?.[1];
+	const rawBase64 = match?.[2];
+	if (!contentType || !rawBase64) {
+		throw new Error("Geçersiz görsel verisi.");
+	}
+	const bytes = base64ToBytes(rawBase64.replace(/\s+/g, ""));
+	const body = new Uint8Array(bytes.byteLength);
+	body.set(bytes);
+
+	const response = await fetch(`${getRelayHttpBaseUrl(wsUrl)}/${kind}`, {
+		method: "POST",
+		headers: { "Content-Type": contentType },
+		body,
+	});
+	if (!response.ok) {
+		let message = "Görsel sunucuya yüklenemedi.";
+		try {
+			const errBody = (await response.json()) as { error?: string };
+			if (typeof errBody.error === "string" && errBody.error.length > 0) {
+				message = errBody.error;
+			}
+		} catch {
+			// Ignore JSON parse errors on error responses.
+		}
+		throw new Error(message);
+	}
+	const payload = (await response.json()) as { url?: string };
+	if (typeof payload.url !== "string" || !payload.url.startsWith(`/${kind}/`)) {
+		throw new Error("Sunucudan geçerli bir görsel adresi alınamadı.");
+	}
+	return payload.url;
 }

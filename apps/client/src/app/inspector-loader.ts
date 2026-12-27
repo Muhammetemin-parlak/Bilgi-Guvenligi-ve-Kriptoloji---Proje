@@ -4,11 +4,17 @@ let inspectorModulePromise: Promise<
 
 export function loadInspectorFeature() {
 	if (!inspectorModulePromise) {
-		inspectorModulePromise = import("@/features/inspector");
+		const pending = import("@/features/inspector").catch((error) => {
+			if (inspectorModulePromise === pending) {
+				inspectorModulePromise = null;
+			}
+			throw error;
+		});
+		inspectorModulePromise = pending;
 	}
 	return inspectorModulePromise;
 }
 
 export function preloadInspectorPanel(): void {
-	void loadInspectorFeature();
+	void loadInspectorFeature().catch(() => undefined);
 }

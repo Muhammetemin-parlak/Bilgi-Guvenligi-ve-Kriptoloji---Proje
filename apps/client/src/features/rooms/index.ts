@@ -76,6 +76,7 @@ export {
 	clearTerminatedRoom,
 	createRoom,
 	createRoomJoinCode,
+	createRoomWithRelay,
 	DEFAULT_ROOM_TTL_MS,
 	destroyRoom,
 	ensureRoomLifetime,

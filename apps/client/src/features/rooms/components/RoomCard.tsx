@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 import { useState } from "react";
 import { SecurityModeBadge } from "@/components/SecurityModeBadge";
 import { Badge, Button, Card, CopyButton } from "@/components/ui";
-import { SECURITY_MODE_SHORT_LABELS } from "@/lib/crypto-labels";
+import { ROOM_SECURITY_POLICY_LABELS } from "@/lib/crypto-labels";
 import { cn } from "@/lib/utils";
 import type { RoomSummary } from "@/types/domain";
 import { RoomVisibilityBadge } from "./RoomVisibilityBadge";
@@ -32,7 +32,7 @@ export function RoomCard({ room, isJoined, onJoin }: RoomCardProps) {
 	const [isJoining, setIsJoining] = useState(false);
 	const isPrivate = room.visibility === "private";
 	const isSecure = room.mode === "SECURE";
-	const modeLabel = SECURITY_MODE_SHORT_LABELS[room.mode];
+	const modeLabel = ROOM_SECURITY_POLICY_LABELS[room.mode];
 	const statusText = isPrivate ? `${modeLabel} · Özel oda` : modeLabel;
 
 	async function enterRoom() {

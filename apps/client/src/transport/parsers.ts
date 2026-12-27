@@ -30,7 +30,7 @@ import type { RelayClientPresence } from "./relay-adapter.ts";
  * dragging in the socket implementation.
  */
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -46,21 +46,24 @@ export function asNumber(value: unknown, fallback = 0): number {
 	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-export function asBoolean(value: unknown, fallback = false): boolean {
+export function asSeq(value: unknown): number | null {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+		? value
+		: null;
+}
+
+function asBoolean(value: unknown, fallback = false): boolean {
 	return typeof value === "boolean" ? value : fallback;
 }
 
-export function asSecurityMode(
-	value: unknown,
-	fallback: SecurityMode,
-): SecurityMode {
+function asSecurityMode(value: unknown, fallback: SecurityMode): SecurityMode {
 	return typeof value === "string" &&
 		(SECURITY_MODES as readonly string[]).includes(value)
 		? (value as SecurityMode)
 		: fallback;
 }
 
-export function asAesEngine(value: unknown, fallback: AesEngine): AesEngine {
+function asAesEngine(value: unknown, fallback: AesEngine): AesEngine {
 	return typeof value === "string" &&
 		(AES_ENGINES as readonly string[]).includes(value)
 		? (value as AesEngine)
@@ -94,12 +97,8 @@ export function toErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : "Bilinmeyen bir hata oluştu.";
 }
 
-export function compact<T>(values: Array<T | null>): T[] {
+function compact<T>(values: Array<T | null>): T[] {
 	return values.filter((value): value is T => value !== null);
-}
-
-export function isRoomSummary(value: unknown): value is RoomSummary {
-	return roomSummarySchema.safeParse(value).success;
 }
 
 /** Accepts either a bare room or a `{ room }` wrapper validated against `roomSummarySchema`. */
@@ -113,10 +112,6 @@ export function parseRoomSummary(value: unknown): RoomSummary | null {
 	return nested.success ? nested.data : null;
 }
 
-export function isRoomJoinCode(value: unknown): value is RoomJoinCode {
-	return roomJoinCodeSchema.safeParse(value).success;
-}
-
 /** Accepts either a bare join code or a `{ joinCode }` wrapper validated against `roomJoinCodeSchema`. */
 export function parseRoomJoinCode(value: unknown): RoomJoinCode | null {
 	const direct = roomJoinCodeSchema.safeParse(value);
@@ -128,7 +123,7 @@ export function parseRoomJoinCode(value: unknown): RoomJoinCode | null {
 	return nested.success ? nested.data : null;
 }
 
-export function parseRoomMember(value: unknown): RoomMember | null {
+function parseRoomMember(value: unknown): RoomMember | null {
 	const strict = roomMemberSchema.safeParse(value);
 	if (strict.success) {
 		return {
@@ -148,6 +143,11 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 		typeof record.avatarUrl === "string" && record.avatarUrl.length > 0
 			? record.avatarUrl
 			: undefined;
+	const publicKeyBase64 =
+		typeof record.publicKeyBase64 === "string" &&
+		record.publicKeyBase64.length > 0
+			? record.publicKeyBase64
+			: undefined;
 	return {
 		clientId,
 		name: asString(record.name, clientId),
@@ -155,6 +155,7 @@ export function parseRoomMember(value: unknown): RoomMember | null {
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
 		online: asBoolean(record.online, true),
+		...(publicKeyBase64 ? { publicKeyBase64 } : {}),
 	};
 }
 
@@ -168,6 +169,9 @@ export function parseClientPresence(
 			name: strict.data.name,
 			secure: strict.data.secure,
 			method: strict.data.method,
+			...(strict.data.publicKeyBase64
+				? { publicKeyBase64: strict.data.publicKeyBase64 }
+				: {}),
 		};
 	}
 	const record = asRecord(value);
@@ -178,11 +182,17 @@ export function parseClientPresence(
 	if (!clientId) {
 		return null;
 	}
+	const publicKeyBase64 =
+		typeof record.publicKeyBase64 === "string" &&
+		record.publicKeyBase64.length > 0
+			? record.publicKeyBase64
+			: undefined;
 	return {
 		clientId,
 		name: asString(record.name, clientId),
 		secure: asBoolean(record.secure, false),
 		method: asKeyExchangeMethod(record.method),
+		...(publicKeyBase64 ? { publicKeyBase64 } : {}),
 	};
 }
 
@@ -193,7 +203,8 @@ export interface RawHistoryMessage {
 	fromName: string;
 	mode: SecurityMode;
 	aesEngine: AesEngine;
-	iv: string | null;
+	nonce: string | null;
+	seq: number | null;
 	payload: string;
 	text?: string;
 	timestamp: number;
@@ -228,7 +239,8 @@ export function parseRawHistory(
 			fromName: asString(item.fromName, asString(item.from, "Bilinmeyen")),
 			mode,
 			aesEngine: asAesEngine(item.aesEngine, defaults.aesEngine),
-			iv: typeof item.iv === "string" ? item.iv : null,
+			nonce: typeof item.nonce === "string" ? item.nonce : null,
+			seq: asSeq(item.seq),
 			payload: asString(item.payload),
 			...(typeof item.text === "string" ? { text: item.text } : {}),
 			timestamp: asNumber(item.timestamp, Date.now()),
@@ -353,11 +365,14 @@ export interface ChatMessageDefaults {
 export interface ParsedChatMessage {
 	messageId: string;
 	roomId: string;
+	/** Raw wire roomId for AAD binding; "" when absent (never the UI active room). */
+	aadRoomId: string;
 	from: string;
 	fromName: string;
 	mode: SecurityMode;
 	aesEngine: AesEngine;
-	iv: string | null;
+	nonce: string | null;
+	seq: number | null;
 	payload: string;
 	timestamp: number;
 }
@@ -372,11 +387,13 @@ export function parseChatMessage(
 	return {
 		messageId: asString(record.messageId, createId("incoming")),
 		roomId: asString(record.roomId, defaults.roomId),
+		aadRoomId: typeof record.roomId === "string" ? record.roomId : "",
 		from: asString(record.from, "unknown"),
 		fromName: asString(record.fromName, asString(record.from, "Bilinmeyen")),
 		mode,
 		aesEngine: asAesEngine(record.aesEngine, defaults.aesEngine),
-		iv: typeof record.iv === "string" ? record.iv : null,
+		nonce: typeof record.nonce === "string" ? record.nonce : null,
+		seq: asSeq(record.seq),
 		payload: asString(record.payload),
 		timestamp: asNumber(record.timestamp, asNumber(record.ts, Date.now())),
 	};
@@ -398,10 +415,27 @@ export function parseFileTransferItem(
 	const aesEngine = asAesEngine(data.aesEngine, defaults.aesEngine);
 	const description =
 		typeof data.description === "string" ? data.description : undefined;
+	const senderPublicKeyBase64 =
+		typeof data.senderPublicKeyBase64 === "string" &&
+		data.senderPublicKeyBase64.length > 0
+			? data.senderPublicKeyBase64
+			: null;
+	const authorSignatureBase64 =
+		typeof data.authorSignatureBase64 === "string" &&
+		data.authorSignatureBase64.length > 0
+			? data.authorSignatureBase64
+			: null;
+	const totalChunks =
+		typeof data.totalChunks === "number" &&
+		Number.isSafeInteger(data.totalChunks) &&
+		data.totalChunks > 0
+			? data.totalChunks
+			: undefined;
 
 	return {
 		transferId: asString(data.transferId, createId("transfer")),
 		roomId: asString(data.roomId, defaults.roomId),
+		wireRoomId: typeof data.roomId === "string" ? data.roomId : "",
 		from: asString(data.from, "unknown"),
 		fromName: asString(data.fromName, asString(data.from, "Bilinmeyen")),
 		fileName: asString(data.fileName, "dosya"),
@@ -411,6 +445,10 @@ export function parseFileTransferItem(
 		sha256: asString(data.sha256, ""),
 		mode,
 		...(mode === "SECURE" ? { aesEngine } : {}),
+		...(senderPublicKeyBase64 ? { senderPublicKeyBase64 } : {}),
+		...(authorSignatureBase64 ? { authorSignatureBase64 } : {}),
+		...(totalChunks !== undefined ? { totalChunks } : {}),
+		authorVerification: "pending",
 		direction: "download",
 		status: "transferring",
 		progress: 0,

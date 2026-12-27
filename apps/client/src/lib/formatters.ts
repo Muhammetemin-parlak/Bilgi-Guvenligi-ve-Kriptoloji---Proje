@@ -89,6 +89,24 @@ export function formatFullDate(timestamp: number): string {
 	}).format(date);
 }
 
+export function formatFullDateTime(timestamp: number): string {
+	if (!Number.isFinite(timestamp)) {
+		return "";
+	}
+	const date = new Date(timestamp);
+	if (Number.isNaN(date.getTime())) {
+		return "";
+	}
+	return new Intl.DateTimeFormat("tr-TR", {
+		day: "numeric",
+		month: "long",
+		year: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+	}).format(date);
+}
+
 export function formatDayDividerLabel(
 	timestamp: number,
 	now: number = Date.now(),
@@ -135,17 +153,11 @@ export function formatDayDividerLabel(
 	}).format(date);
 }
 
-// for mocking, will be removed later
-export function generateJoinCode(): string {
-	const value = Math.floor(100000 + Math.random() * 900000);
-	return String(value);
-}
-
 export function normalizeTr(value: string): string {
 	return value.trim().toLocaleLowerCase("tr-TR");
 }
 
-export function slugifyText(value: string): string {
+function slugifyText(value: string): string {
 	const transliterated = value
 		.trim()
 		.replace(/[çÇğĞıIİöÖşŞüÜ]/g, (char) => TURKISH_CHAR_MAP[char] ?? char)
@@ -182,17 +194,6 @@ export function formatHexGroups(hex: string, groupSize = 4): string {
 		groups.push(upper.slice(i, i + groupSize));
 	}
 	return groups.join(" ");
-}
-
-/** Unsigned 32-bit FNV-1a hash. */
-// not cryptographically secure, just for generating mock fingerprints
-export function fnv1aHash(input: string): number {
-	let hash = 0x811c9dc5;
-	for (let index = 0; index < input.length; index += 1) {
-		hash ^= input.charCodeAt(index);
-		hash = Math.imul(hash, 0x01000193);
-	}
-	return hash >>> 0;
 }
 
 /** Parses a `YYYY-MM-DD` key into a local calendar date; rejects overflow. */

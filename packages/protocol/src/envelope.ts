@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utf8Encoder } from "./domains/primitives.ts";
 
 export const PROTOCOL_VERSION = 1 as const;
 
@@ -20,8 +21,6 @@ export const ERROR_CODES = [
   "BANNED",
   "INVALID_CERT",
   "INVALID_SIGNATURE",
-  "MAC_MISMATCH",
-  "AUTH_REQUIRED",
 ] as const;
 export const errorCodeSchema = z.enum(ERROR_CODES);
 export type ErrorCode = z.infer<typeof errorCodeSchema>;
@@ -96,7 +95,6 @@ export type PushEnvelope<TData = unknown> = Omit<
 
 export type Envelope = ReqEnvelope | ResEnvelope | PushEnvelope;
 
-const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 export type ParseRequestResult =
@@ -181,22 +179,6 @@ export function createResError(
     ok: false,
     error: { code, message },
   };
-}
-
-export function createRes<TData = unknown>(
-  re: string,
-  ok: boolean,
-  data?: TData,
-  error?: { code: ErrorCode; message: string },
-): ResEnvelope<TData> {
-  if (ok) {
-    return createResSuccess(re, (data ?? {}) as TData);
-  }
-  return createResError(
-    re,
-    error?.code ?? "BAD_FRAME",
-    error?.message ?? "Bilinmeyen hata",
-  );
 }
 
 export function createPush<TData>(

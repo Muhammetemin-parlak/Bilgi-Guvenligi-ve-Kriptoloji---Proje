@@ -69,7 +69,7 @@ class TestWsClient {
       const timer = setTimeout(() => {
         const idx = this.waiters.indexOf(onMsg);
         if (idx !== -1) this.waiters.splice(idx, 1);
-        reject(new Error(`Mesaj beklenirken zaman aşımı (${timeoutMs}ms)`));
+        reject(new Error(`Timed out waiting for message (${timeoutMs}ms)`));
       }, timeoutMs);
 
       const onMsg = (msg: PushEnvelope | ResEnvelope) => {
@@ -190,13 +190,13 @@ describe("@kripto/server - SocketGateway", () => {
 
     const aliOld = new TestWsClient(`ws://127.0.0.1:${port}/?clientId=ali&name=Ali`);
     await aliOld.waitOpen();
-    await aliOld.nextMessage(); // ilk clients.list
+    await aliOld.nextMessage(); // initial clients.list
 
     const aliNew = new TestWsClient(`ws://127.0.0.1:${port}/?clientId=ali&name=Ali`);
     await aliNew.waitOpen();
-    await aliNew.nextMessage(); // güncel clients.list
+    await aliNew.nextMessage(); // updated clients.list
 
-    // Eski soketi kapat; yeni oturum korunmalı
+    // Close the old socket; the new session must stay intact
     await aliOld.close();
     assert.ok(sessionStore.get("ali"));
 
@@ -221,9 +221,9 @@ describe("@kripto/server - SocketGateway", () => {
 
     const ali = new TestWsClient(`ws://127.0.0.1:${port}/?clientId=ali&name=Ali`);
     await ali.waitOpen();
-    await ali.nextMessage(); // ilk clients.list
+    await ali.nextMessage(); // initial clients.list
 
-    // İlk istek 25ms gecikmeli olsa bile yanıtlar gönderim sırasında dönmeli
+    // Even if the first request takes 25ms, replies must arrive in send order
     ali.sendReq("req-1", "session.set-mode", { mode: "SECURE" });
     ali.sendReq("req-2", "session.set-mode", { mode: "INSECURE" });
 

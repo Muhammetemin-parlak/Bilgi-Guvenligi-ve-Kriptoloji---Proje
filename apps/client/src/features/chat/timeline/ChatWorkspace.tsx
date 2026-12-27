@@ -19,6 +19,7 @@ import {
 	useRoomMembers,
 } from "@/features/rooms";
 import { isSelfClientId, sessionStore } from "@/features/session";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import type { ChatMessage, FileTransferItem, RoomMember } from "@/types/domain";
 import {
 	ChatComposer,
@@ -83,7 +84,10 @@ export function ChatWorkspace({
 	const memberAvatarByClientId = useMemo(
 		() =>
 			new Map(
-				members.map((member) => [member.clientId, member.avatarUrl] as const),
+				members.map(
+					(member) =>
+						[member.clientId, resolveRelayAssetUrl(member.avatarUrl)] as const,
+				),
 			),
 		[members],
 	);
@@ -434,7 +438,7 @@ export function ChatWorkspace({
 							groupWindowMs={GROUP_WINDOW_MS}
 							currentClientId={currentClientId}
 							sessionDisplayName={sessionDisplayName}
-							sessionAvatarUrl={sessionAvatarUrl || undefined}
+							sessionAvatarUrl={resolveRelayAssetUrl(sessionAvatarUrl)}
 							isInspectorActive={isInspectorActive}
 							inspectedEntryId={inspectedEntryId}
 							highlightedEntryId={highlightedEntryId}

@@ -38,6 +38,7 @@ import {
 } from "@/features/session";
 import { useDismissibleLayer } from "@/hooks";
 import { cn } from "@/lib/utils";
+import { resolveRelayAssetUrl } from "@/lib/ws-config";
 import type { RoomMember, SystemMessageTone } from "@/types/domain";
 import { MemberProfileDialog } from "./MemberProfileDialog";
 
@@ -145,7 +146,7 @@ export function OnlineMembersPanel({
 									<div className="flex min-w-0 items-center gap-2.5">
 										<Avatar
 											name={member.name}
-											src={member.avatarUrl}
+											src={resolveRelayAssetUrl(member.avatarUrl)}
 											size="sm"
 											status={member.online ? "online" : "offline"}
 										/>

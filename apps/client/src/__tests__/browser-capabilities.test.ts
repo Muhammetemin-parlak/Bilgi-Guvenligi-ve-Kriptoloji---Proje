@@ -17,6 +17,8 @@ function fakeSubtle() {
 		decrypt: () => undefined,
 		digest: () => undefined,
 		deriveBits: () => undefined,
+		sign: () => undefined,
+		verify: () => undefined,
 	};
 }
 
@@ -68,7 +70,7 @@ describe("browser crypto capability check", () => {
 			["secure-context", "subtle-crypto", "get-random-values"],
 		);
 		assert.ok(
-			report.missingAlgorithms.includes("AES-128-CBC (LIBRARY / WebCrypto)"),
+			report.missingAlgorithms.includes("AES-128-GCM (LIBRARY / WebCrypto)"),
 		);
 		assert.ok(report.missingAlgorithms.includes("ECDH (P-256)"));
 		assert.ok(report.missingAlgorithms.includes("RSA-OAEP (SHA-256)"));

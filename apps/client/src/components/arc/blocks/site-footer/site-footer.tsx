@@ -196,7 +196,7 @@ export const SiteFooter = forwardRef<HTMLElement, SiteFooterProps>(function Site
     return <footer ref={ref} className={[styles.footer, styles.minimal, className].filter(Boolean).join(" ")}>
       <div className={styles.minimalRow}>
         {brandWithMark}
-        <nav aria-label="Footer"><ul className={styles.inline}>{rowLinks.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul></nav>
+        <nav aria-label="Alt bilgi"><ul className={styles.inline}>{rowLinks.map(link => <li key={link.label}><FooterLink link={link} onNavigate={onNavigate} /></li>)}</ul></nav>
       </div>
       <div className={styles.minimalRow}>
         <span className={styles.copyright}>© {year} {brand.name}. {tagline}</span>

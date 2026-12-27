@@ -1,4 +1,4 @@
-import { AesDecryptError } from "./aes-cbc.ts";
+import { AesDecryptError } from "./errors.ts";
 import {
 	assertByteLength,
 	bytesToHex,
@@ -6,81 +6,93 @@ import {
 	toBufferSource,
 } from "../common/bytes.ts";
 import {
-	AES_BLOCK_SIZE_BYTES,
-	AES_IV_LENGTH_BYTES,
+	AES_GCM_NONCE_LENGTH_BYTES,
+	AES_GCM_TAG_LENGTH_BYTES,
 	AES_KEY_LENGTH_BYTES,
 } from "../common/constants.ts";
 import type { CryptoKeyHandle } from "../common/webcrypto-types.ts";
 
-async function importAesCbcKey(
+const GCM_TAG_LENGTH_BITS = AES_GCM_TAG_LENGTH_BYTES * 8;
+
+async function importAesGcmKey(
 	key: Uint8Array,
 	usage: "encrypt" | "decrypt",
 ): Promise<CryptoKeyHandle> {
 	return getSubtleCrypto().importKey(
 		"raw",
 		toBufferSource(key),
-		{ name: "AES-CBC" },
+		{ name: "AES-GCM" },
 		false,
 		[usage],
 	);
 }
 
 /**
- * Browser- and Node-compatible AES-128-CBC + PKCS#7 encryption via WebCrypto (`crypto.subtle`).
+ * Browser- and Node-compatible AES-128-GCM encryption via WebCrypto (`crypto.subtle`).
+ * Returns `ciphertext || 16-byte tag` (the same layout as the manual engine).
  */
-export async function webCryptoAesCbcEncrypt(
+export async function webCryptoAesGcmEncrypt(
 	plain: Uint8Array,
 	key: Uint8Array,
-	iv: Uint8Array,
+	nonce: Uint8Array,
+	aad: Uint8Array,
 ): Promise<Uint8Array> {
 	assertByteLength(key, AES_KEY_LENGTH_BYTES, "AES-128 anahtarı");
-	assertByteLength(iv, AES_IV_LENGTH_BYTES, "IV");
+	assertByteLength(nonce, AES_GCM_NONCE_LENGTH_BYTES, "GCM nonce'u");
 
-	const cryptoKey = await importAesCbcKey(key, "encrypt");
-	const encrypted = await getSubtleCrypto().encrypt(
-		{ name: "AES-CBC", iv: toBufferSource(iv) },
+	const cryptoKey = await importAesGcmKey(key, "encrypt");
+	const sealed = await getSubtleCrypto().encrypt(
+		{
+			name: "AES-GCM",
+			iv: toBufferSource(nonce),
+			additionalData: toBufferSource(aad),
+			tagLength: GCM_TAG_LENGTH_BITS,
+		},
 		cryptoKey,
 		toBufferSource(plain),
 	);
-	return new Uint8Array(encrypted);
+	return new Uint8Array(sealed);
 }
 
 /**
- * Browser- and Node-compatible AES-128-CBC + PKCS#7 decryption via WebCrypto (`crypto.subtle`).
- * Throws `AesDecryptError` on invalid length, key, or padding.
+ * Browser- and Node-compatible AES-128-GCM decryption via WebCrypto (`crypto.subtle`).
+ * Any failure (bad tag, wrong key/nonce/AAD, bad length) becomes `AesDecryptError` (DECRYPT_FAILED).
  */
-export async function webCryptoAesCbcDecrypt(
-	cipher: Uint8Array,
+export async function webCryptoAesGcmDecrypt(
+	sealed: Uint8Array,
 	key: Uint8Array,
-	iv: Uint8Array,
+	nonce: Uint8Array,
+	aad: Uint8Array,
 ): Promise<Uint8Array> {
 	if (key.length !== AES_KEY_LENGTH_BYTES) {
 		throw new AesDecryptError(
 			`AES-128 anahtarı tam ${AES_KEY_LENGTH_BYTES} bayt olmalı (gelen: ${key.length})`,
 		);
 	}
-	if (iv.length !== AES_IV_LENGTH_BYTES) {
+	if (nonce.length !== AES_GCM_NONCE_LENGTH_BYTES) {
 		throw new AesDecryptError(
-			`IV tam ${AES_IV_LENGTH_BYTES} bayt olmalı (gelen: ${iv.length})`,
+			`GCM nonce'u tam ${AES_GCM_NONCE_LENGTH_BYTES} bayt olmalı (gelen: ${nonce.length})`,
 		);
 	}
-	if (cipher.length === 0 || cipher.length % AES_BLOCK_SIZE_BYTES !== 0) {
-		throw new AesDecryptError("Şifreli veri uzunluğu 16'nın katı olmalı");
+	if (sealed.length < AES_GCM_TAG_LENGTH_BYTES) {
+		throw new AesDecryptError("Şifreli veri en az 16 baytlık kimlik doğrulama etiketini içermeli");
 	}
 
-	const cryptoKey = await importAesCbcKey(key, "decrypt");
+	const cryptoKey = await importAesGcmKey(key, "decrypt");
 	try {
-		const decrypted = await getSubtleCrypto().decrypt(
-			{ name: "AES-CBC", iv: toBufferSource(iv) },
+		const plain = await getSubtleCrypto().decrypt(
+			{
+				name: "AES-GCM",
+				iv: toBufferSource(nonce),
+				additionalData: toBufferSource(aad),
+				tagLength: GCM_TAG_LENGTH_BITS,
+			},
 			cryptoKey,
-			toBufferSource(cipher),
+			toBufferSource(sealed),
 		);
-		return new Uint8Array(decrypted);
+		return new Uint8Array(plain);
 	} catch (error) {
-		throw new AesDecryptError(
-			error instanceof Error ? error.message : "AES çözme başarısız",
-			{ cause: error },
-		);
+		throw new AesDecryptError("GCM kimlik doğrulama etiketi geçersiz", { cause: error });
 	}
 }
 

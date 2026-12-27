@@ -32,6 +32,7 @@ export {
 	completeSetup,
 	connectSession,
 	connectTransportOnly,
+	ensureClientIdentityLoaded,
 	ensureSessionHandshake,
 	isSetupComplete,
 	requestKeyExchange,

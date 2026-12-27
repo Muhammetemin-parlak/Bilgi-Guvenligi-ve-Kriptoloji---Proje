@@ -6,6 +6,7 @@ import {
 	ingestIncomingTransferStart,
 	purgeRoomChatData,
 	resetRoomHistoryLoaded,
+	setTransferAuthorVerification,
 } from "@/features/chat";
 import { storeTransferObjectUrl } from "@/features/files";
 import {
@@ -37,7 +38,6 @@ export function startRelayBridge(): () => void {
 		}
 	});
 
-	// could be more scalable with typed handler map
 	const unsubEvents = adapter.onEvent((event) => {
 		switch (event.type) {
 			case "chat.message":
@@ -85,6 +85,14 @@ export function startRelayBridge(): () => void {
 				completeIncomingTransfer(event.transferId, event.sha256);
 				break;
 			}
+			case "file.author-verification":
+				setTransferAuthorVerification(
+					event.transferId,
+					event.status,
+					event.errorReason,
+					event.senderFingerprintHex,
+				);
+				break;
 			case "file.chunk":
 			case "clients.list":
 				break;

@@ -1,5 +1,8 @@
-import { msgAckSchema, msgSendSchema } from "@kripto/protocol";
-import type { MessageSendPayload, MsgAckPayload } from "@kripto/protocol";
+import {
+  messageAckPayloadSchema,
+  messageSendPayloadSchema,
+} from "@kripto/protocol";
+import type { MessageAckPayload, MessageSendPayload } from "@kripto/protocol";
 import { RelayError } from "../core/errors.ts";
 import type { RelayEngine } from "../core/relay-engine.ts";
 import type { MessageRouter } from "../router/message-router.ts";
@@ -22,10 +25,10 @@ export class MessageController {
   }
 
   public register(router: MessageRouter): void {
-    router.register(MESSAGE_ROUTES.send, msgSendSchema, (ctx, data) =>
+    router.register(MESSAGE_ROUTES.send, messageSendPayloadSchema, (ctx, data) =>
       this.handleSend(ctx, data),
     );
-    router.register(MESSAGE_ROUTES.ack, msgAckSchema, (ctx, data) =>
+    router.register(MESSAGE_ROUTES.ack, messageAckPayloadSchema, (ctx, data) =>
       this.handleAck(ctx, data),
     );
   }
@@ -40,7 +43,8 @@ export class MessageController {
       to: data.to,
       mode: data.mode,
       aesEngine: data.aesEngine,
-      iv: data.iv,
+      nonce: data.nonce,
+      seq: data.seq,
       payload: data.payload,
     });
     ctx.replyOk({ messageId: data.messageId, deliveredTo });
@@ -48,7 +52,7 @@ export class MessageController {
 
   public async handleAck(
     ctx: RequestContext,
-    data: MsgAckPayload,
+    data: MessageAckPayload,
   ): Promise<void> {
     if (data.to === undefined) {
       throw new RelayError(

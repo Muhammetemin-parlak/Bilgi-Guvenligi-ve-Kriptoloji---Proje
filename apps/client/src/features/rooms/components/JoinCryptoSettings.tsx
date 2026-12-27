@@ -7,7 +7,7 @@ import {
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useState } from "react";
-import { motionTokens } from "@/components/arc/lib/motion-tokens";
+import { motionTokens } from "@/components/arc/motion-tokens";
 import { Button, SegmentedControl } from "@/components/ui";
 import {
 	AES_ENGINE_LABELS,
@@ -110,10 +110,10 @@ export function JoinCryptoSettings({
 
 							<div className="space-y-2">
 								<p className="text-[13px] font-medium text-foreground">
-									AES-128-CBC Motoru
+									AES-128-GCM Motoru
 								</p>
 								<SegmentedControl
-									label="AES-128-CBC Motoru"
+									label="AES-128-GCM Motoru"
 									fullWidth
 									value={aesEngine}
 									onValueChange={(next) => {
