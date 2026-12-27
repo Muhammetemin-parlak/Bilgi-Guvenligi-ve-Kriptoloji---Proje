@@ -36,13 +36,52 @@
 ```bash
 # Bağımlılıkları yükle
 pnpm install
+```
 
+### Sunucu Özel Anahtarı Hazırlığı (İlk Kurulum)
+
+Sunucu yalnızca `.local/dev-server-private-key.jwk` dosyası mevcut olduğunda başlar (gizli anahtarlar `.gitignore` ile repo dışında tutulur).
+
+- Ekipçe paylaşılan `dev-server-private-key.jwk` dosyasını **sunucuyu çalıştıracak bilgisayarda** `.local/` klasörüne yerleştirin.
+- Yeni bir kök CA ve sunucu sertifikası üretmek gerekirse:
+
+```bash
+pnpm --filter @kripto/crypto trust:generate --force
+```
+
+> Not: `--force` mevcut sertifikayı ve pinlenmiş açık anahtarı (`packages/crypto/src/certificates/dev-trust-anchor.ts`) değiştirir. Bu durumda güncel açık dosyalar tüm istemci bilgisayarlara alınmalıdır. İstemci bilgisayarlarında `.local/` klasörüne gerek yoktur.
+
+### Tek Bilgisayarda (Yerel Test)
+
+```bash
 # 1. Terminal — Aktarım sunucusunu başlat (varsayılan: ws://0.0.0.0:3001)
 pnpm dev:server
 
 # 2. Terminal — İstemci arayüzünü başlat (varsayılan: http://localhost:3000)
 pnpm dev:client
 ```
+
+İkinci istemciyi aynı bilgisayarda ayrı bir tarayıcı sekmesinde/profilinde `http://localhost:3000` adresinden açabilirsiniz.
+
+### İki Bilgisayarda (Yerel Ağ / LAN)
+
+- **Bilgisayar 1 (Sunucu):** Sunucunun yerel IP adresini öğrenin (`ip a` veya `ipconfig`, ör. `192.168.1.10`) ve aktarım sunucusunu başlatın. Varsayılan olarak `0.0.0.0:3001` üzerinde dinler (`PORT` ve `HOST` ortam değişkenleriyle değiştirilebilir, bkz. [apps/server/.env.example](apps/server/.env.example)). Güvenlik duvarında TCP **`3001`** (istemci de buradan sunulacaksa **`3000`**) portuna izin verin.
+
+```bash
+# Bilgisayar 1 (Sunucu)
+pnpm dev:server
+```
+
+- **Bilgisayar 2 (İstemci):** İstemciyi sunucu adresine yönlendirerek başlatın (veya `apps/client/.env.local` dosyasına `VITE_WS_URL=ws://192.168.1.10:3001` yazın). `HOST` farklıysa `VITE_WS_HOST` / `VITE_WS_PORT` da kullanılabilir.
+
+```bash
+# Bilgisayar 2 (İstemci)
+VITE_WS_URL=ws://192.168.1.10:3001 pnpm dev:client
+```
+
+İstemci bilgisayarında tarayıcıdan `http://localhost:3000` adresini açın.
+
+> **Tarayıcı Secure Context (WebCrypto) Notu:** İstemci arayüzü `localhost` yerine yerel ağ IP'si üzerinden düz HTTP ile açılırsa (ör. `http://192.168.1.10:3000`), modern tarayıcılar `crypto.subtle` API'sini devre dışı bırakır ve uygulama açılışta uyarı verir. Bu durumda Chromium tabanlı tarayıcılarda `chrome://flags/#unsafely-treat-insecure-origin-as-secure` (Brave için `brave://flags/...`) ayarına tam origin adresini (`http://192.168.1.10:3000`) ekleyip **Enabled** yapın ve tarayıcıyı yeniden başlatın.
 
 ## Güvenlik Notları (Özet)
 
